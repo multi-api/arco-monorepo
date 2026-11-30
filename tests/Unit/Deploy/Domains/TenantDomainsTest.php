@@ -3,6 +3,7 @@
 namespace Multiapi\Arco\Tests\Unit\Deploy\Domains;
 
 use Aws\CloudFormation\Exception\CloudFormationException;
+use Aws\CloudFront\Exception\CloudFrontException;
 use Aws\Result;
 use Multiapi\Arco\Config\App;
 use Multiapi\Arco\Config\AppConfig;
@@ -31,6 +32,8 @@ final class TenantDomainsTest extends TestCase
     private array $log = [];
     /** @var array<string, DeployException> thrown by the fake DNS, by operation */
     private array $dnsFails = [];
+    /** what the fake DNS's release() answers */
+    private string $releaseOutcome = TenantTarget::DELETED;
 
     protected function setUp(): void
     {
@@ -55,12 +58,12 @@ final class TenantDomainsTest extends TestCase
 
     private function dns(): TenantTarget
     {
-        return new class($this->log, $this->dnsFails) implements TenantTarget {
+        return new class($this->log, $this->dnsFails, $this->releaseOutcome) implements TenantTarget {
             /**
              * @param list<string> $log
              * @param array<string, DeployException> $fails
              */
-            public function __construct(private array &$log, private array &$fails)
+            public function __construct(private array &$log, private array &$fails, private string &$outcome)
             {
             }
 
@@ -83,14 +86,38 @@ final class TenantDomainsTest extends TestCase
             public function release(string $target, string $endpoint, AppConfig $owner): string
             {
                 $this->log[] = "release $target $endpoint";
-                return self::DELETED;
+                return $this->outcome;
             }
         };
     }
 
     private function tenants(bool $manual = false): TenantDomains
     {
-        return new TenantDomains(new Stacks($this->aws->clients()->cloudFormation(), AwsMocks::noSleep(), 'domains.stack_'), $this->dns(), $manual);
+        $clients = $this->aws->clients();
+        return new TenantDomains(new Stacks($clients->cloudFormation(), AwsMocks::noSleep(), 'domains.stack_'), $this->dns(), $manual, $clients->cloudFront());
+    }
+
+    /** @param list<string> $ids one page of ListDistributionTenants */
+    private static function page(array $ids, ?string $next = null): Result
+    {
+        return new Result(['DistributionTenantList' => array_map(fn (string $id) => ['Id' => $id, 'Name' => $id], $ids)] + ($next === null ? [] : ['NextMarker' => $next]));
+    }
+
+    /** @return list<Result> both listings (by distribution, by connection group) of an environment without tenants */
+    private static function noTenants(): array
+    {
+        return [self::page([]), self::page([])];
+    }
+
+    /**
+     * The calls of a protected update that executes, ending with the stack it leaves.
+     *
+     * @return list<Result>
+     */
+    private static function updated(Result $after): array
+    {
+        return [self::stack(), new Result(['Id' => 'cs']), new Result(['Status' => 'CREATE_COMPLETE', 'Changes' => []]), new Result([]),
+            new Result(['ExecutionStatus' => 'EXECUTE_COMPLETE']), $after];
     }
 
     /** @return array{target: string, endpoint: string, distributionId: string, connectionGroupId: string} */
@@ -192,19 +219,145 @@ final class TenantDomainsTest extends TestCase
         self::assertSame(['DescribeStacks'], $this->aws->calls);
     }
 
-    public function test_changing_the_target_of_a_deployed_environment_is_refused_before_anything_changes(): void
+    public function test_changing_the_target_is_refused_while_customer_domains_point_at_it(): void
     {
-        $this->aws->handler->append(self::stack());
+        // Every page of both listings; a tenant listed by both counts once.
+        $this->aws->handler->append(self::stack(), self::page(['dt_1'], 'm1'), self::page(['dt_2']), self::page(['dt_1']));
 
         try {
             $this->deploy($this->tenants(), self::config(target: 'shops.acmeapp.io'));
             self::fail('tenants point at the deployed target');
         } catch (DeployException $e) {
             self::assertSame('domains.tenant_target_changed', $e->key);
-            self::assertSame(['target' => 'shops.acmeapp.io', 'current' => self::TARGET], $e->params);
+            self::assertSame(['target' => 'shops.acmeapp.io', 'current' => self::TARGET, 'tenants' => 2], $e->params);
         }
         self::assertSame([], $this->log);
-        self::assertSame(['DescribeStacks'], $this->aws->calls);
+        self::assertSame(['DescribeStacks', 'ListDistributionTenants', 'ListDistributionTenants', 'ListDistributionTenants'], $this->aws->calls);
+        self::assertSame(['DistributionId' => 'E123'], $this->aws->params[1]['AssociationFilter']);
+        self::assertSame('m1', $this->aws->params[2]['Marker']);
+        self::assertSame(['ConnectionGroupId' => 'cg_1'], $this->aws->params[3]['AssociationFilter']);
+    }
+
+    public function test_a_target_change_whose_customer_domains_cannot_be_counted_is_refused(): void
+    {
+        foreach ([
+            'refused' => AwsMocks::error(CloudFrontException::class, 'ListDistributionTenants', 'AccessDenied', 403, 'not allowed'),
+            'not a list' => new Result(['DistributionTenantList' => 'x']),
+            'summary without an id' => new Result(['DistributionTenantList' => [['Name' => 'x']]]),
+            'repeated marker' => [self::page([], 'm'), self::page([], 'm')],
+        ] as $case => $answers) {
+            $this->aws->calls = [];
+            $this->aws->handler->append(self::stack(), ...(is_array($answers) ? $answers : [$answers]));
+            try {
+                $this->deploy($this->tenants(), self::config(target: 'shops.acmeapp.io'));
+                self::fail("$case: a count that is not complete is not zero");
+            } catch (DeployException $e) {
+                self::assertSame('domains.tenant_target_changed_listing_incomplete', $e->key, $case);
+                self::assertSame('shops.acmeapp.io', $e->params['target']);
+                self::assertSame(self::TARGET, $e->params['current']);
+                self::assertSame('E123', $e->params['distribution']);
+            }
+            self::assertNotContains('CreateChangeSet', $this->aws->calls, $case);
+        }
+        self::assertSame([], $this->log);
+
+        // Without a CloudFront client nothing can be counted either.
+        $this->aws->handler->append(self::stack());
+        $tenants = new TenantDomains(new Stacks($this->aws->clients()->cloudFormation(), AwsMocks::noSleep(), 'domains.stack_'), $this->dns());
+        try {
+            $tenants->preflight(self::config(target: 'shops.acmeapp.io'));
+            self::fail('no client, no count');
+        } catch (DeployException $e) {
+            self::assertSame('domains.tenant_target_changed_listing_incomplete', $e->key);
+        }
+    }
+
+    public function test_without_customer_domains_the_target_moves_and_the_previous_record_is_released(): void
+    {
+        $new = 'shops.acmeapp.io';
+        $this->aws->handler->append(self::stack(), ...self::noTenants(), ...self::updated(self::stack(outputs: ['Target' => $new])), ...self::noTenants());
+        $steps = [];
+        $step = function (string $key, array $params) use (&$steps): void { $steps[] = [$key, $params]; $this->log[] = $key; };
+
+        $infra = $this->tenants()->deploy(self::config(target: $new), self::ORIGIN, [], self::TAGS, $step,
+            function (string $distributionId): void { $this->log[] = "distribution $distributionId"; });
+
+        self::assertSame(['target' => $new] + self::INFRA, $infra);
+        self::assertSame([
+            "check $new d111.cloudfront.net",
+            'domains.step_tenant_target_move',
+            'domains.step_tenant_distribution',
+            'distribution E123',
+            'domains.step_tenant_dns',
+            "publish $new d111.cloudfront.net d111.cloudfront.net",
+            'domains.step_tenant_target_release',
+            'release routing.acmeapp.io d111.cloudfront.net',
+        ], $this->log);
+        self::assertContains(['domains.step_tenant_target_move', ['current' => self::TARGET, 'target' => $new]], $steps);
+        self::assertContains(['domains.step_tenant_target_release', ['target' => self::TARGET, 'endpoint' => self::ENDPOINT]], $steps);
+        self::assertSame(['DescribeStacks', 'ListDistributionTenants', 'ListDistributionTenants', 'DescribeStacks', 'CreateChangeSet',
+            'DescribeChangeSet', 'ExecuteChangeSet', 'DescribeChangeSet', 'DescribeStacks', 'ListDistributionTenants', 'ListDistributionTenants'], $this->aws->calls);
+        $template = json_decode($this->aws->params[4]['TemplateBody'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame($new, $template['Outputs']['Target']['Value']);
+        // An output alone is not a change CloudFormation applies: the target is also in a resource.
+        self::assertStringContainsString($new, $template['Resources']['ForwardHost']['Properties']['FunctionConfig']['Comment']);
+
+        // The next deploy finds the new target in the stack and changes nothing.
+        $this->log = [];
+        $this->aws->handler->append(self::stack(outputs: ['Target' => $new]), self::stack(outputs: ['Target' => $new]), new Result(['Id' => 'cs']),
+            new Result(['Status' => 'FAILED', 'StatusReason' => "The submitted information didn't contain changes."]), new Result([]));
+        self::assertSame(['target' => $new] + self::INFRA, $this->deploy($this->tenants(), self::config(target: $new)));
+        self::assertNotContains('domains.step_tenant_target_move', $this->log);
+    }
+
+    public function test_a_customer_domain_added_while_the_target_moves_keeps_the_previous_record(): void
+    {
+        $new = 'shops.acmeapp.io';
+        foreach ([
+            'added' => [[self::page(['dt_1']), self::page([])], 'domains.tenant_target_old_in_use'],
+            'uncountable' => [[AwsMocks::error(CloudFrontException::class, 'ListDistributionTenants', 'AccessDenied', 403)], 'domains.tenant_target_old_unverified'],
+        ] as $case => [$recount, $key]) {
+            $this->log = [];
+            $this->aws->handler->append(self::stack(), ...self::noTenants(), ...self::updated(self::stack(outputs: ['Target' => $new])), ...$recount);
+            $steps = [];
+            $this->tenants()->deploy(self::config(target: $new), self::ORIGIN, [], self::TAGS,
+                function (string $key, array $params) use (&$steps): void { $steps[$key] = $params; });
+
+            self::assertArrayHasKey($key, $steps, $case);
+            self::assertSame(self::TARGET, $steps[$key]['target']);
+            self::assertSame(self::ENDPOINT, $steps[$key]['endpoint']);
+            self::assertNotContains('release routing.acmeapp.io d111.cloudfront.net', $this->log, "$case: they may point at it");
+            self::assertContains("publish $new d111.cloudfront.net d111.cloudfront.net", $this->log);
+        }
+    }
+
+    public function test_a_previous_record_that_is_not_arcos_or_is_the_users_own_is_reported(): void
+    {
+        $new = 'shops.acmeapp.io';
+        foreach ([TenantTarget::KEPT => 'domains.tenant_target_old_kept', TenantTarget::MANUAL => 'domains.tenant_target_old_manual'] as $outcome => $key) {
+            $this->releaseOutcome = $outcome;
+            $this->aws->handler->append(self::stack(), ...self::noTenants(), ...self::updated(self::stack(outputs: ['Target' => $new])), ...self::noTenants());
+            $steps = [];
+            $this->tenants()->deploy(self::config(target: $new), self::ORIGIN, [], self::TAGS,
+                function (string $key, array $params) use (&$steps): void { $steps[$key] = $params; });
+
+            self::assertSame(['target' => self::TARGET, 'endpoint' => self::ENDPOINT], $steps[$key] ?? null, $outcome);
+        }
+    }
+
+    public function test_a_stack_that_still_reports_the_previous_target_stops_before_dns(): void
+    {
+        $new = 'shops.acmeapp.io';
+        $this->aws->handler->append(self::stack(), ...self::noTenants(), ...self::unchanged());
+
+        try {
+            $this->deploy($this->tenants(), self::config(target: $new));
+            self::fail('the stack did not take the new target');
+        } catch (DeployException $e) {
+            self::assertSame('domains.tenant_target_not_moved', $e->key);
+            self::assertSame(['stack' => self::STACK, 'current' => self::TARGET, 'target' => $new], $e->params);
+        }
+        self::assertSame(["check $new d111.cloudfront.net", 'domains.step_tenant_target_move', 'domains.step_tenant_distribution'], $this->log);
     }
 
     public function test_a_stack_without_its_outputs_is_not_trusted_or_updated(): void
@@ -328,9 +481,19 @@ final class TenantDomainsTest extends TestCase
         self::assertSame(['check routing.acmeapp.io d111.cloudfront.net'], $this->log);
     }
 
+    public function test_preflight_accepts_a_new_target_without_customer_domains(): void
+    {
+        $this->aws->handler->append(self::stack(), ...self::noTenants());
+
+        $this->tenants()->preflight(self::config(target: 'shops.acmeapp.io'));
+
+        self::assertSame(['DescribeStacks', 'ListDistributionTenants', 'ListDistributionTenants'], $this->aws->calls);
+        self::assertSame(['check shops.acmeapp.io d111.cloudfront.net'], $this->log, 'its own endpoint at the new name is a resumed move');
+    }
+
     public function test_preflight_refuses_what_the_deploy_would_refuse(): void
     {
-        $this->aws->handler->append(self::stack(tags: []), self::stack());
+        $this->aws->handler->append(self::stack(tags: []), self::stack(), self::page(['dt_1']), self::page([]));
 
         foreach (['domains.stack_not_ours' => self::config(), 'domains.tenant_target_changed' => self::config(target: 'shops.acmeapp.io')] as $key => $config) {
             try {
