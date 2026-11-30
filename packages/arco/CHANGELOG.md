@@ -3,7 +3,10 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.26.1
+
+Released 2026-11-29. Public suffix list `VERSION: 2026-11-29_08-21-45_UTC`. The real-AWS end-to-end run was not
+done for this release.
 
 - **Fixed: changing the `tenantDomains()` target with no customer domains.** A deploy refused any new target with
   `domains.tenant_target_changed`, even when no distribution tenant existed, and the message claimed that tenant
