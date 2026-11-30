@@ -1465,8 +1465,11 @@ statement are kept and the deploy resumes at the check.
 
 A deploy never replaces what tenant domains depend on. It is refused, before any change:
 
-- when the target differs from the one the environment was deployed with (`domains.tenant_target_changed`; moving a
-  live target is outside this version);
+- when the target differs from the one the environment was deployed with while customer domains (distribution
+  tenants) hang off the environment's distribution or connection group (`domains.tenant_target_changed`, whose
+  `tenants` param is how many), or when Arco cannot count them completely
+  (`domains.tenant_target_changed_listing_incomplete`: allow `cloudfront:ListDistributionTenants` and retry). Customer
+  domains are `CNAME`s to the target, so moving a live target is outside this version;
 - when the stack is not this environment's (`domains.stack_not_ours`), is being created or deleted, or lacks its
   outputs (`domains.tenant_stack_unusable`);
 - when the update would replace or remove the distribution or the connection group (`domains.stack_replacement`), or
@@ -1474,6 +1477,17 @@ A deploy never replaces what tenant domains depend on. It is refused, before any
   CloudFormation change set that is deleted without running in both cases;
 - when `domain()` and `tenantDomains()` were both removed from `arco.php` while the tenant stack exists
   (`deploy.tenant_domains_left`): releasing the endpoint would leave tenant domains served by a public endpoint.
+
+With no customer domain yet, a new target is accepted. The deploy checks the new name like a first deploy (it must
+be free, or already exactly Arco's `CNAME` to the environment's routing endpoint), updates the stack's `Target`
+output (and the comment of its CloudFront function, since CloudFormation applies no change made to outputs alone),
+publishes the new record, and points the mediator at the new target. Then it counts the customer domains again and
+deletes the old target's record only when it is exactly Arco's `CNAME` to the endpoint, as `arco remove` does: a
+record that is anything else is left alone (`domains.tenant_target_old_kept`); with `dns(false)` the deploy names the
+record for you to delete (`domains.tenant_target_old_manual`); if customer domains were added meanwhile, or cannot be
+counted, the old record stays for them (`domains.tenant_target_old_in_use`, `domains.tenant_target_old_unverified`).
+If the stack still reports the old target after its update, the deploy stops before any DNS change
+(`domains.tenant_target_not_moved`); deploy again.
 
 Removing only `tenantDomains()` leaves the stack, the policy statement, the target record and the mediator in place.
 
