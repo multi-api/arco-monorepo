@@ -46,6 +46,8 @@ return App::make($app)
             ->storage('files')
             ->cache()
             ->table('state', ttl: 'expires_at')
+            // A public HTTP function serving one route (the run calls it, and an unlisted one).
+            ->http('reports', routes: ['/arco-mode'], timeout: 30, memory: 512)
             ->maxInstances(2)
             // The real-AWS run also checks bundleVariables(): the app, the console and the worker start with their
             // variables (the arco-ssm: APP_KEY included) loaded from the code bucket, not the Lambda environment.
