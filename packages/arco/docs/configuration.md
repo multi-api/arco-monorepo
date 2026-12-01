@@ -122,7 +122,7 @@ rules and `adopt` are in [Config layer](config-layer.md).
 | `scheduler(int\|false)` | off | Run Laravel's `schedule:run` every N minutes (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60), aligned to the UTC clock; needs the console, which it turns on |
 | `accessLog(bool = true)` | off | One JSON line per HTTP request in the web function's log, written by the runtime for every request, static files and requests Laravel never sees included (see [Access log](#access-log)); `accessLog(false)` at environment level clears an app-level one |
 | `telemetry(bool = true)` | on | Anonymous invocation counts sent by the runtime: kind, Arco version, region and a count, nothing that identifies you or the app (see [Telemetry](telemetry.md)); `telemetry(false)` turns them off, as do `ARCO_TELEMETRY_DISABLE=1` in the shell that runs `arco deploy` and `'ARCO_TELEMETRY_DISABLE' => '1'` in `variables()` |
-| `logRetention(int\|false)` | 30 | Days CloudWatch keeps the web, console and queue worker logs (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653); `false` = never expire; not set = 30 days |
+| `logRetention(int\|false)` | 30 | Days CloudWatch keeps the web, console, queue worker and HTTP function logs (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653); `false` = never expire; not set = 30 days |
 | `protected(bool = true)` | on for `production` | Ask for confirmation before `arco tinker`, `arco command`, `arco remove` and `arco queue:dlq --redrive`; `--yes` answers it, and without a terminal it is required (CI: `arco command "migrate --force" --env=production --no-interaction --yes`). Deploy commands (`deployCommands()`, `arco deploy --migrate`) are not asked. `protected(false)` turns it off |
 | `certificate(arn)` | looked up or requested | ACM certificate ARN in `us-east-1` to use for the domains |
 | `queue(name, ...)` | none | An SQS queue and the worker function that runs its jobs (see [Queues](#queues)); `queue(name, false)` drops an app-level queue from an environment |
@@ -819,7 +819,8 @@ console package (a copy without the FrankenPHP binary), which is built whenever 
 console off: it must fit Lambda's 250 MB, or the deploy stops before any change. Each worker keeps its live
 version plus the 4 newest, like the console.
 
-`->logRetention()` also applies to each worker's log group, `/aws/lambda/<app>-<env>-queue-<name>`.
+`->logRetention()` also applies to each worker's log group, `/aws/lambda/<app>-<env>-queue-<name>`, and to each HTTP
+function's, `/aws/lambda/<app>-<env>-http-<name>`; `arco logs --source=http` reads them (`--source=all` includes them).
 
 ### Commands
 

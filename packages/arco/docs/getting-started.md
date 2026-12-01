@@ -601,9 +601,9 @@ vendor/bin/arco logs --env=production --request=<request id> -v
 ```
 
 Laravel log lines show as `HH:MM:SS LEVEL message [requestId=...]`; `-v` adds the context and stack
-traces, `--platform` shows Lambda's own events, `--json` prints raw events, `--source=all|web|console|queues`
+traces, `--platform` shows Lambda's own events, `--json` prints raw events, `--source=all|web|console|queues|http`
 (default `all`) picks the functions (`queues`: every queue worker; `--queue=<name>` one worker, `--console`
-the console), `--filter="text"` searches on CloudWatch's side and `--level` sets a
+the console; `http`: every HTTP function), `--filter="text"` searches on CloudWatch's side and `--level` sets a
 minimum level. Lambda writes each web function line to two log groups (`/aws/lambda/web/<app>-<env>` and its
 `.local` copy); `arco logs` reads both and prints each line once.
 

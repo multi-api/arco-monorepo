@@ -29,6 +29,10 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   `lambda:PutFunctionConcurrency` (with `maxInstances:`), `lambda:GetFunctionConcurrency` and
   `lambda:DeleteFunctionConcurrency` (every deploy) on `*-http-*` functions, besides the worker actions
   ([permissions](docs/getting-started.md#permissions-for-http-functions)).
+- **Fixed/Added: HTTP function logs.** `logRetention()` (and its 30-day default) now also covers each
+  `/aws/lambda/<app>-<env>-http-<name>` log group, and `arco logs --source=http` reads them (`--source=all` includes
+  them). The `{groups}` code of the `deploy.log_retention*` steps gains `web_http`, `all_http`, `web_queues_http` and
+  `all_queues_http` (new `deploy.log_groups.*` messages).
 - **Changed:** with `vpc()`, the `functions` summary of the `deploy.vpc_*` and `remove.vpc_*` steps includes the
   environment's `-http-` functions, which run in the VPC like the workers. `PackageRequirements::ARCO_LARAVEL` is now
   `^0.12`.

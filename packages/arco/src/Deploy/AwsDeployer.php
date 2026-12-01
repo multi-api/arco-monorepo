@@ -1848,7 +1848,7 @@ final class AwsDeployer implements Deployer
         }
         $region = (string) $config->region;
         // Lambda makes a group untagged on the first invoke: Arco adopts it and tags it for the environment.
-        ['untagged' => $untagged, 'changed' => $changed] = (new LogRetention($this->aws->logs()))->apply([...$groups, ...LogGroups::for($config, 'queues')], $days, self::tags($config),
+        ['untagged' => $untagged, 'changed' => $changed] = (new LogRetention($this->aws->logs()))->apply([...$groups, ...LogGroups::for($config, 'queues'), ...LogGroups::for($config, 'http')], $days, self::tags($config),
             fn (string $group): string => LogGroups::arn($region, $this->aws->accountId(), $group));
         if ($untagged !== []) {
             // One note for the deploy, not one per group, and only when a tag was attempted and refused.
@@ -1862,17 +1862,18 @@ final class AwsDeployer implements Deployer
             }
             return;
         }
-        // {groups} is a code (web, all, web_queues, all_queues) the step printer translates: only the groups touched are named.
+        // {groups} is a code (web, all, web_queues, all_queues, each with an optional _http) the step printer translates: only the groups touched are named.
         $onStep(...self::logRetentionStep($config->logRetention, $scope));
     }
 
     /**
      * Which log groups get the retention: web always, the console's while it is on, and each queue
-     * worker's whenever queues exist (workers run even with the console off).
+     * worker's whenever queues exist (workers run even with the console off), and each HTTP function's whenever
+     * http() entries exist.
      */
     public static function logRetentionScope(AppConfig $config): string
     {
-        return ($config->consoleEnabled() ? 'all' : 'web') . ($config->queues === [] ? '' : '_queues');
+        return ($config->consoleEnabled() ? 'all' : 'web') . ($config->queues === [] ? '' : '_queues') . ($config->http === [] ? '' : '_http');
     }
 
     /**

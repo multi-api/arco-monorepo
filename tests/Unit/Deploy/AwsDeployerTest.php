@@ -2118,6 +2118,20 @@ final class AwsDeployerTest extends TestCase
         self::assertSame([['deploy.log_retention_default', ['groups' => 'web_queues']]], $steps);
     }
 
+    public function test_the_retention_covers_the_http_functions_and_names_them(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->console(false)->region('us-east-1')->http('reports', routes: ['/r'])->environment('production')->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...array_fill(0, 9, new Result()));
+        $steps = [];
+
+        (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->applyLogRetention($config, function (string $key, array $params) use (&$steps): void { $steps[] = [$key, $params]; });
+
+        self::assertContains('/aws/lambda/shop-production-http-reports', array_column($mocks->params, 'logGroupName'));
+        self::assertSame([['deploy.log_retention_default', ['groups' => 'web_http']]], $steps);
+        self::assertSame('web_queues_http', AwsDeployer::logRetentionScope(ConfigResolver::resolve(App::make('shop')->console(false)->region('us-east-1')->queue('q')->http('reports', routes: ['/r'])->environment('production')->toArray(), 'production')));
+    }
+
     public function test_the_default_retention_hint_of_a_process_app_names_arco_json(): void
     {
         $mocks = new AwsMocks();
