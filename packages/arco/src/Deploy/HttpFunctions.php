@@ -2,6 +2,7 @@
 
 namespace Multiapi\Arco\Deploy;
 
+use Aws\Exception\AwsException;
 use Aws\Lambda\Exception\LambdaException;
 use Aws\Lambda\LambdaClient;
 use Aws\ResourceGroupsTaggingAPI\ResourceGroupsTaggingAPIClient;
@@ -55,23 +56,7 @@ final class HttpFunctions
      */
     public static function settings(AppConfig $config, HttpConfig $http, string $roleArn, array $variables, bool $detachVpc = false): array
     {
-        $settings = [
-            'Role' => $roleArn,
-            'Description' => "Arco HTTP function $http->name (Arco " . Arco::version() . ')',
-            'MemorySize' => $http->memory,
-            'EphemeralStorage' => ['Size' => self::EPHEMERAL_STORAGE_MB],
-            'Timeout' => $http->timeout,
-            'Environment' => ['Variables' => array_filter($variables, fn (string $value) => $value !== '')],
-        ];
-        if ($config->kmsKey !== null) {
-            $settings['KMSKeyArn'] = $config->kmsKey;
-        }
-        if (RevisionFactory::usesVpc($config) && $config->vpc !== null) {
-            $settings['VpcConfig'] = ['SubnetIds' => $config->vpc->subnets, 'SecurityGroupIds' => $config->vpc->securityGroups];
-        } elseif ($detachVpc) {
-            $settings['VpcConfig'] = ['SubnetIds' => [], 'SecurityGroupIds' => []];
-        }
-        return $settings;
+        return TaggedFunctions::settings($config, "Arco HTTP function $http->name (Arco " . Arco::version() . ')', $http->memory, $http->timeout, $roleArn, $variables, $detachVpc);
     }
 
     /**
@@ -107,17 +92,24 @@ final class HttpFunctions
     {
         $name = $config->httpFunctionName($http->name);
         $this->function->point($name, $version);
-        $url = $this->ensureUrl($name);
-        $this->ensureStatements($name);
-
-        $error = $this->check($url);
+        /** @var array{url: bool, sids: list<string>} $created what this call made, to undo exactly that */
+        $created = ['url' => false, 'sids' => []];
+        try {
+            $url = $this->ensureUrl($name, $created);
+            $this->ensureStatements($name, $created);
+            $error = $this->check($url);
+        } catch (AwsException $e) {
+            $error = Aws::string($e->getAwsErrorMessage()) ?? $e->getMessage();
+        }
         if ($error !== null) {
-            if ($previous !== null) {
-                $this->function->point($name, $previous);
-            } else {
-                $this->removeUrl($name);
+            try {
+                $this->undo($name, $created);
+                if ($previous !== null) {
+                    $this->function->point($name, $previous);
+                }
+            } finally {
+                $onStep('deploy.http_failed', ['name' => $http->name, 'function' => $name, 'error' => $error]);
             }
-            $onStep('deploy.http_failed', ['name' => $http->name, 'function' => $name, 'error' => $error]);
             return null;
         }
 
@@ -127,7 +119,8 @@ final class HttpFunctions
     }
 
     /** Creates the URL on the live alias, or corrects its auth type; a URL that is right is not written. */
-    private function ensureUrl(string $function): string
+    /** @param array{url: bool, sids: list<string>} $created */
+    private function ensureUrl(string $function, array &$created): string
     {
         $args = ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS];
         try {
@@ -139,8 +132,9 @@ final class HttpFunctions
             $current = null;
         }
         if ($current === null) {
-            $created = Aws::call($this->lambda, 'CreateFunctionUrlConfig', $args + ['AuthType' => 'NONE']);
-            return Aws::string($created['FunctionUrl'] ?? null) ?? throw DeployException::make('deploy.http_missing', ['function' => $function]);
+            $made = Aws::call($this->lambda, 'CreateFunctionUrlConfig', $args + ['AuthType' => 'NONE']);
+            $created['url'] = true;
+            return Aws::string($made['FunctionUrl'] ?? null) ?? throw DeployException::make('deploy.http_missing', ['function' => $function]);
         }
         if (($current['AuthType'] ?? null) !== 'NONE') {
             $current = Aws::call($this->lambda, 'UpdateFunctionUrlConfig', $args + ['AuthType' => 'NONE']);
@@ -149,15 +143,18 @@ final class HttpFunctions
     }
 
     /** Adds the two statements a public Function URL needs when missing; statements of others are never touched. */
-    private function ensureStatements(string $function): void
+    /** @param array{url: bool, sids: list<string>} $created */
+    private function ensureStatements(string $function, array &$created): void
     {
         $have = $this->statementIds($function);
         $base = ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'Principal' => '*'];
         if (! in_array(self::SID_URL, $have, true)) {
             Aws::call($this->lambda, 'AddPermission', $base + ['StatementId' => self::SID_URL, 'Action' => 'lambda:InvokeFunctionUrl', 'FunctionUrlAuthType' => 'NONE']);
+            $created['sids'][] = self::SID_URL;
         }
         if (! in_array(self::SID_INVOKE, $have, true)) {
             Aws::call($this->lambda, 'AddPermission', $base + ['StatementId' => self::SID_INVOKE, 'Action' => 'lambda:InvokeFunction', 'InvokedViaFunctionUrl' => true]);
+            $created['sids'][] = self::SID_INVOKE;
         }
     }
 
@@ -222,12 +219,27 @@ final class HttpFunctions
         }
     }
 
-    /** Deletes the URL and Arco's two statements of the live alias (each missing one is fine). */
-    private function removeUrl(string $function): void
+    /**
+     * Best effort: removes the URL and statements this deploy created (not ones that were already there),
+     * so a failed check never leaves a public URL on code that did not pass it. An error here must not
+     * hide the failure being reported.
+     *
+     * @param array{url: bool, sids: list<string>} $created
+     */
+    private function undo(string $function, array $created): void
     {
-        $this->tolerateMissing(fn () => $this->lambda->deleteFunctionUrlConfig(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS]));
-        foreach ([self::SID_URL, self::SID_INVOKE] as $sid) {
-            $this->tolerateMissing(fn () => $this->lambda->removePermission(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => $sid]));
+        $calls = [];
+        if ($created['url']) {
+            $calls[] = fn () => $this->lambda->deleteFunctionUrlConfig(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS]);
+        }
+        foreach ($created['sids'] as $sid) {
+            $calls[] = fn () => $this->lambda->removePermission(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => $sid]);
+        }
+        foreach ($calls as $call) {
+            try {
+                $call();
+            } catch (AwsException) {
+            }
         }
     }
 
@@ -260,28 +272,6 @@ final class HttpFunctions
      */
     public function existing(AppConfig $config, array $tags): array
     {
-        $prefix = $config->httpFunctionPrefix();
-        $filters = [];
-        foreach ($tags as $key => $value) {
-            $filters[] = ['Key' => $key, 'Values' => [$value]];
-        }
-        $names = [];
-        $token = null;
-        do {
-            $page = Aws::call($this->tagging, 'GetResources', [
-                'ResourceTypeFilters' => ['lambda:function'],
-                'TagFilters' => $filters,
-                ...($token === null ? [] : ['PaginationToken' => $token]),
-            ]);
-            foreach (Aws::maps($page['ResourceTagMappingList'] ?? []) as $resource) {
-                $arn = Aws::string($resource['ResourceARN'] ?? null);
-                $name = $arn === null ? null : (explode(':', $arn)[6] ?? null);
-                if ($name !== null && str_starts_with($name, $prefix) && strlen($name) > strlen($prefix)) {
-                    $names[] = substr($name, strlen($prefix));
-                }
-            }
-            $token = Aws::string($page['PaginationToken'] ?? null);
-        } while ($token !== null);
-        return $names;
+        return TaggedFunctions::suffixes($this->tagging, $tags, $config->httpFunctionPrefix());
     }
 }

@@ -158,6 +158,78 @@ final class HttpFunctionsTest extends TestCase
         self::assertSame('deploy.http_failed', $this->steps[0][0]);
     }
 
+    public function test_a_second_failed_deploy_still_removes_the_url_it_recreated(): void
+    {
+        $this->aws->handler->append(
+            new Result(),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => self::URL]),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"}]}']),
+            new Result(), // AddPermission ArcoHttpInvoke
+            new Result(), new Result(), new Result(), new Result(), // Delete URL, RemovePermission x2, UpdateAlias
+        );
+        $this->http->append(...array_fill(0, 10, new Response(500)));
+
+        self::assertNull($this->activate(new HttpConfig('reports', ['/a']), '2', '1'));
+
+        self::assertSame(['UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'DeleteFunctionUrlConfig', 'RemovePermission', 'UpdateAlias'], $this->aws->calls);
+        self::assertSame('ArcoHttpInvoke', $this->params(6)['StatementId']);
+        self::assertSame('1', $this->params(7)['FunctionVersion']);
+    }
+
+    public function test_an_aws_error_after_the_alias_moved_rolls_back_and_reports(): void
+    {
+        $this->aws->handler->append(
+            new Result(),
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
+            AwsMocks::error(LambdaException::class, 'GetPolicy', 'AccessDeniedException', 403, 'not allowed'),
+            new Result(),
+        );
+
+        self::assertNull($this->activate(new HttpConfig('reports', ['/a']), '8', '7'));
+
+        self::assertSame(['UpdateAlias', 'GetFunctionUrlConfig', 'GetPolicy', 'UpdateAlias'], $this->aws->calls);
+        self::assertSame('7', $this->params(3)['FunctionVersion']);
+        self::assertSame(['deploy.http_failed', ['name' => 'reports', 'function' => self::FUNCTION, 'error' => 'not allowed']], $this->steps[0]);
+    }
+
+    public function test_an_error_halfway_through_a_new_function_removes_what_was_made(): void
+    {
+        $this->aws->handler->append(
+            new Result(),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => self::URL]),
+            AwsMocks::error(LambdaException::class, 'GetPolicy', 'ResourceNotFoundException', 404),
+            new Result(),
+            AwsMocks::error(LambdaException::class, 'AddPermission', 'TooManyRequestsException', 429, 'slow down'),
+            new Result(), AwsMocks::error(LambdaException::class, 'RemovePermission', 'AccessDeniedException', 403),
+        );
+
+        self::assertNull($this->activate(new HttpConfig('reports', ['/a']), '1', null));
+
+        self::assertSame(['UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'DeleteFunctionUrlConfig', 'RemovePermission'], $this->aws->calls);
+        self::assertSame('ArcoHttpUrl', $this->params(7)['StatementId']);
+        self::assertSame('slow down', $this->steps[0][1]['error'], 'a cleanup error does not hide the original');
+    }
+
+    public function test_the_failure_is_reported_even_when_the_rollback_throws(): void
+    {
+        $this->aws->handler->append(
+            new Result(),
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            AwsMocks::error(LambdaException::class, 'UpdateAlias', 'AccessDeniedException', 403),
+        );
+        $this->http->append(...array_fill(0, 10, new Response(500)));
+
+        try {
+            $this->activate(new HttpConfig('reports', ['/a']), '8', '7');
+            self::fail('expected the rollback error');
+        } catch (LambdaException) {
+        }
+        self::assertSame('deploy.http_failed', $this->steps[0][0]);
+    }
+
     public function test_max_instances_sets_and_lifts_reserved_concurrency(): void
     {
         $this->existingUrlAndStatements(true);
@@ -229,7 +301,7 @@ final class HttpFunctionsTest extends TestCase
 
     private function functions(): HttpFunctions
     {
-        $clients = $this->aws->clients();
+        $clients = $this->aws->clients('us-east-1', ['retries' => 0]);
         return new HttpFunctions($clients->lambda(), $this->sleeper, $clients->taggingApi(), new Client(['handler' => HandlerStack::create($this->http)]));
     }
 
