@@ -13,6 +13,10 @@ final class HttpRoutesTest extends TestCase
     {
         yield 'exact' => [['/a/b'], '/a/b', true];
         yield 'exact with a trailing slash' => [['/a/b'], '/a/b/', true];
+        yield 'exact route with a trailing slash matches without' => [['/a/b/'], '/a/b', true];
+        yield 'exact route with a trailing slash matches with' => [['/a/b/'], '/a/b/', true];
+        yield 'root matches root' => [['/'], '/', true];
+        yield 'root does not match below' => [['/'], '/a', false];
         yield 'exact is not a prefix' => [['/a/b'], '/a/b/c', false];
         yield 'prefix matches below' => [['/hooks/*'], '/hooks/x', true];
         yield 'prefix matches deeper' => [['/hooks/*'], '/hooks/x/y', true];

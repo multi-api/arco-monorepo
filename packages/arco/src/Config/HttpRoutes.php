@@ -12,19 +12,22 @@ final class HttpRoutes
     /** @param list<string> $routes */
     public static function matches(array $routes, string $path): bool
     {
-        if (strlen($path) > 1 && str_ends_with($path, '/')) {
-            $path = substr($path, 0, -1);
-        }
+        $path = self::withoutTrailingSlash($path);
         foreach ($routes as $route) {
             if (str_ends_with($route, '/*')) {
                 if (str_starts_with($path, substr($route, 0, -1)) && strlen($path) > strlen($route) - 1) {
                     return true;
                 }
-            } elseif ($path === $route) {
+            } elseif ($path === self::withoutTrailingSlash($route)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static function withoutTrailingSlash(string $path): string
+    {
+        return strlen($path) > 1 && str_ends_with($path, '/') ? substr($path, 0, -1) : $path;
     }
 
     public static function valid(string $route): bool
