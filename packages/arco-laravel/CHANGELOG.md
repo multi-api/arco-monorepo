@@ -3,7 +3,7 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.27.0
 
 - **Added: HTTP functions runtime.** `LambdaHttpLoop` runs the application in web mode inside an HTTP function
   (`->http()` in `arco.php`) and `RouteMatcher` serves only the routes listed there; everything else answers 404 with

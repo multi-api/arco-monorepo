@@ -3,7 +3,10 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.27.0
+
+Released 2026-12-01. Public suffix list `VERSION: 2026-12-01_05-58-15_UTC`. The real-AWS end-to-end run passed (10/10,
+including the new HTTP function check). Use `multiapi/arco-laravel` `^0.27` with it.
 
 - **Added: HTTP functions.** `->http('reports', routes: ['/api/v1/usage'], timeout:, memory:, maxInstances:)` deploys
   `<app>-<env>-http-<name>`, a plain Lambda that runs the Laravel app in web mode behind a public Function URL on its
