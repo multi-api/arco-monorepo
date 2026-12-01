@@ -22,6 +22,9 @@ final class LambdaHttpLoop
     /** Answered by the loop itself, never by the app: `arco deploy` calls it to prove the function boots. */
     public const CHECK_PATH = '/.arco-http-check';
 
+    /** The locale the app booted with, put back after every request. */
+    private readonly ?string $locale;
+
     /**
      * @param list<string> $routes
      */
@@ -31,6 +34,8 @@ final class LambdaHttpLoop
         private readonly array $routes,
         private readonly ?Telemetry $telemetry = null,
     ) {
+        $locale = $app->getLocale();
+        $this->locale = is_string($locale) && $locale !== '' ? $locale : null;
     }
 
     /** Serves invocations until the Runtime API fails; the exception ends the process and Lambda starts a new one. */
@@ -68,7 +73,7 @@ final class LambdaHttpLoop
     public function handle(array $event, string $requestId, ?string $traceId): array
     {
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
-        $path = rawurldecode(is_string($event['rawPath'] ?? null) ? $event['rawPath'] : '/');
+        $path = rawurldecode(FunctionUrlEvent::path($event));
         if (RouteMatcher::matches([self::CHECK_PATH], $path) || ! RouteMatcher::matches($this->routes, $path)) {
             return ['statusCode' => 404, 'headers' => ['x-arco-http' => 'not-served'], 'body' => '', 'isBase64Encoded' => false];
         }
@@ -104,8 +109,10 @@ final class LambdaHttpLoop
      * Reset: scoped container instances, resolved facades, the auth guards (a guard caches its user), the session
      * manager and store (a store keeps its attributes), the redirector, response factory and StartSession middleware (they
      * hold the store or the manager), the cookies queued for the response, the log context and the
-     * uploaded files' temporary copies. Kept on purpose: every other singleton (config, routes, the database
-     * connections, the cache, the container itself) and the `request` instance until the kernel replaces it with
+     * uploaded files' temporary copies, the locale (back to the boot-time one) and any database transaction a
+     * request left open (rolled back to level 0 on every connection resolved so far, so the next request
+     * never runs inside it). Kept on purpose: every other singleton (config, routes, the database
+     * connections themselves, the cache, the container itself) and the `request` instance until the kernel replaces it with
      * the next one, which also moves the URL generator over (forgetting it would leave the generator on the old request).
      */
     private function resetState(): void
@@ -129,6 +136,41 @@ final class LambdaHttpLoop
             }
         }
         Facade::clearResolvedInstances();
+        $this->restoreLocale();
+        $this->rollBackTransactions();
+    }
+
+    private function restoreLocale(): void
+    {
+        if ($this->locale === null) {
+            return;
+        }
+        try {
+            if ($this->app->getLocale() !== $this->locale) {
+                $this->app->setLocale($this->locale);
+            }
+        } catch (Throwable $e) {
+            $this->report($e);
+        }
+    }
+
+    /** A request that threw or returned inside DB::beginTransaction() would leave the next one in its transaction. */
+    private function rollBackTransactions(): void
+    {
+        if (! $this->app->resolved('db')) {
+            return;
+        }
+        try {
+            $manager = $this->app->make('db');
+            $connections = is_object($manager) && method_exists($manager, 'getConnections') ? $manager->getConnections() : [];
+            foreach (is_iterable($connections) ? $connections : [] as $connection) {
+                if (is_object($connection) && method_exists($connection, 'transactionLevel') && method_exists($connection, 'rollBack') && $connection->transactionLevel() > 0) {
+                    $connection->rollBack(0);
+                }
+            }
+        } catch (Throwable $e) {
+            $this->report($e);
+        }
     }
 
     /** One `web` invocation, after its answer: outside the request's latency. */

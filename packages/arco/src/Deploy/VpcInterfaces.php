@@ -25,14 +25,14 @@ final class VpcInterfaces
     ) {
     }
 
-    /** The environment's console and workers, as the summary of a step or warning. */
+    /** The environment's console, workers and HTTP functions, as the summary of a step or warning. */
     public static function functions(AppConfig $config): string
     {
         return $config->consoleFunctionName() . ', ' . $config->functionName() . '-queue-*, ' . $config->httpFunctionPrefix() . '*';
     }
 
     /**
-     * Waits until Lambda has deleted the interfaces the environment's console and workers used: Lambda's interfaces
+     * Waits until Lambda has deleted the interfaces the environment's console, workers and HTTP functions used: Lambda's interfaces
      * ("AWS Lambda VPC ENI-...") in one of $networks, the subnets and security groups they ran with. Lambda shares
      * one interface among the functions of the account with the same subnets and security groups (it keeps the name
      * of the one that made it), so one that a function of another environment or app still uses (any version) is

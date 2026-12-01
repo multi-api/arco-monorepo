@@ -3,6 +3,8 @@
 namespace Multiapi\Arco\Tests\Unit\Laravel\Fixtures;
 
 use Illuminate\Auth\AuthServiceProvider;
+use Illuminate\Database\Connectors\ConnectionFactory;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Config\Repository;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Session\Middleware\StartSession;
@@ -49,11 +51,15 @@ final class HttpTestApp
         Request::setTrustedProxies(['*'], Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_HOST | Request::HEADER_X_FORWARDED_PORT | Request::HEADER_X_FORWARDED_PROTO);
 
         $this->app->instance('config', new Repository([
+            'app' => ['locale' => 'en', 'fallback_locale' => 'en'],
+            'database' => ['default' => 'testing', 'connections' => ['testing' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]],
             'auth' => ['defaults' => ['guard' => 'api'], 'guards' => ['api' => ['driver' => 'token']]],
             'session' => ['driver' => 'file', 'lifetime' => 120, 'cookie' => 'arco_session', 'path' => '/', 'domain' => null, 'secure' => false, 'same_site' => 'lax', 'files' => $basePath . '/sessions', 'lottery' => [0, 100], 'expire_on_close' => false, 'http_only' => true, 'partitioned' => false],
         ]));
         mkdir($basePath . '/sessions', 0777, true);
         $this->app->singleton('files', static fn (): Filesystem => new Filesystem());
+        $this->app->singleton('db', static fn (Application $app): DatabaseManager => new DatabaseManager($app, new ConnectionFactory($app)));
+        $this->app->register(\Illuminate\Translation\TranslationServiceProvider::class);
         $this->app->register(CookieServiceProvider::class);
         $this->app->register(SessionServiceProvider::class);
         $this->app->register(AuthServiceProvider::class);
@@ -72,6 +78,23 @@ final class HttpTestApp
             }
             return new JsonResponse(['user' => $user?->getAuthIdentifier(), 'session' => $before]);
         })->middleware(StartSession::class);
+        // A request that changes the locale, or leaves a transaction open, for the next one to inherit.
+        $router->get('/locale', function (Request $request) {
+            $before = $this->app->getLocale();
+            if ($request->query('set') !== null) {
+                $this->app->setLocale((string) $request->query('set'));
+            }
+            return new JsonResponse(['before' => $before, 'after' => $this->app->getLocale()]);
+        });
+        $router->get('/transaction', function (Request $request) {
+            $connection = $this->app->make('db')->connection();
+            $before = $connection->transactionLevel();
+            if ($request->query('open') !== null) {
+                $connection->beginTransaction();
+                $connection->beginTransaction();
+            }
+            return new JsonResponse(['before' => $before, 'after' => $connection->transactionLevel()]);
+        });
         $router->get('/flash', static fn (Request $request) => redirect('/x')->with('flash', $request->query('v', 'hi')))->middleware(StartSession::class);
         $router->get('/read-flash', static fn (Request $request) => new JsonResponse(['flash' => $request->session()->get('flash')]))->middleware(StartSession::class);
         $router->match(['GET', 'POST'], '/usage', fn (Request $request) => new JsonResponse([

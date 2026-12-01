@@ -7,6 +7,7 @@ use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Config\Environment;
 use Multiapi\Arco\Config\HttpConfig;
 use Multiapi\Arco\Config\Validator;
+use Multiapi\Arco\Tests\Support\TempPaths;
 use PHPUnit\Framework\TestCase;
 
 final class HttpConfigTest extends TestCase
@@ -59,6 +60,13 @@ final class HttpConfigTest extends TestCase
 
     // Validator
 
+    private static function projectDir(): string
+    {
+        $dir = TempPaths::path('arco-http-config-');
+        mkdir($dir, 0777, true);
+        return $dir;
+    }
+
     /** @return list<array{key: string, params: array<string, string|int>}> */
     private static function errors(App $app, bool $process = false): array
     {
@@ -66,7 +74,7 @@ final class HttpConfigTest extends TestCase
         if ($process) {
             $raw['process'] = ['language' => 'go'];
         }
-        return (new Validator())->validate(ConfigResolver::resolve($raw, 'production'), sys_get_temp_dir())->errors;
+        return (new Validator())->validate(ConfigResolver::resolve($raw, 'production'), self::projectDir())->errors;
     }
 
     /** @return list<string> */

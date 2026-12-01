@@ -8,7 +8,8 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
 /**
  * A Lambda Function URL event (API Gateway payload format 2.0) as the request the app would have got from
  * public/index.php. The caller's X-Forwarded-* and Forwarded headers are dropped: a Function URL is public, so
- * the client address, scheme, port and host come from what Lambda saw (the event), never from what the caller claims.
+ * the client address, scheme, port and host come from what Lambda saw (the event: `requestContext.domainName`, the
+ * `host` header only when that is absent), never from what the caller claims.
  */
 final class FunctionUrlEvent
 {
@@ -24,10 +25,10 @@ final class FunctionUrlEvent
             }
         }
         $method = strtoupper(self::string($http['method'] ?? null, 'GET'));
-        $path = self::string($event['rawPath'] ?? null, self::string($http['path'] ?? null, '/'));
-        $path = str_starts_with($path, '/') ? $path : "/$path";
+        $path = self::path($event);
         $query = self::string($event['rawQueryString'] ?? null, '');
-        $host = $headers['host'] ?? self::string($context['domainName'] ?? null, 'localhost');
+        // The domain Lambda received the request on, not the caller's Host header (which it could set to anything).
+        $host = self::string($context['domainName'] ?? null, $headers['host'] ?? 'localhost');
         $sourceIp = self::string($http['sourceIp'] ?? null, '127.0.0.1');
 
         $body = self::string($event['body'] ?? null, '');
@@ -97,6 +98,19 @@ final class FunctionUrlEvent
         }
 
         return new Request($get, $post, [], $cookies, $files, $server, $body);
+    }
+
+    /**
+     * The request path (undecoded, with a leading slash): rawPath, or requestContext.http.path when the event has
+     * none. The one the route gate and the app's request both use.
+     *
+     * @param array<array-key, mixed> $event
+     */
+    public static function path(array $event): string
+    {
+        $http = self::array(self::array($event['requestContext'] ?? null)['http'] ?? null);
+        $path = self::string($event['rawPath'] ?? null, self::string($http['path'] ?? null, '/'));
+        return str_starts_with($path, '/') ? $path : "/$path";
     }
 
     /** Deletes the temporary files of the uploads the request carried. */

@@ -8,6 +8,9 @@ version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main
 - **Added: HTTP functions runtime.** `LambdaHttpLoop` runs the application in web mode inside an HTTP function
   (`->http()` in `arco.php`) and `RouteMatcher` serves only the routes listed there; everything else answers 404 with
   `x-arco-http: not-served`. The application boots once per instance and stays warm: auth guards, session, queued
-  cookies and redirects are reset per request, but `View::share()`, `URL::defaults()`, `config()->set()` and
-  `App::setLocale()` are not, so middleware must set them on every request. A broken provider or configuration fails
+  cookies and redirects are reset per request, as are the locale (back to the boot-time one) and any open database
+  transaction (rolled back on every resolved connection); `View::share()`, `URL::defaults()` and `config()->set()` are
+  not, so middleware must set them on every request. The request host is `requestContext.domainName` (the caller's
+  `Host` header only when that is absent), and the route gate and the request use the same path (`rawPath`, else
+  `requestContext.http.path`). A broken provider or configuration fails
   at initialisation (`Arco.HttpInit`). Needs `multiapi/arco` `^0.27`.

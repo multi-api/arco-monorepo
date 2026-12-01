@@ -20,7 +20,7 @@ final class LambdaHttpLoopTest extends TestCase
     protected function setUp(): void
     {
         $this->test = new HttpTestApp(TempPaths::path('arco-http-app-'));
-        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/flash', '/read-flash', '/hooks/*']);
+        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/locale', '/transaction', '/flash', '/read-flash', '/hooks/*']);
     }
 
     protected function tearDown(): void
@@ -132,6 +132,28 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertNull($json['forwarded']);
     }
 
+    public function test_the_host_is_the_domain_lambda_received_not_the_callers_header(): void
+    {
+        $json = self::json($this->handle(self::event('GET', '/usage', '', ['headers' => ['host' => 'evil.test']])));
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
+
+        $event = self::event('GET', '/usage', '', ['headers' => ['host' => 'fallback.test']]);
+        unset($event['requestContext']['domainName']);
+        self::assertSame('fallback.test', self::json($this->handle($event))['host']);
+    }
+
+    public function test_an_event_without_rawpath_uses_the_context_path_for_the_gate_and_the_request(): void
+    {
+        $event = self::event('GET', '/usage');
+        unset($event['rawPath']);
+        self::assertSame(200, $this->handle($event)['statusCode']);
+
+        $other = self::event('GET', '/other');
+        unset($other['rawPath']);
+        self::assertSame(404, $this->handle($other)['statusCode']);
+        self::assertSame([], $this->test->hits);
+    }
+
     public function test_base64_request_bodies_are_decoded(): void
     {
         $response = $this->handle(self::event('POST', '/usage', '', [
@@ -206,6 +228,7 @@ final class LambdaHttpLoopTest extends TestCase
         $this->process = new Process([PHP_BINARY, __DIR__ . '/Fixtures/http-app.php'], null, [
             'AWS_LAMBDA_RUNTIME_API' => "127.0.0.1:{$this->api->port}",
             'ARCO_TEST_PACKETS' => $packets,
+            'ARCO_TEST_BASE' => TempPaths::path('arco-http-base-'),
         ]);
         $this->process->setTimeout(60);
         $this->process->start();
@@ -247,6 +270,25 @@ final class LambdaHttpLoopTest extends TestCase
         foreach ((array) ($second['cookies'] ?? []) as $cookie) {
             self::assertStringStartsNotWith('remember=', (string) $cookie);
         }
+    }
+
+    public function test_the_boot_locale_is_restored_after_each_request(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/locale']);
+        $first = self::json($loop->handle(self::event('GET', '/locale', 'set=fr'), 'r1', null));
+        self::assertSame(['before' => 'en', 'after' => 'fr'], $first);
+
+        self::assertSame(['before' => 'en', 'after' => 'en'], self::json($loop->handle(self::event('GET', '/locale'), 'r2', null)));
+        self::assertSame('en', $this->test->app->getLocale());
+    }
+
+    public function test_an_open_transaction_is_rolled_back_after_the_request(): void
+    {
+        $first = self::json($this->handle(self::event('GET', '/transaction', 'open=1')));
+        self::assertSame(['before' => 0, 'after' => 2], $first);
+        self::assertSame(0, $this->test->app->make('db')->connection()->transactionLevel());
+
+        self::assertSame(['before' => 0, 'after' => 0], self::json($this->handle(self::event('GET', '/transaction'))));
     }
 
     public function test_a_form_body_reaches_the_app(): void

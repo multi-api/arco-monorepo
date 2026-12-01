@@ -1,5 +1,6 @@
 <?php declare(strict_types=1);
 
+// Base path (sessions): the directory in ARCO_TEST_BASE, a TempPaths path made by the test.
 // Runs LambdaHttpLoop::run() in a hand-built Laravel app (HttpTestApp), as an HTTP function would, against the
 // Runtime API in AWS_LAMBDA_RUNTIME_API. Every telemetry packet is appended to the file in ARCO_TEST_PACKETS.
 use Multiapi\Arco\ConsoleRuntime\Telemetry;
@@ -9,7 +10,7 @@ use Multiapi\Arco\Tests\Unit\Laravel\Fixtures\HttpTestApp;
 
 require __DIR__ . '/../../../../vendor/autoload.php';
 
-$test = new HttpTestApp(sys_get_temp_dir());
+$test = new HttpTestApp((string) getenv('ARCO_TEST_BASE'));
 $packets = (string) getenv('ARCO_TEST_PACKETS');
 $telemetry = Telemetry::fromRuntime(
     ['AWS_REGION' => 'us-east-1'],
