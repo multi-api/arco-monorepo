@@ -1327,7 +1327,7 @@ fit Lambda's 64 characters. Repeated calls for a name accumulate; an environment
 - **Only listed routes reach the app.** Any other path answers `404` from the function itself, with the header
   `x-arco-http: not-served`, before Laravel boots a request. `/.arco-http-check` is reserved: Arco calls it to verify a
   deploy.
-- **Laravel apps only**, with `multiapi/arco-laravel` `^0.12`. A process app (`arco.json` or `go.mod`)
+- **Laravel apps only**, with `multiapi/arco-laravel` `^0.27`. A process app (`arco.json` or `go.mod`)
   refuses `http()` with `config.http_requires_laravel`. A [config layer](config-layer.md) does not carry `http()` in
   this release; set it in `arco.php`.
 - **Payload.** The Function URL has Lambda's 6 MB request and response limit and does not stream (the

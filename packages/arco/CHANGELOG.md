@@ -10,7 +10,7 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   `live` alias and serves only the listed routes (other paths answer 404 with `x-arco-http: not-served`). A new
   version is first invoked with the check event (`lambda:InvokeFunction` on the version) and takes the alias only if it answers it, then the URL has to answer the check too; on failure an existing function returns to its previous
   version and a new one loses its URL. `arco remove` and a deploy without the entry delete the function. Needs
-  `multiapi/arco-laravel` `^0.12`; Laravel apps only; no `http()` in config layers yet. See [HTTP
+  `multiapi/arco-laravel` `^0.27`; Laravel apps only; no `http()` in config layers yet. See [HTTP
   functions](docs/configuration.md#http-functions).
 - **Added: HTTP function output and keys.** `deploy --json` and `remove --json` results carry `"http"` (name to
   `{function, url}`, `{}` when none); `info --json` has `http` (name to `{function, url, routes, memory, timeout,
@@ -41,7 +41,7 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   `lambda:InvokeFunction` actions and the `lambda:CreateFunctionUrlConfig` risk.
 - **Changed:** with `vpc()`, the `functions` summary of the `deploy.vpc_*` and `remove.vpc_*` steps includes the
   environment's `-http-` functions, which run in the VPC like the workers. `PackageRequirements::ARCO_LARAVEL` is now
-  `^0.12`.
+  `^0.27`.
 
 ## 0.26.1
 

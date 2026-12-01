@@ -43,7 +43,7 @@ final class HttpLoopTest extends TestCase
         self::assertSame(1, $process->getExitCode());
         $error = $this->api->initError();
         self::assertNotNull($error);
-        self::assertStringContainsString('update multiapi/arco-laravel to ^0.12', $error['body']);
+        self::assertStringContainsString('update multiapi/arco-laravel to ^0.27', $error['body']);
     }
 
     public function test_a_missing_autoloader_or_app_bootstrap_reports_an_init_error(): void
