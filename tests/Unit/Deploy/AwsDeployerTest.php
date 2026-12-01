@@ -3497,6 +3497,175 @@ final class AwsDeployerTest extends TestCase
         self::assertContains('deploy.worker_mapping', array_column($steps, 0), 'the other queue still got its mapping');
     }
 
+    private function httpConfig(): AppConfig
+    {
+        return ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')->http('usage', routes: ['/api/usage'], timeout: 20, memory: 256)
+                ->environment('production', fn (Environment $e) => $e->account('111111111111'))
+                ->toArray(),
+            'production',
+        );
+    }
+
+    public function test_prepare_deploys_one_http_function_per_entry_from_the_console_zip_even_with_the_console_off(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(['Account' => '111111111111']),
+            new Result([]),                                   // HeadBucket
+            new Result([]), new Result([]), new Result([]), new Result([]),
+            new Result(['VersionId' => 'v1']),                // HeadObject (web zip)
+            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
+            new Result([]),                                   // PutRolePolicy
+            new Result(['functionName' => 'shop-production', 'state' => 'Active']),
+            new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
+            new Result(['revisionId' => 'rev-2', 'state' => 'Pending']),
+            new Result(['VersionId' => 'cv1']),               // HeadObject (console zip)
+            new Result(['ContentLength' => 3, 'VersionId' => 'bv1']), new Result([]), // binary: HeadObject, CopyObject
+            new Result(['FunctionVersion' => '6']),           // live version of the HTTP function
+            self::lambdaMissing('GetFunctionConfiguration'),
+            new Result(['State' => 'Pending']),               // CreateFunction
+            self::ready(),
+            new Result(['Version' => '7']),
+            new Result(['state' => 'Active', 'stateReason' => 'ok']),
+        );
+        $steps = [];
+
+        $prepared = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->prepare($this->httpConfig(), $this->package(), $this->console(), ['APP_ENV' => 'production'], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+        self::assertSame(['usage' => ['version' => '7', 'previous' => '6']], $prepared->httpVersions);
+        self::assertSame([], $prepared->workerVersions);
+        self::assertNull($prepared->consoleVersion);
+        self::assertContains(['deploy.step_http', ['function' => 'shop-production-http-usage', 'name' => 'usage']], $steps);
+        $create = self::byOperation($mocks)['CreateFunction'][0];
+        self::assertSame('shop-production-http-usage', $create['FunctionName']);
+        self::assertSame('arco.http', $create['Handler']);
+        self::assertSame(20, $create['Timeout']);
+        self::assertSame('usage', $create['Environment']['Variables']['ARCO_HTTP_FUNCTION']);
+        self::assertSame('["\/api\/usage"]', str_replace('/', '\\/', $create['Environment']['Variables']['ARCO_HTTP_ROUTES']));
+        self::assertSame('runtime/1.13.0-r1/frankenphp', $create['Environment']['Variables']['ARCO_BINARY_KEY']);
+    }
+
+    public function test_an_http_function_of_another_app_stops_the_deploy_before_any_change(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...[
+            self::noRole(), self::noWeb(), self::lambdaMissing('GetFunctionConfiguration'),
+            ...self::lambdaTags('shop-production-http-usage', self::tags('shop', 'staging'), 'Arco HTTP function usage (Arco 1.0.0)'),
+            self::noRule(),
+        ]);
+
+        try {
+            self::ownershipSteps(new AwsDeployer($mocks->clients(), AwsMocks::noSleep()), $this->httpConfig());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.not_owned', $e->key);
+            self::assertSame(['resource' => 'shop-production-http-usage', 'app' => 'shop', 'environment' => 'staging'], $e->params);
+        }
+        self::assertSame(['GetRole', 'GetWebFunction', 'GetFunctionConfiguration', 'GetFunctionConfiguration', 'ListTags', 'DescribeRule'], $mocks->calls, 'nothing is tagged or changed');
+    }
+
+    public function test_removed_http_entries_delete_their_functions(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            // the tag filter holds back other apps and environments; the prefix holds back the console, the workers and the web function
+            new Result(['ResourceTagMappingList' => [
+                ['ResourceARN' => self::arn('shop-production-http-old')],
+                ['ResourceARN' => self::arn('shop-production-console')],
+                ['ResourceARN' => self::arn('shop-production-queue-emails')],
+                ['ResourceARN' => self::arn('shop-production-http-')],
+            ]]),
+            new Result([]),                                                                     // DeleteFunctionUrlConfig
+            new Result([]),                                                                     // DeleteFunction
+        );
+        $steps = [];
+
+        $urls = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->syncHttp($config, [], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+        self::assertSame([], $urls);
+        self::assertSame(['GetResources', 'DeleteFunctionUrlConfig', 'DeleteFunction'], $mocks->calls);
+        self::assertSame('shop-production-http-old', $mocks->params[1]['FunctionName']);
+        self::assertSame('live', $mocks->params[1]['Qualifier']);
+        self::assertSame('shop-production-http-old', $mocks->params[2]['FunctionName']);
+        self::assertSame([['deploy.http_removed', ['name' => 'old', 'function' => 'shop-production-http-old']]], $steps);
+    }
+
+    public function test_a_failed_removal_or_lookup_of_http_functions_is_a_warning_only_when_they_matter(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(['ResourceTagMappingList' => [['ResourceARN' => self::arn('shop-production-http-old')], ['ResourceARN' => self::arn('shop-production-http-older')]]]),
+            AwsMocks::error(LambdaException::class, 'DeleteFunctionUrlConfig', 'AccessDeniedException', 403, 'not authorized to perform: lambda:DeleteFunctionUrlConfig'),
+            new Result([]), new Result([]),
+        );
+        $steps = [];
+        (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->syncHttp($config, [], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+        self::assertSame('deploy.http_remove_failed', $steps[0][0]);
+        self::assertSame(['name' => 'old', 'function' => 'shop-production-http-old'], array_slice($steps[0][1], 0, 2));
+        self::assertStringContainsString('lambda:DeleteFunctionUrlConfig', (string) $steps[0][1]['error']);
+        self::assertSame('deploy.http_removed', $steps[1][0], 'the others still go');
+
+        $lookup = AwsMocks::error(ResourceGroupsTaggingAPIException::class, 'GetResources', 'InvalidParameterException', 400, 'Rate exceeded');
+        $mocks = new AwsMocks();
+        $mocks->handler->append($lookup);
+        $steps = [];
+        (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->syncHttp($config, [], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+        self::assertSame([], $steps, 'an app without http() never hears about a failed lookup');
+
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            // activate(): UpdateAlias, GetFunctionUrlConfig fails first so the function is reported, not removed
+            new Result([]), AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'AccessDeniedException', 403, 'denied'),
+            new Result([]),                                                                     // UpdateAlias back (previous)
+            $lookup,
+        );
+        $steps = [];
+        $urls = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->syncHttp($this->httpConfig(), ['usage' => ['version' => '7', 'previous' => '6']], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+        self::assertSame([], $urls, 'a function that did not pass its check is not in the result');
+        self::assertContains(['deploy.http_scan_failed', ['error' => 'Rate exceeded']], $steps);
+        self::assertContains('deploy.http_failed', array_column($steps, 0));
+        self::assertContains('deploy.http_scan_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_a_failed_http_clean_up_does_not_stop_the_other_functions(): void
+    {
+        $config = ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')->http('a', routes: ['/a'])->http('b', routes: ['/b'])->environment('production')->toArray(),
+            'production',
+        );
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            // a: the alias moves, the URL is created, the check never passes (HTTP 500 x10), undo fails, the alias is not moved back
+            new Result([]),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => 'https://a.lambda-url.us-east-1.on.aws/']),
+            new Result(['Policy' => json_encode(['Statement' => []])]),
+            new Result([]), new Result([]),
+            AwsMocks::error(LambdaException::class, 'DeleteFunctionUrlConfig', 'AccessDeniedException', 403, 'denied'),
+            new Result([]), new Result([]),
+            // b: the same, and its clean-up works
+            new Result([]),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => 'https://b.lambda-url.us-east-1.on.aws/']),
+            new Result(['Policy' => json_encode(['Statement' => []])]),
+            new Result([]), new Result([]),
+            new Result([]), new Result([]), new Result([]),
+            new Result(['ResourceTagMappingList' => []]),
+        );
+        $steps = [];
+        $urls = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep(), http: new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\MockHandler(array_fill(0, 30, new \GuzzleHttp\Psr7\Response(500))))])))
+            ->syncHttp($config, ['a' => ['version' => '2', 'previous' => null], 'b' => ['version' => '2', 'previous' => null]], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+        self::assertSame([], $urls);
+        $keys = array_column($steps, 0);
+        self::assertContains('deploy.http_cleanup_failed', $keys);
+        self::assertSame(2, count(array_filter($keys, fn (string $key) => $key === 'deploy.http_failed')), 'the second function is still tried');
+        self::assertContains('deploy.http_cleanup_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
     public function test_rollback_points_the_worker_aliases_back_without_touching_the_mappings(): void
     {
         $mocks = new AwsMocks();
@@ -3623,6 +3792,50 @@ final class AwsDeployerTest extends TestCase
         self::assertContains(['remove.worker_scan_failed', ['error' => 'Rate exceeded']], $steps);
         self::assertContains('remove.step_worker', array_column($steps, 0));
         self::assertContains('remove.worker_scan_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_remove_deletes_http_functions_and_their_urls_before_the_console_and_warns_when_the_lookup_fails(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('usage', routes: ['/api/usage'])->environment('production')->toArray(), 'production');
+        foreach ([false, true] as $lookupFails) {
+            $mocks = new AwsMocks();
+            $mocks->handler->append(...[
+                $lookupFails
+                    ? AwsMocks::error(ResourceGroupsTaggingAPIException::class, 'GetResources', 'InvalidParameterException', 400, 'Rate exceeded')
+                    : new Result(['ResourceTagMappingList' => [['ResourceARN' => self::arn('shop-production-http-usage')], ['ResourceARN' => self::arn('shop-production-http-gone')], ['ResourceARN' => self::arn('shop-production-console')]]]),
+                // ownership: no rule, the http functions, console, web function, role
+                self::noRule(),
+                ...self::lambdaTags('shop-production-http-usage', null, 'Arco HTTP function usage (Arco 1.0.0)'),
+                ...($lookupFails ? [] : self::lambdaTags('shop-production-http-gone', null, 'Arco HTTP function gone (Arco 1.0.0)')),
+                self::lambdaMissing('GetFunctionConfiguration'), ...self::webTags(), self::roleTags(), ...self::liveRevision(), ...self::nothingTagged(), ...self::noTenants(),
+                AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403),
+                self::noRule(),
+                new Result([]), new Result([]),                                                 // usage: DeleteFunctionUrlConfig, DeleteFunction
+                ...($lookupFails ? [] : [new Result([]), new Result([])]),                      // gone
+                AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403),
+                new Result([]), new Result([]),                                                 // console, DeleteFunction
+                AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+                new Result([]), new Result([]),
+            ]);
+            $steps = [];
+
+            $mocks->handler->append(self::noGroup(), ...self::nothingLeft());
+            (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->remove($config, function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+            $http = array_values(array_filter($steps, fn (array $step) => $step[0] === 'remove.step_http'));
+            self::assertSame(
+                $lookupFails ? [['usage']] : [['usage'], ['gone']],
+                array_map(fn (array $step) => [$step[1]['name']], $http),
+            );
+            self::assertSame('remove.step_http', array_values(array_filter($steps, fn (array $step) => $step[0] !== 'remove.http_scan_failed'))[0][0], 'the HTTP functions go first');
+            self::assertSame(['name' => 'usage', 'function' => 'shop-production-http-usage'], $http[0][1]);
+            self::assertSame($lookupFails, in_array('remove.http_scan_failed', array_column($steps, 0), true));
+            $deleteUrls = array_keys(array_filter($mocks->calls, fn (string $call) => $call === 'DeleteFunctionUrlConfig'));
+            self::assertCount(count($http), $deleteUrls);
+            self::assertSame('shop-production-http-usage', $mocks->params[$deleteUrls[0]]['FunctionName']);
+            self::assertSame('live', $mocks->params[$deleteUrls[0]]['Qualifier']);
+        }
+        self::assertContains('remove.http_scan_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
     }
 
     /** @return list<array{0: string, 1: array<string, string|int>}> */

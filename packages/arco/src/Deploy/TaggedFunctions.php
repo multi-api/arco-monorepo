@@ -47,6 +47,18 @@ final class TaggedFunctions
      */
     public static function suffixes(ResourceGroupsTaggingAPIClient $tagging, array $tags, string $prefix): array
     {
+        return self::strip(self::names($tagging, $tags), $prefix);
+    }
+
+    /**
+     * The names of the Lambda functions carrying all of $tags: one lookup (more only with a pagination token), for
+     * callers that read several prefixes from it.
+     *
+     * @param array<string, string> $tags
+     * @return list<string>
+     */
+    public static function names(ResourceGroupsTaggingAPIClient $tagging, array $tags): array
+    {
         $filters = [];
         foreach ($tags as $key => $value) {
             $filters[] = ['Key' => $key, 'Values' => [$value]];
@@ -62,12 +74,29 @@ final class TaggedFunctions
             foreach (Aws::maps($page['ResourceTagMappingList'] ?? []) as $resource) {
                 $arn = Aws::string($resource['ResourceARN'] ?? null);
                 $name = $arn === null ? null : (explode(':', $arn)[6] ?? null);
-                if ($name !== null && str_starts_with($name, $prefix) && strlen($name) > strlen($prefix)) {
-                    $names[] = substr($name, strlen($prefix));
+                if ($name !== null) {
+                    $names[] = $name;
                 }
             }
             $token = Aws::string($page['PaginationToken'] ?? null);
         } while ($token !== null);
         return $names;
+    }
+
+    /**
+     * What follows $prefix in the names that start with it (and are longer).
+     *
+     * @param list<string> $names
+     * @return list<string>
+     */
+    public static function strip(array $names, string $prefix): array
+    {
+        $suffixes = [];
+        foreach ($names as $name) {
+            if (str_starts_with($name, $prefix) && strlen($name) > strlen($prefix)) {
+                $suffixes[] = substr($name, strlen($prefix));
+            }
+        }
+        return $suffixes;
     }
 }

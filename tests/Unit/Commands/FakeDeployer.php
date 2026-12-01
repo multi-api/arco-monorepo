@@ -56,6 +56,12 @@ final class FakeDeployer implements Deployer
     public bool $workersLeft = false;
     /** @var array<string, array{version: string, previous: ?string}> returned by prepare() as the workers' versions */
     public array $workerVersions = [];
+    /** @var array<string, array{version: string, previous: ?string}> returned by prepare() as the HTTP functions' versions */
+    public array $httpVersions = [];
+    /** @var array<string, array{function: string, url: string}> what syncHttp() returns */
+    public array $httpUrls = [];
+    /** thrown by syncHttp() */
+    public ?\Throwable $httpError = null;
     /** thrown by checkOwnership(), e.g. a web function tagged for another app */
     public ?\Throwable $ownershipError = null;
     /** how many times checkOwnership() ran */
@@ -105,7 +111,7 @@ final class FakeDeployer implements Deployer
         if ($this->onPrepare !== null) {
             ($this->onPrepare)($package);
         }
-        return new PreparedDeploy('rev-2', $this->previousRevision, 'bucket', 'key', $this->consoleVersion, $this->previousConsoleVersion, null, null, $this->workerVersions);
+        return new PreparedDeploy('rev-2', $this->previousRevision, 'bucket', 'key', $this->consoleVersion, $this->previousConsoleVersion, null, null, $this->workerVersions, httpVersions: $this->httpVersions);
     }
 
     public function release(AppConfig $config, PreparedDeploy $prepared, ?callable $onStep = null): DeployResult
@@ -114,7 +120,7 @@ final class FakeDeployer implements Deployer
         if ($this->releaseError !== null) {
             throw $this->releaseError;
         }
-        return new DeployResult('abc.on.aws', $prepared->revisionId, $prepared->previousRevisionId, $prepared->bucket, $prepared->key, [], $prepared->consoleVersion, $prepared->previousConsoleVersion, $prepared->workerVersions);
+        return new DeployResult('abc.on.aws', $prepared->revisionId, $prepared->previousRevisionId, $prepared->bucket, $prepared->key, [], $prepared->consoleVersion, $prepared->previousConsoleVersion, $prepared->workerVersions, $prepared->httpVersions);
     }
 
     public function activateConsole(AppConfig $config, string $version): void
@@ -153,6 +159,18 @@ final class FakeDeployer implements Deployer
                 $onStep('deploy.worker_ready', ['queue' => $queue->name, 'function' => $config->workerFunctionName($queue->name), 'version' => $workerVersions[$queue->name]['version']]);
             }
         }
+    }
+
+    public function syncHttp(AppConfig $config, array $httpVersions, \Closure $onStep): array
+    {
+        if ($config->http === []) {
+            return [];
+        }
+        $this->calls[] = 'http:' . implode(',', array_map(fn ($http) => $http->name, $config->http));
+        if ($this->httpError !== null) {
+            throw $this->httpError;
+        }
+        return $this->httpUrls;
     }
 
     public function attachDomains(AppConfig $config, DeployResult $result, array $cachedPaths, ?callable $onStep = null, string $healthPath = '/up'): DeployResult

@@ -19,17 +19,26 @@ final class PackageRequirementsTest extends TestCase
 
     public function test_features(): void
     {
-        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.11', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
+        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.12', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
         self::assertSame(
-            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.11']],
+            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.12']],
             self::requirements(App::make('shop')->storage('files')),
         );
         self::assertSame(['cache()' => ['aws/aws-sdk-php']], self::requirements(App::make('shop')->cache()));
         self::assertSame(
-            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.11']],
+            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.12']],
             self::requirements(App::make('shop')->failedJobsTable()),
         );
         self::assertSame([], self::requirements(App::make('shop')));
+    }
+
+    public function test_http_needs_the_loop_class(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('usage', routes: ['/api/usage'])->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        self::assertSame(
+            ['http()' => [['multiapi/arco-laravel:^0.12', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]]],
+            PackageRequirements::forConfig($config),
+        );
     }
 
     public function test_paths_are_relative_to_the_app_root(): void
