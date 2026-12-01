@@ -80,11 +80,14 @@ unless the user explicitly says otherwise for the case at hand.
   Steps and warnings: `deploy.step_http`, `deploy.http_ready` (`{name, function, version, url}`), `deploy.http_failed`
   (`{name, function, error}`: a failed check, an AWS error while activating, or a missing URL; the previous version
   stays live, a new function loses its URL), `deploy.http_cleanup_failed` (`{name, function, error}`: the URL may still
-  be public, fix the permission and deploy again), `deploy.http_removed` / `deploy.http_remove_failed`
-  (`{name, function, error}`), `deploy.http_scan_failed` and `deploy.http_sync_failed` (`{error}`),
+  be public, fix the permission and deploy again), `deploy.http_concurrency_failed`
+  (`{name, function, error}`: warning; the function is live and its URL works but its reserved concurrency could not be
+  set or lifted, check `lambda:*FunctionConcurrency`), `deploy.http_removed` (`{name, function}`),
+  `deploy.http_remove_failed` (`{name, function, error}`), `deploy.http_missing` (`{function}`),
+  `deploy.http_update_failed` (`{function, reason}`), `deploy.success_http` (`{name, url}`), `deploy.http_scan_failed` and `deploy.http_sync_failed` (`{error}`),
   `deploy.http_package_too_large` (`{max}`), `deploy.http_url_missing` (`{function}`), `remove.step_http` and
   `remove.http_scan_failed`. The URL needs `lambda:*FunctionUrlConfig`, `lambda:AddPermission`, `lambda:GetPolicy` and
-  `lambda:RemovePermission` ([permissions](getting-started.md#permissions-for-http-functions)).
+  `lambda:RemovePermission`, plus `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` on every deploy (`lambda:PutFunctionConcurrency` with `maxInstances:`) ([permissions](getting-started.md#permissions-for-http-functions)).
 - **Tenant domain targets:** `tenantDomains(target: ...)` validates a hostname distinct from `domain()` and needs
   `domain()` in the same environment (`validation.tenant_domain_requires_domain`). It deploys and is experimental: it was
   run on real AWS once, with an administrator profile and a Route 53 target (deploy, add, activation, requests,

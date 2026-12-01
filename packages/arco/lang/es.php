@@ -414,6 +414,7 @@ return [
     'deploy.success_http' => 'HTTP {name}: {url}',
     'deploy.http_ready' => 'Función HTTP {name}: {function} está activa (versión {version}) en {url}',
     'deploy.http_failed' => 'La función HTTP {name} ({function}) no pudo activarse ({error}); la versión anterior, si la había, sigue activa. Si el error es de acceso denegado, permite lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission y lambda:RemovePermission en el perfil.',
+    'deploy.http_concurrency_failed' => 'La función HTTP {name} ({function}) está activa y su URL funciona, pero no se pudo fijar o quitar su concurrencia reservada ({error}). Comprueba que el perfil permite lambda:PutFunctionConcurrency, lambda:GetFunctionConcurrency y lambda:DeleteFunctionConcurrency y vuelve a desplegar.',
     'deploy.http_missing' => 'La función HTTP {function} desapareció durante el despliegue.',
     'deploy.http_url_missing' => 'AWS no devolvió una Function URL para la función HTTP {function}.',
     'deploy.http_update_failed' => 'Falló la actualización de la función HTTP {function}: {reason}',

@@ -85,7 +85,8 @@ final class HttpFunctions
      * error on the way, removes whatever this call created (the URL, the statements; never what was there
      * before), puts the alias back on $previous when there is one, reports deploy.http_failed and returns null.
      * A clean-up that itself fails is rethrown after the report, since the URL may still be public.
-     * Reserved concurrency is only touched after the check passes.
+     * Reserved concurrency is only touched after the check passes; a failure there is the warning
+     * deploy.http_concurrency_failed and the function stays live (deploy.http_ready follows).
      *
      * @param Closure(string, array<string, string|int>): void $onStep
      * @return string|null the Function URL (ends in /), null when the check failed
@@ -120,7 +121,12 @@ final class HttpFunctions
             return null;
         }
 
-        $this->concurrency($name, $http);
+        try {
+            $this->concurrency($name, $http);
+        } catch (AwsException $e) {
+            // The check passed: the function is live and its URL works, so this is only a warning.
+            $onStep('deploy.http_concurrency_failed', ['name' => $http->name, 'function' => $name, 'error' => Aws::string($e->getAwsErrorMessage()) ?? $e->getMessage()]);
+        }
         $onStep('deploy.http_ready', ['name' => $http->name, 'function' => $name, 'version' => $version, 'url' => $url]);
         return $url;
     }

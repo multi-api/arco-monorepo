@@ -176,7 +176,7 @@ final class FlociE2eTest extends TestCase
      * ->http('reports', routes: ['/arco-mode']): the deploy result carries the function and its Function URL;
      * the listed route reaches the app in web mode, an unlisted one is answered 404 by the function itself.
      */
-    #[Depends('test_up')]
+    #[Depends('test_deploy_json')]
     public function test_http_function(): void
     {
         \assert(self::$jsonDeploy !== null);
@@ -199,6 +199,7 @@ final class FlociE2eTest extends TestCase
 
         $unlisted = $this->http->get('http', $url . '/arco-check', retryServerErrors: false);
         self::assertSame(404, $unlisted['status'], "[http] GET $url/arco-check (not listed) answered {$unlisted['status']}: " . E2eHttp::excerpt($unlisted['body']));
+        self::assertSame('not-served', $unlisted['headers']['x-arco-http'] ?? null, '[http] the 404 of an unlisted route does not come from the function');
 
         // arco info --json reports the same function and URL.
         $reports = self::$info['http']['reports'] ?? null;

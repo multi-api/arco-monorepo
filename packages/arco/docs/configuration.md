@@ -1360,7 +1360,8 @@ the failed version. An entry removed from `arco.php` is deleted on the next depl
 `arco remove` deletes all of the environment's HTTP functions. They appear in `arco info --resources` (as deleted
 after a remove). `arco deploy --json` and `arco remove --json` always carry `"http"` in the result (`{}` when there
 is none): name to `{function, url}`, only for functions that passed this deploy's check. `arco info --json` has
-`http`: name to `{function, url, routes, memory, timeout, maxInstances}`.
+`http`: name to `{function, url, routes, memory, timeout, maxInstances}`, plus an `error` code when the URL could not
+be read.
 
 The HTTP functions run the console package, so the package must stay under Lambda's 250 MB limit for classic functions
 (`deploy.http_package_too_large` otherwise).
@@ -1371,8 +1372,10 @@ The deploy profile needs the Lambda actions listed under
 [Minimal IAM permissions](getting-started.md#minimal-iam-permissions) for `*-http-*` functions, including the Function
 URL actions (`lambda:CreateFunctionUrlConfig`, `lambda:GetFunctionUrlConfig`, `lambda:UpdateFunctionUrlConfig`,
 `lambda:DeleteFunctionUrlConfig`), `lambda:AddPermission`, `lambda:GetPolicy` and `lambda:RemovePermission` (the public
-permission of the URL) and, with `maxInstances:`, `lambda:PutFunctionConcurrency`, `lambda:GetFunctionConcurrency`
-and `lambda:DeleteFunctionConcurrency`. Without `lambda:GetFunctionUrlConfig`, `arco info` shows the URL as
+permission of the URL), `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` (every deploy reads the
+reserved concurrency, to lift a limit that left `arco.php`) and, with `maxInstances:`, `lambda:PutFunctionConcurrency`.
+If the concurrency cannot be set or lifted, the deploy warns (`deploy.http_concurrency_failed`) and the function stays
+live. Without `lambda:GetFunctionUrlConfig`, `arco info` shows the URL as
 unknown (`info.http_denied`).
 
 ## Responses

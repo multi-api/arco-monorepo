@@ -930,8 +930,8 @@ Only when `arco.php` has `http()` (see [HTTP functions](configuration.md#http-fu
 - the Function URL on the `live` alias: `lambda:CreateFunctionUrlConfig`, `lambda:GetFunctionUrlConfig`,
   `lambda:UpdateFunctionUrlConfig`, `lambda:DeleteFunctionUrlConfig`
 - the public permission of that URL: `lambda:AddPermission`, `lambda:GetPolicy`, `lambda:RemovePermission`
-- with `maxInstances:`, the reserved concurrency: `lambda:PutFunctionConcurrency`, `lambda:GetFunctionConcurrency`,
-  `lambda:DeleteFunctionConcurrency`
+- the reserved concurrency: `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` on every deploy
+  (to lift a limit removed from `arco.php`), and `lambda:PutFunctionConcurrency` with `maxInstances:`
 - `tag:GetResources`, to find the HTTP functions of entries removed from `arco.php` (without it the deploy and
   `arco remove` warn and leave them)
 

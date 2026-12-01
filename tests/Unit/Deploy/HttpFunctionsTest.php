@@ -295,6 +295,25 @@ final class HttpFunctionsTest extends TestCase
         self::assertSame(['UpdateAlias', 'GetFunctionUrlConfig', 'GetPolicy', 'GetFunctionConcurrency', 'DeleteFunctionConcurrency'], $this->aws->calls);
     }
 
+    public function test_a_concurrency_error_after_a_passing_check_keeps_the_function_live(): void
+    {
+        $this->aws->handler->append(
+            new Result(),
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            AwsMocks::error(LambdaException::class, 'GetFunctionConcurrency', 'AccessDeniedException', 403, 'not allowed'),
+        );
+        $this->http->append(new Response(404, ['x-arco-http' => 'not-served']));
+
+        $url = $this->activate(new HttpConfig('reports', ['/a']), '8', '7');
+
+        self::assertSame(self::URL, $url);
+        self::assertSame(['UpdateAlias', 'GetFunctionUrlConfig', 'GetPolicy', 'GetFunctionConcurrency'], $this->aws->calls);
+        self::assertSame(['deploy.http_concurrency_failed', ['name' => 'reports', 'function' => self::FUNCTION, 'error' => 'not allowed']], $this->steps[0]);
+        self::assertSame('deploy.http_ready', $this->steps[1][0]);
+        self::assertCount(2, $this->steps);
+    }
+
     public function test_existing_lists_only_this_environments_http_functions(): void
     {
         $arn = fn (string $name) => ['ResourceARN' => "arn:aws:lambda:us-east-1:111111111111:function:$name"];
