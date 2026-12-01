@@ -918,6 +918,25 @@ With `queue()`, the deploy profile also needs:
 - `tag:GetResources`, to find the workers of queues removed from `arco.php` (without it the deploy warns and
   leaves them)
 
+### Permissions for HTTP functions
+
+Only when `arco.php` has `http()` (see [HTTP functions](configuration.md#http-functions)); on the HTTP functions
+(`arn:aws:lambda:*:*:function:*-http-*` and `...:*-http-*:*`):
+
+- the actions of the queue workers above: `lambda:CreateFunction`, `lambda:UpdateFunctionCode`,
+  `lambda:UpdateFunctionConfiguration`, `lambda:GetFunctionConfiguration`, `lambda:PublishVersion`,
+  `lambda:CreateAlias`, `lambda:UpdateAlias`, `lambda:GetAlias`, `lambda:TagResource`,
+  `lambda:ListVersionsByFunction`, `lambda:DeleteFunction`
+- the Function URL on the `live` alias: `lambda:CreateFunctionUrlConfig`, `lambda:GetFunctionUrlConfig`,
+  `lambda:UpdateFunctionUrlConfig`, `lambda:DeleteFunctionUrlConfig`
+- the public permission of that URL: `lambda:AddPermission`, `lambda:GetPolicy`, `lambda:RemovePermission`
+- with `maxInstances:`, the reserved concurrency: `lambda:PutFunctionConcurrency`, `lambda:GetFunctionConcurrency`,
+  `lambda:DeleteFunctionConcurrency`
+- `tag:GetResources`, to find the HTTP functions of entries removed from `arco.php` (without it the deploy and
+  `arco remove` warn and leave them)
+
+`arco info` needs `lambda:GetFunctionUrlConfig` to show the URL (without it: `unknown`, `info.http_denied`).
+
 Adopting a retained queue, bucket or table from a [config layer](config-layer.md#adopting-retained-resources)
 (`adopt: true`) also needs, to import it into the resources stack with a CloudFormation `IMPORT` change set:
 

@@ -413,7 +413,7 @@ return [
     'deploy.queue_other_consumer' => 'La cola {queue} ya tiene otros consumidores ({functions}). Arco agregó su worker igualmente: los trabajos se repartirán entre todos. Elimina el otro mapeo de origen de eventos si solo el worker de Arco debe leerla.',
     'deploy.success_http' => 'HTTP {name}: {url}',
     'deploy.http_ready' => 'Función HTTP {name}: {function} está activa (versión {version}) en {url}',
-    'deploy.http_failed' => 'La función HTTP {name} ({function}) no respondió su comprobación por la Function URL ({error}); la versión anterior, si la había, sigue activa. Permite lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission y lambda:RemovePermission en el perfil si el error es de acceso denegado.',
+    'deploy.http_failed' => 'La función HTTP {name} ({function}) no pudo activarse ({error}); la versión anterior, si la había, sigue activa. Si el error es de acceso denegado, permite lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission y lambda:RemovePermission en el perfil.',
     'deploy.http_missing' => 'La función HTTP {function} desapareció durante el despliegue.',
     'deploy.http_url_missing' => 'AWS no devolvió una Function URL para la función HTTP {function}.',
     'deploy.http_update_failed' => 'Falló la actualización de la función HTTP {function}: {reason}',

@@ -114,6 +114,7 @@ rules and `adopt` are in [Config layer](config-layer.md).
 | `permissions(array)` | `[]` | Extra IAM statements for the managed execution role (below) |
 | `exclude(array)` / `include(array)` | preset rules | Packaging globs (below) |
 | `domain(string\|array)` | none | Custom domains served through CloudFront (below); lowercase hostnames, no wildcards, at most 10 |
+| `http(name, routes: [...], timeout: ?int, memory: ?int, maxInstances: ?int)` | none | A plain Lambda function with its own public Function URL that serves only the listed routes of the app (see [HTTP functions](#http-functions)); Laravel apps only; `http(name, false)` drops an app-level entry from an environment |
 | `tenantDomains(string $target)` | none | Declare a routing hostname for customer domains; needs `domain()`; experimental (see [Tenant domain routing](#tenant-domain-routing)) |
 | `dns(string\|false $dns)` | Route 53 in the deploy account | `dns('profile')`: Route 53 in the account of that AWS profile; `dns('cloudflare')`: Cloudflare (see [Cloudflare](#cloudflare)), so a profile named `cloudflare` cannot be used here; `dns(false)`: DNS is elsewhere, Arco prints the records |
 | `deployCommands(array)` | `[]` | Commands run on the console function during every deploy, before traffic moves; an environment's list replaces the app's |
@@ -209,7 +210,7 @@ takes the variables out of the Lambda environment:
 
 ### Named arguments
 
-`queue()`, `storage()`, `table()`, `cache()`, `failedJobsTable()`, `console()` and the `Runtime` methods documented with
+`queue()`, `storage()`, `table()`, `cache()`, `failedJobsTable()`, `console()`, `http()` and the `Runtime` methods documented with
 named arguments (`workers()`, `binary()` with `php:`) are covered by the 1.x promise with those names: write
 `->queue('emails', timeout: 120)` or `->console(timeout: 300)`. For every other method only the positional form
 is covered (`->maxInstances(10)`, not `->maxInstances(count: 10)`), and the order of the options after a queue's,
@@ -1283,6 +1284,96 @@ resources stack. With your own `role()`, give it the same:
 The deploy profile needs the table actions of
 [Permissions for storage and tables](getting-started.md#permissions-for-storage-and-tables); the
 `arn:aws:dynamodb:*:*:table/<app>-*` resource there covers these tables too.
+
+## HTTP functions
+
+`http()` deploys a second kind of function next to the Web Function: a plain Lambda that runs your Laravel app in web
+mode behind its own public Function URL and answers **only the routes you list**.
+
+```php
+->http('reports', routes: ['/api/v1/usage', '/hooks/*'], timeout: 30, memory: 1024, maxInstances: 20)
+```
+
+It deploys `<app>-<env>-http-<name>` and prints (and `arco info` shows) its URL, which is stable across deploys
+because it belongs to the function's `live` alias.
+
+### When to use it
+
+Use it for an endpoint that a few clients call a lot and that does not need the Web Function's size: a usage
+beacon, a webhook receiver, a polling route. A Web Function instance is a 2 vCPU / 2 GB environment that handles many
+requests at once and is billed for its time while it handles them; a plain Lambda with a small `memory:` handles one
+request at a time and is billed per request and per millisecond at that size. Which is cheaper depends on your traffic
+and on how long a request takes: measure before moving a route. For everything else, keep serving the route from the
+Web Function (and its custom domain, if any).
+
+### Options
+
+| Option | Default | What it does |
+|---|---|---|
+| `routes:` | required | Absolute paths the function serves: exact (`/api/v1/usage`) or a prefix ending in `/*` (`/hooks/*`, which matches only below the prefix). No query string and no `{param}` syntax: the app's own router still resolves the request, the list only decides what reaches it |
+| `timeout:` | 30 | Seconds (1 to 900) |
+| `memory:` | 1024 | MB (128 to 10240); Lambda gives CPU in proportion |
+| `maxInstances:` | none | Reserved concurrency of the function (at least 1). It is taken from the account's unreserved Lambda concurrency pool, so it cannot be set higher than what the account has left |
+
+The name starts with a lowercase letter and holds lowercase letters, digits and hyphens; `<app>-<env>-http-<name>` must
+fit Lambda's 64 characters. Repeated calls for a name accumulate; an environment's entry merges over the app's;
+`http('reports', false)` in an environment drops an app-level entry.
+
+### How requests are served
+
+- **The URL is public** (`AuthType NONE`). Anyone who knows it can call the listed routes: authenticate in the app,
+  with middleware, as you would for the Web Function with `auth('public')`.
+- **Only listed routes reach the app.** Any other path answers `404` from the function itself, with the header
+  `x-arco-http: not-served`, before Laravel boots a request. `/.arco-http-check` is reserved: Arco calls it to verify a
+  deploy.
+- **Laravel apps only**, with `multiapi/arco-laravel` `^0.12`. A process app (`arco.json` or `go.mod`)
+  refuses `http()` with `config.http_requires_laravel`. A [config layer](config-layer.md) does not carry `http()` in
+  this release; set it in `arco.php`.
+- **Payload.** The Function URL has Lambda's 6 MB request and response limit and does not stream (the
+  [Responses](#responses) section describes the Web Function, which does). Form and multipart bodies work.
+- **Forwarded headers are Lambda's.** The client IP, host and scheme are what the Function URL reports; any incoming
+  `X-Forwarded-*` or `Forwarded` header from the client is dropped, so `request()->ip()` and `request()->secure()`
+  cannot be spoofed.
+- **Telemetry:** each request counts as a `web` invocation ([Telemetry](telemetry.md)).
+- **VPC:** with `vpc()` the HTTP functions run in the VPC like the workers do.
+
+### A warm function keeps Laravel booted
+
+Between requests a warm function keeps the application booted, as the queue workers do. Arco resets what Laravel
+expects per request: auth guards, the session, queued cookies and redirects. It does **not** reset data your code put
+in global state: `View::share()` data, `URL::defaults()`, `config()->set()` changes and `App::setLocale()`. A
+middleware that sets one of these must set it on **every** request, never conditionally ("only if the header is
+present"), or one request's value leaks into the next. The `array` session driver keeps nothing between requests.
+A service provider that reads `request()` while booting sees a placeholder `http://localhost/` request, as in
+`artisan` commands.
+
+Laravel boots fully when the function starts, so a broken provider or configuration is an initialisation error
+(`Arco.HttpInit` in the logs and in the deploy check), not a failure on the first request.
+
+### Deploy, rollback and remove
+
+The deploy creates or updates each HTTP function, publishes a version, points `live` at it, opens the URL and calls
+`/.arco-http-check` through it, after the Web Function has been verified. If the check fails, an existing function goes
+back to its previous version and a new function loses its URL; the deploy warns (`deploy.http_failed`; the Web Function
+stays deployed and the other HTTP functions go on). A clean-up that cannot finish is reported too (`deploy.http_cleanup_failed`), because the URL may still serve
+the failed version. An entry removed from `arco.php` is deleted on the next deploy (`deploy.http_removed`), and
+`arco remove` deletes all of the environment's HTTP functions. They appear in `arco info --resources` (as deleted
+after a remove). `arco deploy --json` and `arco remove --json` always carry `"http"` in the result (`{}` when there
+is none): name to `{function, url}`, only for functions that passed this deploy's check. `arco info --json` has
+`http`: name to `{function, url, routes, memory, timeout, maxInstances}`.
+
+The HTTP functions run the console package, so the package must stay under Lambda's 250 MB limit for classic functions
+(`deploy.http_package_too_large` otherwise).
+
+### HTTP function permissions
+
+The deploy profile needs the Lambda actions listed under
+[Minimal IAM permissions](getting-started.md#minimal-iam-permissions) for `*-http-*` functions, including the Function
+URL actions (`lambda:CreateFunctionUrlConfig`, `lambda:GetFunctionUrlConfig`, `lambda:UpdateFunctionUrlConfig`,
+`lambda:DeleteFunctionUrlConfig`), `lambda:AddPermission`, `lambda:GetPolicy` and `lambda:RemovePermission` (the public
+permission of the URL) and, with `maxInstances:`, `lambda:PutFunctionConcurrency`, `lambda:GetFunctionConcurrency`
+and `lambda:DeleteFunctionConcurrency`. Without `lambda:GetFunctionUrlConfig`, `arco info` shows the URL as
+unknown (`info.http_denied`).
 
 ## Responses
 
