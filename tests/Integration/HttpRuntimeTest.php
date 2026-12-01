@@ -64,6 +64,7 @@ final class HttpRuntimeTest extends TestCase
 
         $check = $this->invoke(self::event('/.arco-http-check'));
         self::assertSame(404, $check['statusCode']);
+        self::assertSame('not-served', $check['headers']['x-arco-http'], 'the deploy check depends on this header');
         self::assertNull($this->api?->initError());
     }
 

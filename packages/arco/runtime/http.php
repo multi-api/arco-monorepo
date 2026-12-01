@@ -5,6 +5,7 @@
 // bundle, secrets, storage, phpIni), then becomes `php runtime/http-loop.php`, which boots Laravel once in web mode
 // and serves every Function URL event through the Runtime API.
 
+use Multiapi\Arco\ConsoleRuntime\Launcher;
 use Multiapi\Arco\ConsoleRuntime\Preparation;
 use Multiapi\Arco\ConsoleRuntime\RuntimeApi;
 
@@ -42,15 +43,4 @@ try {
 }
 
 /** @var array<string, string> $childEnv */
-if (function_exists('pcntl_exec')) {
-    // The loop replaces this process: no wrapper to forward signals or the exit code.
-    pcntl_exec($php[0], $arguments, $childEnv);
-    // Only reached when the exec failed: fall through to the child process.
-}
-$process = proc_open([$php[0], ...$arguments], [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes, null, $childEnv);
-if (! is_resource($process)) {
-    $log(['arco' => 'fatal', 'error' => "Cannot start {$php[0]}."]);
-    $api->initError('Arco.HttpInit', "Cannot start {$php[0]}.");
-    exit(1);
-}
-exit(proc_close($process));
+Launcher::run($php[0], $arguments, $childEnv, $api, 'Arco.HttpInit', $log);

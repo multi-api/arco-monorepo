@@ -28,6 +28,11 @@ $fail = static function (string $message) use ($endpoint): never {
 };
 
 try {
+    foreach (["$root/app/vendor/autoload.php", "$root/app/bootstrap/app.php"] as $file) {
+        if (! is_file($file)) {
+            $fail("The app is incomplete: $file does not exist.");
+        }
+    }
     require "$root/app/vendor/autoload.php";
     $loop = 'Multiapi\\Arco\\Laravel\\Http\\LambdaHttpLoop';
     if (! class_exists($loop)) {
@@ -38,6 +43,8 @@ try {
         $fail('ARCO_HTTP_ROUTES is not a JSON list of paths (deploy again with arco deploy).');
     }
 
+    $app = require "$root/app/bootstrap/app.php";
+    // After the app is built: the boot bucket counts from the process start to the runtime being ready.
     $telemetry = null;
     try {
         $config = Preparation::config($root);
@@ -48,7 +55,6 @@ try {
         // Telemetry never stops a function.
     }
 
-    $app = require "$root/app/bootstrap/app.php";
     $runtimeApiClient = 'Multiapi\\Arco\\Laravel\\Queue\\RuntimeApiClient';
     $server = new $loop($app, new $runtimeApiClient($endpoint), array_values($routes), $telemetry);
 } catch (\Throwable $e) {
