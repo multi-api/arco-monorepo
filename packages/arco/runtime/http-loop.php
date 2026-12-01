@@ -44,7 +44,10 @@ try {
     }
 
     $app = require "$root/app/bootstrap/app.php";
-    // After the app is built: the boot bucket counts from the process start to the runtime being ready.
+    // Boot Laravel (config, providers) now, as the queue workers do, not on the first request: a broken provider or
+    // config becomes an init error. The loop's kernel->handle() finds it bootstrapped (Kernel::bootstrap() is idempotent).
+    $app->make('Illuminate\\Contracts\\Http\\Kernel')->bootstrap();
+    // After the boot: the boot bucket counts from the process start to the runtime being ready.
     $telemetry = null;
     try {
         $config = Preparation::config($root);
@@ -58,7 +61,7 @@ try {
     $runtimeApiClient = 'Multiapi\\Arco\\Laravel\\Queue\\RuntimeApiClient';
     $server = new $loop($app, new $runtimeApiClient($endpoint), array_values($routes), $telemetry);
 } catch (\Throwable $e) {
-    $fail($e->getMessage());
+    $fail($e::class . ': ' . $e->getMessage());
 }
 
 $server->run();

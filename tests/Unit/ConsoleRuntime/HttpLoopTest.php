@@ -63,4 +63,39 @@ final class HttpLoopTest extends TestCase
         self::assertSame('Arco.HttpInit', $error['type']);
         self::assertStringContainsString('bootstrap/app.php does not exist', $error['body']);
     }
+
+    public function test_a_provider_that_throws_while_booting_reports_an_init_error_naming_the_exception(): void
+    {
+        $autoload = dirname(__DIR__, 3) . '/vendor/autoload.php';
+        file_put_contents("$this->root/app/vendor/autoload.php", "<?php require '$autoload';");
+        mkdir("$this->root/app/bootstrap/cache", 0777, true);
+        file_put_contents("$this->root/app/bootstrap/app.php", <<<'PHP'
+            <?php
+            class ThrowingProvider extends Illuminate\Support\ServiceProvider
+            {
+                public function boot(): void
+                {
+                    throw new RuntimeException('provider exploded');
+                }
+            }
+            return Illuminate\Foundation\Application::configure(basePath: dirname(__DIR__))
+                ->withProviders([ThrowingProvider::class])
+                ->withKernels()
+                ->create();
+            PHP);
+        $process = new Process([PHP_BINARY, "$this->root/runtime/http-loop.php"], "$this->root/app", [
+            'AWS_LAMBDA_RUNTIME_API' => "127.0.0.1:{$this->api->port}",
+            'LAMBDA_TASK_ROOT' => $this->root,
+            'ARCO_HTTP_ROUTES' => '["/up"]',
+            'APP_KEY' => 'base64:' . base64_encode(str_repeat('a', 32)),
+        ]);
+        $process->setTimeout(30);
+        $process->run();
+
+        self::assertSame(1, $process->getExitCode(), $process->getOutput() . $process->getErrorOutput());
+        $error = $this->api->initError();
+        self::assertNotNull($error);
+        self::assertSame('Arco.HttpInit', $error['type']);
+        self::assertStringContainsString('RuntimeException: provider exploded', $error['body']);
+    }
 }
