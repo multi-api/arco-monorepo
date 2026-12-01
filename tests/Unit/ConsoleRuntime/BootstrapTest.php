@@ -252,6 +252,37 @@ final class BootstrapTest extends TestCase
         self::assertStringNotContainsString('console.php', $run->getOutput());
     }
 
+    public function test_an_http_function_runs_the_http_runtime(): void
+    {
+        $path = $this->packagedPhp();
+
+        $run = $this->bootstrap(env: ['PATH' => $path, 'ARCO_HTTP_FUNCTION' => 'reports']);
+
+        self::assertSame(0, $run->getExitCode(), $run->getOutput() . $run->getErrorOutput());
+        self::assertStringContainsString("fake-php $this->root/runtime/http.php\n", $run->getOutput());
+        self::assertStringNotContainsString('console.php', $run->getOutput());
+        self::assertStringNotContainsString('worker.php', $run->getOutput());
+        self::assertStringContainsString("cwd $this->root/app", $run->getOutput());
+    }
+
+    public function test_an_http_function_runs_the_http_runtime_with_the_downloaded_binary(): void
+    {
+        $run = $this->bootstrap(env: ['ARCO_HTTP_FUNCTION' => 'reports']);
+
+        self::assertSame(0, $run->getExitCode(), $run->getOutput() . $run->getErrorOutput());
+        self::assertStringContainsString("fake-frankenphp php-cli $this->root/runtime/http.php\n", $run->getOutput());
+        self::assertStringNotContainsString('console.php', $run->getOutput());
+    }
+
+    public function test_an_http_function_wins_over_a_worker_queue(): void
+    {
+        $path = $this->packagedPhp();
+
+        $run = $this->bootstrap(env: ['PATH' => $path, 'ARCO_HTTP_FUNCTION' => 'reports', 'ARCO_WORKER_QUEUE' => 'emails']);
+
+        self::assertStringContainsString("fake-php $this->root/runtime/http.php\n", $run->getOutput());
+    }
+
     public function test_an_empty_worker_queue_runs_the_console(): void
     {
         $path = $this->packagedPhp();
