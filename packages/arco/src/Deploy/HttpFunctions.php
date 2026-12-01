@@ -125,6 +125,20 @@ final class HttpFunctions
         return $url;
     }
 
+    /** The Function URL of the live alias, or null when the function or its URL does not exist. */
+    public function url(string $function): ?string
+    {
+        try {
+            $current = Aws::call($this->lambda, 'GetFunctionUrlConfig', ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS]);
+        } catch (LambdaException $e) {
+            if ($e->getAwsErrorCode() === 'ResourceNotFoundException') {
+                return null;
+            }
+            throw $e;
+        }
+        return Aws::string($current['FunctionUrl'] ?? null);
+    }
+
     /**
      * Creates the URL on the live alias, or corrects its auth type; a URL that is right is not written.
      *

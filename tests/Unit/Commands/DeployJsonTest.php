@@ -33,6 +33,7 @@ final class DeployJsonTest extends TestCase
     private string $project;
     private string $cwd;
     private MockHandler $aws;
+    private bool $httpLoop = false;
     /** @var array<string, string|false> */
     private array $savedEnv = [];
     private float $now = 1792591385.0;
@@ -91,7 +92,13 @@ final class DeployJsonTest extends TestCase
     {
         $command = new DeployCommand(
             awsFactory: fn (?string $profile, string $region) => new AwsClients($profile, $region, ['handler' => $this->aws, 'credentials' => false]),
-            pipeline: new DeployPipeline(new Builder($runner ?? new FakeRunner()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
+            pipeline: new DeployPipeline(new Builder($runner ?? new FakeRunner(onRun: function (array $command, string $cwd): void {
+                if ($this->httpLoop && is_dir($cwd)) {
+                    // composer install in the staging copy: the loop the http() entries need
+                    @mkdir("$cwd/vendor/multiapi/arco-laravel/src/Http", 0777, true);
+                    file_put_contents("$cwd/vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php", '<?php');
+                }
+            })), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
             deployerFactory: function () use ($deployer, $onDeployer) {
                 if ($onDeployer !== null) {
                     $onDeployer();
@@ -145,7 +152,7 @@ final class DeployJsonTest extends TestCase
         }
         $results = array_keys(array_filter($lines, fn (array $l) => $l['type'] === 'result'));
         self::assertSame([count($lines) - 1], $results, 'exactly one result, the last line');
-        self::assertSame(['schema', 'type', 'outcome', 'app', 'environment', 'revision', 'url', 'domains', 'rolled_back', 'cold_start_ms', 'cold_start_deferred', 'error'], array_keys($lines[count($lines) - 1]));
+        self::assertSame(['schema', 'type', 'outcome', 'app', 'environment', 'revision', 'url', 'domains', 'rolled_back', 'cold_start_ms', 'cold_start_deferred', 'error', 'http'], array_keys($lines[count($lines) - 1]));
         return $lines;
     }
 
@@ -177,7 +184,7 @@ final class DeployJsonTest extends TestCase
         self::assertSame(0, $tester->getStatusCode());
         self::assertSame([
             'schema' => 1, 'type' => 'result', 'outcome' => 'deployed', 'app' => 'shop', 'environment' => 'production',
-            'revision' => 'rev-2', 'url' => 'https://abc.on.aws', 'domains' => [], 'rolled_back' => false, 'cold_start_ms' => 800, 'cold_start_deferred' => null, 'error' => null,
+            'revision' => 'rev-2', 'url' => 'https://abc.on.aws', 'domains' => [], 'rolled_back' => false, 'cold_start_ms' => 800, 'cold_start_deferred' => null, 'error' => null, 'http' => [],
         ], self::last($lines));
         $started = self::keys($lines, 'started');
         self::assertSame('build.staging', $started[0]);
@@ -197,6 +204,22 @@ final class DeployJsonTest extends TestCase
         // --json never asks: no account-lock question, arco.php unchanged.
         self::assertSame($before, (string) file_get_contents("$this->project/arco.php"));
         self::assertSame('', $tester->getErrorOutput());
+    }
+
+    public function test_the_result_lists_the_http_functions_that_passed_as_an_object(): void
+    {
+        $this->aws->append(new Result(['Account' => '222222222222']));
+        $deployer = $this->existing();
+        $this->httpLoop = true;
+        file_put_contents("$this->project/composer.json", '{"require": {}}');
+        file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->http('reports', routes: ['/r'])", (string) file_get_contents("$this->project/arco.php")));
+        $deployer->httpUrls = ['reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/']];
+        $tester = $this->tester($deployer);
+
+        $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true, '--json' => true], ['interactive' => false]);
+
+        self::assertStringContainsString('"http":{"reports":{"function":"shop-production-http-reports","url":"https://abc.lambda-url.us-east-1.on.aws/"}}', $tester->getDisplay());
+        self::assertStringContainsString('"error":null,"http":{', $tester->getDisplay());
     }
 
     public function test_the_telemetry_notice_goes_to_stderr_and_stdout_stays_the_json_stream(): void

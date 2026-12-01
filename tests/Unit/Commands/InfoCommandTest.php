@@ -191,7 +191,7 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         self::assertSame(['distribution' => 'ETENANT', 'connectionGroup' => 'cg_1', 'target' => 'routing.example.com', 'endpoint' => 'd222.cloudfront.net', 'tenants' => 42], $json['tenantDomains']);
-        self::assertSame('tenantDomains', array_key_last($json), 'appended after the existing keys');
+        self::assertSame(['tenantDomains', 'http'], array_slice(array_keys($json), -2), 'appended after the existing keys, http (0.27) after it');
         putenv('AWS_PROFILE');
         $project->restore();
     }
@@ -260,7 +260,7 @@ final class InfoCommandTest extends TestCase
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         unset($json['schema']);
         self::assertSame(
-            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules'],
+            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http'],
             array_keys($json),
         );
         $tester->execute(['--env' => 'production'], ['interactive' => false]);
@@ -507,6 +507,38 @@ final class InfoCommandTest extends TestCase
         $project->restore();
     }
 
+    public function test_shows_the_http_functions_with_their_urls(): void
+    {
+        $config = str_replace('->concurrency(48)', "->concurrency(48)->http('reports', routes: ['/api/usage', '/hooks/*'], timeout: 60, memory: 512, maxInstances: 5)->http('late', routes: ['/late'])", ProjectFixture::standardConfig());
+        $project = new ProjectFixture($config);
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1', http: [
+            'reports' => ['url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'error' => null],
+            'late' => ['url' => null, 'error' => null],
+        ]);
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        $display = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('HTTP reports https://abc.lambda-url.us-east-1.on.aws/ · /api/usage, /hooks/*', $display);
+        self::assertStringContainsString('HTTP late not deployed yet', $display);
+
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        $json = json_decode($tester->getDisplay(), true);
+        self::assertSame([
+            'reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'routes' => ['/api/usage', '/hooks/*'], 'memory' => 512, 'timeout' => 60, 'maxInstances' => 5],
+            'late' => ['function' => 'shop-production-http-late', 'url' => null, 'routes' => ['/late'], 'memory' => 1024, 'timeout' => 30, 'maxInstances' => null],
+        ], $json['http']);
+        putenv('AWS_PROFILE');
+        $project->restore();
+
+        $project = new ProjectFixture(ProjectFixture::standardConfig());
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => throw new \LogicException('no AWS expected')));
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        self::assertStringContainsString('"http": {}', $tester->getDisplay());
+        $project->restore();
+    }
+
     public function test_queues_without_remote_status_have_no_url_or_version(): void
     {
         $project = new ProjectFixture(str_replace('->concurrency(48)', "->concurrency(48)->queue('emails')", ProjectFixture::standardConfig()));
@@ -722,7 +754,7 @@ final class InfoCommandTest extends TestCase
         self::assertSame('schema', array_key_first($json), 'first key, as in info --resources');
         unset($json['schema']);
         self::assertSame(
-            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules'],
+            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http'],
             array_keys($json),
         );
         $project->restore();
@@ -842,7 +874,7 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--json' => true, '--permissions-boundary' => 'arn:aws:iam::123456789012:policy/flag'], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         self::assertSame('arn:aws:iam::123456789012:policy/flag', $json['permissions_boundary']);
-        self::assertSame(['permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules'], array_slice(array_keys($json), -5), 'appended after tables, then endpoint_auth (0.11.4), vpc (0.12), runtime and schedules (process runtime)');
+        self::assertSame(['permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http'], array_slice(array_keys($json), -6), 'appended after tables, then endpoint_auth (0.11.4), vpc (0.12), runtime and schedules (process runtime)');
         self::assertArrayNotHasKey('permissionsBoundary', $json['settings'], 'the top-level key carries it; settings keep their keys');
         $project->restore();
     }
@@ -963,7 +995,7 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--profile' => 'p', '--json' => true], ['interactive' => false]);
 
         $keys = array_keys(json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR));
-        self::assertSame(['tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'error'], array_slice($keys, -7));
+        self::assertSame(['tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http', 'error'], array_slice($keys, -8));
         $project->restore();
     }
 
@@ -995,7 +1027,7 @@ final class InfoCommandTest extends TestCase
         self::assertSame([
             'schema', 'function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache',
             'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc',
-            'runtime', 'schedules',
+            'runtime', 'schedules', 'http',
         ], array_keys($json));
         self::assertSame(['name', 'url', 'existing', 'dlq', 'worker', 'route'], array_keys($json['queues'][0]));
         self::assertNull($json['queues'][0]['route']);

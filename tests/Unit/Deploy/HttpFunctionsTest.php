@@ -105,6 +105,17 @@ final class HttpFunctionsTest extends TestCase
         self::assertSame('NONE', $this->aws->params[2]['AuthType']);
     }
 
+    public function test_url_reads_the_live_aliass_url_and_a_missing_one_is_null(): void
+    {
+        $this->aws->handler->append(new Result(['FunctionUrl' => self::URL]), AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404));
+
+        $functions = $this->functions();
+        self::assertSame(self::URL, $functions->url(self::FUNCTION));
+        self::assertNull($functions->url(self::FUNCTION));
+        self::assertSame(['GetFunctionUrlConfig', 'GetFunctionUrlConfig'], $this->aws->calls);
+        self::assertSame(['FunctionName' => self::FUNCTION, 'Qualifier' => 'live'], array_intersect_key($this->aws->params[0], ['FunctionName' => 1, 'Qualifier' => 1]));
+    }
+
     public function test_a_failed_check_moves_the_alias_back(): void
     {
         $this->existingUrlAndStatements();

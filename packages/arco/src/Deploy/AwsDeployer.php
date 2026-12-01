@@ -1947,6 +1947,15 @@ final class AwsDeployer implements Deployer
         if (RevisionFactory::usesVpc($config)) {
             $endpoints = $config->vpc?->endpointIds() === [] ? [] : $this->endpointStatus($config);
         }
+        $http = [];
+        foreach ($config->http as $entry) {
+            try {
+                $http[$entry->name] = ['url' => $this->httpFunctions()->url($config->httpFunctionName($entry->name)), 'error' => null];
+            } catch (AwsException $e) {
+                // Unknown (e.g. without lambda:GetFunctionUrlConfig), never "not deployed yet".
+                $http[$entry->name] = ['url' => null, 'error' => $e->getAwsErrorCode() ?? 'UnknownError'];
+            }
+        }
         $located = $this->located($config);
         return new AppStatus(
             $config->functionName(),
@@ -1964,6 +1973,7 @@ final class AwsDeployer implements Deployer
             $vpc,
             $endpoints,
             $schedules,
+            $http,
         );
     }
 
