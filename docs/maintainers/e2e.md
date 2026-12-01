@@ -122,9 +122,11 @@ Both former gaps were filed and fixed: [floci-io/floci#5979](https://github.com/
 
 # Real-AWS end-to-end run
 
-`composer test:e2e-aws` (`bin/test-docker e2e-aws`, PHPUnit suite `e2e-aws`, `tests/E2e/AwsE2eTest.php`) deploys `examples/laravel` (environment `e2e`: console, scheduler every minute, queue `default`, storage `files`, cache, Lambda URL only, no custom domain) to the dedicated Arco E2E account and runs the same checks as the Floci suite minus the custom domain. `test_storage` must pass on AWS. It is the release gate (see [releasing.md](releasing.md)); it is manual and is not run in CI.
+`composer test:e2e-aws` (`bin/test-docker e2e-aws`, PHPUnit suite `e2e-aws`, `tests/E2e/AwsE2eTest.php`) deploys `examples/laravel` (environment `e2e`: console, scheduler every minute, queue `default`, storage `files`, cache, a public `http('reports')` HTTP function with its own Function URL, Lambda URL only, no custom domain) to the dedicated Arco E2E account and runs the same checks as the Floci suite minus the custom domain. `test_storage` must pass on AWS. It is the release gate (see [releasing.md](releasing.md)); it is manual and is not run in CI.
 
 It is a **dry run unless `ARCO_E2E_DRY_RUN=0`**. Until the dedicated account exists, only the dry run is meaningful, and only once that account's profile is set up.
+
+The HTTP function is public: the E2E profile needs the [HTTP function permissions](../../packages/arco/docs/getting-started.md#permissions-for-http-functions) (Function URL, `lambda:AddPermission`, `lambda:InvokeFunction` and the concurrency actions on `*-http-*` functions). It is reachable from the internet while the run lasts.
 
 ## Inputs
 

@@ -1314,7 +1314,7 @@ Web Function (and its custom domain, if any).
 | `routes:` | required | Absolute paths the function serves: exact (`/api/v1/usage`) or a prefix ending in `/*` (`/hooks/*`, which matches only below the prefix). No query string and no `{param}` syntax: the app's own router still resolves the request, the list only decides what reaches it |
 | `timeout:` | 30 | Seconds (1 to 900) |
 | `memory:` | 1024 | MB (128 to 10240); Lambda gives CPU in proportion |
-| `maxInstances:` | none | Reserved concurrency of the function (at least 1). It is taken from the account's unreserved Lambda concurrency pool, so it cannot be set higher than what the account has left |
+| `maxInstances:` | none | Reserved concurrency of the function (at least 1). It is taken from the account's unreserved Lambda concurrency pool, so it cannot be set higher than what the account has left. Not setting it lifts **any** reserved concurrency the function has, including one set outside Arco (console or API), on every deploy |
 
 The name starts with a lowercase letter and holds lowercase letters, digits and hyphens; `<app>-<env>-http-<name>` must
 fit Lambda's 64 characters. Repeated calls for a name accumulate; an environment's entry merges over the app's;
@@ -1341,8 +1341,10 @@ fit Lambda's 64 characters. Repeated calls for a name accumulate; an environment
 ### A warm function keeps Laravel booted
 
 Between requests a warm function keeps the application booted, as the queue workers do. Arco resets what Laravel
-expects per request: auth guards, the session, queued cookies and redirects. It does **not** reset data your code put
-in global state: `View::share()` data, `URL::defaults()`, `config()->set()` changes and `App::setLocale()`. A
+expects per request: auth guards, the session, queued cookies and redirects, the locale (back to the one the app
+booted with, so `App::setLocale()` does not leak) and any database transaction a request left open (rolled back to
+level 0 on every connection already resolved). It does **not** reset data your code put in global state:
+`View::share()` data, `URL::defaults()` and `config()->set()` changes. A
 middleware that sets one of these must set it on **every** request, never conditionally ("only if the header is
 present"), or one request's value leaks into the next. The `array` session driver keeps nothing between requests.
 A service provider that reads `request()` while booting sees a placeholder `http://localhost/` request, as in
@@ -1353,9 +1355,13 @@ Laravel boots fully when the function starts, so a broken provider or configurat
 
 ### Deploy, rollback and remove
 
-The deploy creates or updates each HTTP function, publishes a version, points `live` at it, opens the URL and calls
-`/.arco-http-check` through it, after the Web Function has been verified. If the check fails, an existing function goes
-back to its previous version and a new function loses its URL; the deploy warns (`deploy.http_failed`; the Web Function
+The deploy creates or updates each HTTP function and publishes a version, after the Web Function has been verified.
+Before anything serves it, Arco invokes that exact version (`lambda:InvokeFunction` with the version as qualifier) with
+a synthetic Function URL event for `GET /.arco-http-check`, and the version must answer `404` with
+`x-arco-http: not-served` and no function error. Only then does `live` move to it and, for a new function, the URL and
+its public permission get created; a final call to `/.arco-http-check` through the URL confirms it. If the pre-check
+fails, `live` does not move and nothing public is created; if the final check fails, an existing function goes back to
+its previous version and a new function loses its URL. Either way the deploy warns (`deploy.http_failed`; the Web Function
 stays deployed and the other HTTP functions go on). A clean-up that cannot finish is reported too (`deploy.http_cleanup_failed`), because the URL may still serve
 the failed version. An entry removed from `arco.php` is deleted on the next deploy (`deploy.http_removed`), and
 `arco remove` deletes all of the environment's HTTP functions. They appear in `arco info --resources` (as deleted
@@ -1370,11 +1376,11 @@ The HTTP functions run the console package, so the package must stay under Lambd
 ### HTTP function permissions
 
 The deploy profile needs the Lambda actions listed under
-[Minimal IAM permissions](getting-started.md#minimal-iam-permissions) for `*-http-*` functions, including the Function
+[Permissions for HTTP functions](getting-started.md#permissions-for-http-functions) for `*-http-*` functions, including the Function
 URL actions (`lambda:CreateFunctionUrlConfig`, `lambda:GetFunctionUrlConfig`, `lambda:UpdateFunctionUrlConfig`,
 `lambda:DeleteFunctionUrlConfig`), `lambda:AddPermission`, `lambda:GetPolicy` and `lambda:RemovePermission` (the public
 permission of the URL), `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` (every deploy reads the
-reserved concurrency, to lift a limit that left `arco.php`) and, with `maxInstances:`, `lambda:PutFunctionConcurrency`.
+reserved concurrency, to lift a limit that left `arco.php`) and, with `maxInstances:`, `lambda:PutFunctionConcurrency`. The pre-check needs `lambda:InvokeFunction` on `*-http-*` functions.
 If the concurrency cannot be set or lifted, the deploy warns (`deploy.http_concurrency_failed`) and the function stays
 live. Without `lambda:GetFunctionUrlConfig`, `arco info` shows the URL as
 unknown (`info.http_denied`).

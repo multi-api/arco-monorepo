@@ -8,7 +8,7 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 - **Added: HTTP functions.** `->http('reports', routes: ['/api/v1/usage'], timeout:, memory:, maxInstances:)` deploys
   `<app>-<env>-http-<name>`, a plain Lambda that runs the Laravel app in web mode behind a public Function URL on its
   `live` alias and serves only the listed routes (other paths answer 404 with `x-arco-http: not-served`). A new
-  version takes the alias only after the URL answers a check; on failure an existing function returns to its previous
+  version is first invoked with the check event (`lambda:InvokeFunction` on the version) and takes the alias only if it answers it, then the URL has to answer the check too; on failure an existing function returns to its previous
   version and a new one loses its URL. `arco remove` and a deploy without the entry delete the function. Needs
   `multiapi/arco-laravel` `^0.12`; Laravel apps only; no `http()` in config layers yet. See [HTTP
   functions](docs/configuration.md#http-functions).
@@ -27,12 +27,18 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   `lambda:CreateFunctionUrlConfig`, `lambda:GetFunctionUrlConfig`, `lambda:UpdateFunctionUrlConfig`,
   `lambda:DeleteFunctionUrlConfig`, `lambda:AddPermission`, `lambda:GetPolicy`, `lambda:RemovePermission`,
   `lambda:PutFunctionConcurrency` (with `maxInstances:`), `lambda:GetFunctionConcurrency` and
-  `lambda:DeleteFunctionConcurrency` (every deploy) on `*-http-*` functions, besides the worker actions
+  `lambda:DeleteFunctionConcurrency` (every deploy) and `lambda:InvokeFunction` (the pre-check) on `*-http-*` functions, besides the worker actions
   ([permissions](docs/getting-started.md#permissions-for-http-functions)).
 - **Fixed/Added: HTTP function logs.** `logRetention()` (and its 30-day default) now also covers each
   `/aws/lambda/<app>-<env>-http-<name>` log group, and `arco logs --source=http` reads them (`--source=all` includes
   them). The `{groups}` code of the `deploy.log_retention*` steps gains `web_http`, `all_http`, `web_queues_http` and
   `all_queues_http` (new `deploy.log_groups.*` messages).
+- **Fixed: HTTP function deploy.** The public URL no longer serves a new version before it has passed a check:
+  `HttpFunctions::activate()` invokes the version itself first, and only then moves `live`. A refused first alias move
+  or a non-AWS error is now reported as `deploy.http_failed` and undone like any other failure. Reserved concurrency:
+  with no `maxInstances:` the deploy lifts any reserved concurrency of the function, including one not set by Arco
+  (documented). The guarded-profile section of getting-started now lists the Function URL, concurrency and
+  `lambda:InvokeFunction` actions and the `lambda:CreateFunctionUrlConfig` risk.
 - **Changed:** with `vpc()`, the `functions` summary of the `deploy.vpc_*` and `remove.vpc_*` steps includes the
   environment's `-http-` functions, which run in the VPC like the workers. `PackageRequirements::ARCO_LARAVEL` is now
   `^0.12`.

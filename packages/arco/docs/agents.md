@@ -75,7 +75,7 @@ unless the user explicitly says otherwise for the case at hand.
   `config.http_name_too_long`, `config.http_routes_missing`, `config.http_route_invalid`, `config.http_timeout_invalid`,
   `config.http_memory_invalid`, `config.http_max_instances_invalid`. `deploy --json` and `remove --json` results always
   carry `"http"` (`{}` when none): name to `{function, url}`, only for functions that passed this deploy's check.
-  `info --json` has `http`: name to `{function, url (or null), routes, memory, timeout, maxInstances}`, and an entry may
+  `deploy.http_failed` also covers the pre-check: a new version is invoked itself with a `GET /.arco-http-check` event before the alias moves, and a version that fails it never takes the alias and a new function never gets its URL. `info --json` has `http`: name to `{function, url (or null), routes, memory, timeout, maxInstances}`, and an entry may
   carry an `error` code when the URL could not be read (`info.http_denied` names `lambda:GetFunctionUrlConfig`).
   Steps and warnings: `deploy.step_http`, `deploy.http_ready` (`{name, function, version, url}`), `deploy.http_failed`
   (`{name, function, error}`: a failed check, an AWS error while activating, or a missing URL; the previous version
@@ -87,7 +87,7 @@ unless the user explicitly says otherwise for the case at hand.
   `deploy.http_update_failed` (`{function, reason}`), `deploy.success_http` (`{name, url}`), `deploy.http_scan_failed` and `deploy.http_sync_failed` (`{error}`),
   `deploy.http_package_too_large` (`{max}`), `deploy.http_url_missing` (`{function}`), `remove.step_http` and
   `remove.http_scan_failed`. The URL needs `lambda:*FunctionUrlConfig`, `lambda:AddPermission`, `lambda:GetPolicy` and
-  `lambda:RemovePermission`, plus `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` on every deploy (`lambda:PutFunctionConcurrency` with `maxInstances:`) ([permissions](getting-started.md#permissions-for-http-functions)).
+  `lambda:RemovePermission`, `lambda:InvokeFunction` (the pre-check of a new version) plus `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` on every deploy (`lambda:PutFunctionConcurrency` with `maxInstances:`) ([permissions](getting-started.md#permissions-for-http-functions)).
 - **Tenant domain targets:** `tenantDomains(target: ...)` validates a hostname distinct from `domain()` and needs
   `domain()` in the same environment (`validation.tenant_domain_requires_domain`). It deploys and is experimental: it was
   run on real AWS once, with an administrator profile and a Route 53 target (deploy, add, activation, requests,
