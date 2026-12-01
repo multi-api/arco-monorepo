@@ -202,6 +202,28 @@ final class ConfigLayerTest extends TestCase
         $this->invalid($this->layer(['schedules' => ['cleanup' => ['every' => '1h', 'adopt' => 'yes']]]), '/environments/production/schedules/cleanup/adopt');
     }
 
+    public function test_http_entries_are_a_layer_key_with_a_shape_check(): void
+    {
+        $layer = ConfigLayer::load($this->write($this->layer(['http' => [
+            'reports' => ['routes' => ['/a', '/b/*'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => 5, 'adopt' => true],
+            'bare' => [],
+        ]])));
+
+        self::assertSame(['/a', '/b/*'], $layer->entry['http']['reports']['routes'] ?? null);
+        self::assertTrue($layer->entry['http']['reports']['adopt'] ?? null);
+
+        $base = '/environments/production/http';
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => '/a']]]), "$base/r/routes");
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a', 5]]]]), "$base/r/routes/1");
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'timeout' => '30']]]), "$base/r/timeout");
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'memory' => 1.5]]]), "$base/r/memory");
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'maxInstances' => true]]]), "$base/r/maxInstances");
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'adopt' => 'yes']]]), "$base/r/adopt");
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'url' => 'x']]]), "$base/r/url");
+        $this->invalid($this->layer(['http' => ['r' => false]]), "$base/r");
+        $this->invalid($this->layer(['http' => ['routes' => ['/a']]]), "$base/routes");
+    }
+
     public function test_adopt_with_existing_is_refused(): void
     {
         $this->invalid(

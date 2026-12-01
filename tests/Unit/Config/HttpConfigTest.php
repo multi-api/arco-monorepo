@@ -3,6 +3,7 @@
 namespace Multiapi\Arco\Tests\Unit\Config;
 
 use Multiapi\Arco\Config\App;
+use Multiapi\Arco\Config\ConfigLayer;
 use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Config\Environment;
 use Multiapi\Arco\Config\HttpConfig;
@@ -146,5 +147,26 @@ final class HttpConfigTest extends TestCase
     public function test_a_process_app_cannot_use_http(): void
     {
         self::assertContains(['key' => 'config.http_requires_laravel', 'params' => ['name' => 'reports']], self::errors(self::base()->http('reports', routes: ['/r']), true));
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $http
+     * @return list<string> the config.http_* error keys of a layer-only app with these http entries
+     */
+    private static function layerKeys(array $http): array
+    {
+        $layer = new ConfigLayer('layer.json', 'shop', 'us-east-1', 'production', ['http' => $http]);
+        $config = ConfigResolver::resolve(ConfigResolver::layerOnly($layer), 'production', $layer);
+        $keys = array_map(fn (array $e): string => $e['key'], (new Validator())->validate($config, self::projectDir())->errors);
+        return array_values(array_filter($keys, fn (string $k): bool => str_starts_with($k, 'config.http')));
+    }
+
+    public function test_layer_entries_get_the_same_validation_as_http(): void
+    {
+        self::assertSame([], self::layerKeys(['reports' => ['routes' => ['/r', '/h/*'], 'timeout' => 900]]));
+        self::assertSame(['config.http_routes_missing'], self::layerKeys(['reports' => []]));
+        self::assertSame(['config.http_route_invalid'], self::layerKeys(['reports' => ['routes' => ['/{id}']]]));
+        self::assertSame(['config.http_name_invalid'], self::layerKeys(['Bad_Name' => ['routes' => ['/r']]]));
+        self::assertSame(['config.http_timeout_invalid'], self::layerKeys(['reports' => ['routes' => ['/r'], 'timeout' => 901]]));
     }
 }
