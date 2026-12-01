@@ -60,6 +60,8 @@ final class FakeDeployer implements Deployer
     public array $httpVersions = [];
     /** @var array<string, array{function: string, url: string}> what syncHttp() returns */
     public array $httpUrls = [];
+    /** how many times syncHttp() ran */
+    public int $httpSyncs = 0;
     /** thrown by syncHttp() */
     public ?\Throwable $httpError = null;
     /** thrown by checkOwnership(), e.g. a web function tagged for another app */
@@ -163,6 +165,8 @@ final class FakeDeployer implements Deployer
 
     public function syncHttp(AppConfig $config, array $httpVersions, \Closure $onStep): array
     {
+        // Like AwsDeployer, it always runs on a verified deploy (stale functions go); `calls` only shows it with entries.
+        $this->httpSyncs++;
         if ($config->http === []) {
             return [];
         }

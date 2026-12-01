@@ -1595,6 +1595,17 @@ final class DeployPipelineTest extends TestCase
         self::assertSame($deployer->httpUrls, $outcome->result->withDomains(['a.test'])->http, 'attaching domains keeps the HTTP functions');
     }
 
+    public function test_http_sync_runs_on_a_verified_deploy_even_without_entries_and_never_on_a_failed_one(): void
+    {
+        $deployer = new FakeDeployer('rev-1');
+        $this->pipeline()->deployPackage($this->config(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+        self::assertSame(1, $deployer->httpSyncs, 'it removes the functions of entries that left arco.php');
+
+        $deployer = new FakeDeployer('rev-1');
+        $this->pipeline()->deployPackage($this->config(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(false), fn () => null);
+        self::assertSame(0, $deployer->httpSyncs);
+    }
+
     public function test_a_failed_http_sync_is_a_warning_and_the_deploy_goes_on(): void
     {
         $deployer = new FakeDeployer('rev-1');

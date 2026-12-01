@@ -5195,7 +5195,7 @@ final class AwsDeployerTest extends TestCase
             'by where they ran, not by name: Lambda names a shared interface after the function that made it');
         self::assertSame('ALL', $by['ListFunctions'][0]['FunctionVersion']);
         self::assertSame(['arco-shop-production-network', 'arco-shop-production'], array_column($by['DeleteRole'], 'RoleName'));
-        self::assertContains(['remove.step_vpc_interfaces', ['functions' => 'shop-production-console, shop-production-queue-*']], $steps);
+        self::assertContains(['remove.step_vpc_interfaces', ['functions' => 'shop-production-console, shop-production-queue-*, shop-production-http-*']], $steps);
     }
 
     /** An interface staging made (and named) that production reused: once staging is gone, production's remove waits for it. */
@@ -5501,7 +5501,7 @@ final class AwsDeployerTest extends TestCase
 
         self::assertSame([], self::only($mocks, 'DescribeNetworkInterfaces'), 'no wait');
         self::assertSame(['web' => true, 'connector' => true, 'arco-shop-production-network' => true, 'group' => true], $gone, 'everything but the execution role');
-        self::assertContains(['remove.role_kept_for_interfaces', ['role' => 'arco-shop-production', 'region' => 'us-east-1', 'functions' => 'shop-production-console, shop-production-queue-*']], $steps);
+        self::assertContains(['remove.role_kept_for_interfaces', ['role' => 'arco-shop-production', 'region' => 'us-east-1', 'functions' => 'shop-production-console, shop-production-queue-*, shop-production-http-*']], $steps);
         self::assertContains('remove.role_kept_for_interfaces', \Multiapi\Arco\Cli\StepPrinter::NOTES);
         self::assertNotContains('remove.step_vpc_interfaces', array_column($steps, 0));
 
@@ -5636,7 +5636,7 @@ final class AwsDeployerTest extends TestCase
         (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->remove($this->leftoverConfig(), function (string $key) use (&$steps): void { $steps[] = $key; });
 
         self::assertSame(['DescribeNetworkInterfaces', 'DescribeNetworkInterfaces', 'DeleteRole'], self::only($mocks, 'DescribeNetworkInterfaces', 'DeleteRole'), 'the role goes after the empty listing');
-        self::assertSame([['Name' => 'description', 'Values' => ['AWS Lambda VPC ENI-shop-production-console*', 'AWS Lambda VPC ENI-shop-production-queue-*']]], self::byOperation($mocks)['DescribeNetworkInterfaces'][0]['Filters']);
+        self::assertSame([['Name' => 'description', 'Values' => ['AWS Lambda VPC ENI-shop-production-console*', 'AWS Lambda VPC ENI-shop-production-queue-*', 'AWS Lambda VPC ENI-shop-production-http-*']]], self::byOperation($mocks)['DescribeNetworkInterfaces'][0]['Filters']);
         self::assertContains('remove.step_vpc_interfaces', $steps);
 
         // A day after leaving, the interfaces are long gone: no lookup.
@@ -5751,7 +5751,7 @@ final class AwsDeployerTest extends TestCase
         self::assertNotContains('DescribeNetworkInterfaces', $mocks->calls, 'no waiting');
         self::assertSame(0, $sleeper->slept);
         self::assertSame([['RoleName' => 'arco-shop-production', 'Tags' => [['Key' => 'arco:vpc-left', 'Value' => '1000000']]]], array_map(fn (array $call) => array_intersect_key($call, ['RoleName' => 1, 'Tags' => 1]), $by['TagRole']));
-        self::assertContains(['deploy.vpc_interfaces_background', ['functions' => 'shop-production-console, shop-production-queue-*', 'role' => 'arco-shop-production']], $steps);
+        self::assertContains(['deploy.vpc_interfaces_background', ['functions' => 'shop-production-console, shop-production-queue-*, shop-production-http-*', 'role' => 'arco-shop-production']], $steps);
         self::assertNotContains('deploy.step_vpc_interfaces', array_column($steps, 0));
         self::assertSame('note', \Multiapi\Arco\Cli\StepPrinter::kind('deploy.vpc_interfaces_background', []));
         self::assertSame(['TagRole', 'DeleteNetworkConnector'], self::only($mocks, 'TagRole', 'DeleteNetworkConnector'), 'the role is tagged before the connector goes');
@@ -5773,7 +5773,7 @@ final class AwsDeployerTest extends TestCase
 
         self::assertSame(['TagRole', 'DescribeNetworkInterfaces', 'DescribeNetworkInterfaces', 'DeleteNetworkConnector'], self::only($mocks, 'TagRole', 'DescribeNetworkInterfaces', 'DeleteNetworkConnector'));
         self::assertContains(['deploy.tags_not_added', ['resource' => 'arco-shop-production', 'error' => 'AccessDenied']], $steps);
-        self::assertContains(['deploy.step_vpc_interfaces', ['functions' => 'shop-production-console, shop-production-queue-*']], $steps);
+        self::assertContains(['deploy.step_vpc_interfaces', ['functions' => 'shop-production-console, shop-production-queue-*, shop-production-http-*']], $steps);
         self::assertNotContains('deploy.vpc_interfaces_background', array_column($steps, 0));
     }
 
@@ -5855,7 +5855,7 @@ final class AwsDeployerTest extends TestCase
         $by = self::byOperation($mocks);
         self::assertStringContainsString('ArcoVpcAccess', (string) $by['PutRolePolicy'][0]['PolicyDocument']);
         self::assertCount(1, $by['DescribeNetworkInterfaces'], 'one call');
-        self::assertSame([['Name' => 'description', 'Values' => ['AWS Lambda VPC ENI-shop-production-console*', 'AWS Lambda VPC ENI-shop-production-queue-*']]], $by['DescribeNetworkInterfaces'][0]['Filters']);
+        self::assertSame([['Name' => 'description', 'Values' => ['AWS Lambda VPC ENI-shop-production-console*', 'AWS Lambda VPC ENI-shop-production-queue-*', 'AWS Lambda VPC ENI-shop-production-http-*']]], $by['DescribeNetworkInterfaces'][0]['Filters']);
         self::assertSame(['GetRole', 'DescribeNetworkInterfaces', 'PutRolePolicy'], array_slice(self::only($mocks, 'GetRole', 'DescribeNetworkInterfaces', 'PutRolePolicy'), -3));
         self::assertContains(['deploy.vpc_access_kept', ['role' => 'arco-shop-production', 'interfaces' => 'eni-1 eni-2']], $steps);
         self::assertSame('note', \Multiapi\Arco\Cli\StepPrinter::kind('deploy.vpc_access_kept', []));
@@ -5888,7 +5888,7 @@ final class AwsDeployerTest extends TestCase
         $deployer->prepare($this->leftoverConfig(), $this->package(), $this->console(), [], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
 
         self::assertStringContainsString('ArcoVpcAccess', (string) self::byOperation($mocks)['PutRolePolicy'][0]['PolicyDocument']);
-        self::assertContains(['deploy.vpc_access_unchecked', ['role' => 'arco-shop-production', 'functions' => 'shop-production-console, shop-production-queue-*', 'error' => 'denied']], $steps);
+        self::assertContains(['deploy.vpc_access_unchecked', ['role' => 'arco-shop-production', 'functions' => 'shop-production-console, shop-production-queue-*, shop-production-http-*', 'error' => 'denied']], $steps);
         self::assertSame('note', \Multiapi\Arco\Cli\StepPrinter::kind('deploy.vpc_access_unchecked', []));
     }
 
