@@ -36,7 +36,7 @@ try {
     require "$root/app/vendor/autoload.php";
     $loop = 'Multiapi\\Arco\\Laravel\\Http\\LambdaHttpLoop';
     if (! class_exists($loop)) {
-        $fail('This app\'s multiapi/arco-laravel cannot serve http() functions: update multiapi/arco-laravel to ^0.12.');
+        $fail('This app\'s multiapi/arco-laravel cannot serve http() functions: update multiapi/arco-laravel to ^0.27.');
     }
     $routes = json_decode($env['ARCO_HTTP_ROUTES'] ?? '', true);
     if (! is_array($routes) || $routes === [] || array_filter($routes, static fn (mixed $route): bool => ! is_string($route)) !== []) {
