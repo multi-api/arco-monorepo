@@ -73,28 +73,57 @@ final class LambdaHttpLoop
         }
 
         $kernel = $this->app->make(Kernel::class);
+        $request = null;
         try {
-            $request = FunctionUrlEvent::toRequest($event);
-            $response = $kernel->handle($request);
-            $payload = FunctionUrlResponse::fromResponse($response);
-        } catch (Throwable $e) {
-            // The client gets HTTP, not a Lambda error page.
-            $this->report($e);
-            return ['statusCode' => 500, 'headers' => ['content-type' => 'text/plain; charset=UTF-8'], 'body' => 'Server Error', 'isBase64Encoded' => false];
+            try {
+                $request = FunctionUrlEvent::toRequest($event);
+                $response = $kernel->handle($request);
+                $payload = FunctionUrlResponse::fromResponse($response);
+            } catch (Throwable $e) {
+                // The client gets HTTP, not a Lambda error page.
+                $this->report($e);
+                return ['statusCode' => 500, 'headers' => ['content-type' => 'text/plain; charset=UTF-8'], 'body' => 'Server Error', 'isBase64Encoded' => false];
+            }
+            try {
+                $kernel->terminate($request, $response);
+            } catch (Throwable $e) {
+                $this->report($e);
+            }
+            return $payload;
+        } finally {
+            if ($request !== null) {
+                FunctionUrlEvent::cleanUp($request);
+            }
+            $this->resetState();
         }
-        try {
-            $kernel->terminate($request, $response);
-        } catch (Throwable $e) {
-            $this->report($e);
-        }
-        $this->resetScope();
-        return $payload;
     }
 
-    /** What an app needs forgotten between requests, as the queue loop does between jobs. */
-    private function resetScope(): void
+    /**
+     * What the app must forget between two requests, like Octane does, so nothing one caller did reaches the next.
+     * Reset: scoped container instances, resolved facades, the auth guards (a guard caches its user), the session
+     * manager and store (a store keeps its attributes), the cookies queued for the response, the log context and the
+     * uploaded files' temporary copies. Kept on purpose: every other singleton (config, routes, the database
+     * connections, the cache, the container itself) and the `request` instance until the kernel replaces it with
+     * the next one, which also moves the URL generator over (forgetting it would leave the generator on the old request).
+     */
+    private function resetState(): void
     {
         $this->app->forgetScopedInstances();
+        if ($this->app->resolved('auth')) {
+            $auth = $this->app->make('auth');
+            if (is_object($auth) && method_exists($auth, 'forgetGuards')) {
+                $auth->forgetGuards();
+            }
+        }
+        foreach (['auth.driver', 'session', 'session.store'] as $abstract) {
+            $this->app->forgetInstance($abstract);
+        }
+        if ($this->app->resolved('cookie')) {
+            $cookies = $this->app->make('cookie');
+            if (is_object($cookies) && method_exists($cookies, 'flushQueuedCookies')) {
+                $cookies->flushQueuedCookies();
+            }
+        }
         Facade::clearResolvedInstances();
     }
 

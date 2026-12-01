@@ -2,6 +2,10 @@
 
 namespace Multiapi\Arco\Tests\Unit\Laravel\Fixtures;
 
+use Illuminate\Auth\AuthServiceProvider;
+use Illuminate\Config\Repository;
+use Illuminate\Cookie\CookieServiceProvider;
+use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel as KernelContract;
 use Illuminate\Foundation\Application;
@@ -9,6 +13,9 @@ use Illuminate\Foundation\Http\Kernel;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
+use Illuminate\Session\SessionServiceProvider;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cookie as CookieFacade;
 use Illuminate\Support\Facades\Facade;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -35,10 +42,33 @@ final class HttpTestApp
         $this->app->instance(ExceptionHandler::class, $this->exceptions = new HttpTestExceptionHandler());
         $this->app->singleton(KernelContract::class, static fn (Application $app): KernelContract => new class ($app, $app->make(Router::class)) extends Kernel {
             protected $bootstrappers = [];
+            protected $middleware = [AddQueuedCookiesToResponse::class];
         });
         Request::setTrustedProxies(['*'], Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_HOST | Request::HEADER_X_FORWARDED_PORT | Request::HEADER_X_FORWARDED_PROTO);
 
+        $this->app->instance('config', new Repository([
+            'auth' => ['defaults' => ['guard' => 'api'], 'guards' => ['api' => ['driver' => 'token']]],
+            'session' => ['driver' => 'array', 'lifetime' => 120, 'cookie' => 'arco_session', 'path' => '/', 'domain' => null, 'secure' => false, 'same_site' => 'lax'],
+        ]));
+        $this->app->register(CookieServiceProvider::class);
+        $this->app->register(SessionServiceProvider::class);
+        $this->app->register(AuthServiceProvider::class);
+        Auth::viaRequest('token', static fn (Request $request) => $request->header('x-token') === null ? null : new \Illuminate\Auth\GenericUser(['id' => $request->header('x-token')]));
+
         $router = $this->app->make(Router::class);
+        // Everything a caller could leave behind: a user, session data and a cookie for the response.
+        $router->get('/state', function (Request $request) {
+            $session = $this->app->make('session.store');
+            $session->start();
+            $user = Auth::guard('api')->user();
+            $before = $session->all();
+            unset($before['_token']);
+            if ($request->header('x-write') !== null) {
+                $session->put('secret', 'A');
+                CookieFacade::queue('remember', 'A');
+            }
+            return new JsonResponse(['user' => $user?->getAuthIdentifier(), 'session' => $before]);
+        });
         $router->match(['GET', 'POST'], '/usage', fn (Request $request) => new JsonResponse([
             'ip' => $request->ip(),
             'host' => $request->getHost(),
@@ -48,6 +78,9 @@ final class HttpTestApp
             'body' => $request->json()->all(),
             'cookie' => $request->cookie('k'),
             'forwarded' => $request->header('forwarded'),
+            'input' => $request->input(),
+            'headers' => array_keys($request->headers->all()),
+            'files' => array_map(static fn ($file) => $file instanceof \Illuminate\Http\UploadedFile ? [$file->getClientOriginalName(), (string) file_get_contents($file->getPathname())] : null, $request->allFiles()),
         ]));
         $router->get('/other', function () {
             $this->hits[] = '/other';

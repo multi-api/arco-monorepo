@@ -3,6 +3,7 @@
 namespace Multiapi\Arco\Laravel\Http;
 
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 /**
  * A Lambda Function URL event (API Gateway payload format 2.0) as the request the app would have got from
@@ -74,7 +75,114 @@ final class FunctionUrlEvent
             $server['HTTP_COOKIE'] = implode('; ', $cookieLines);
         }
 
-        return Request::create("https://$host$path" . ($query === '' ? '' : "?$query"), $method, [], $cookies, [], $server, $body);
+        // Not Request::create(): it would invent headers (User-Agent, Accept...), decode entities in the query and
+        // never parse a form body. This is what PHP's SAPI hands the app: $_GET, $_POST, $_FILES, $_COOKIE.
+        parse_str($query, $get);
+        $server += [
+            'REQUEST_METHOD' => $method,
+            'REQUEST_URI' => $path . ($query === '' ? '' : "?$query"),
+            'QUERY_STRING' => $query,
+            'SERVER_PROTOCOL' => 'HTTP/1.1',
+            'SCRIPT_NAME' => '',
+            'SCRIPT_FILENAME' => '',
+            'PHP_SELF' => '',
+        ];
+        $post = [];
+        $files = [];
+        $contentType = strtolower($headers['content-type'] ?? '');
+        if (str_starts_with($contentType, 'application/x-www-form-urlencoded')) {
+            parse_str($body, $post);
+        } elseif (str_starts_with($contentType, 'multipart/form-data')) {
+            [$post, $files] = self::multipart($body, $headers['content-type'] ?? '');
+        }
+
+        return new Request($get, $post, [], $cookies, $files, $server, $body);
+    }
+
+    /** Deletes the temporary files of the uploads the request carried. */
+    public static function cleanUp(Request $request): void
+    {
+        $walk = static function (mixed $files) use (&$walk): void {
+            if ($files instanceof UploadedFile) {
+                @unlink($files->getPathname());
+            } elseif (is_array($files)) {
+                array_walk($files, $walk);
+            }
+        };
+        $walk($request->files->all());
+    }
+
+    /**
+     * @return array{0: array<array-key, mixed>, 1: array<array-key, mixed>} the fields and the uploaded files, nested
+     *         the way PHP nests `a[b]` names
+     */
+    private static function multipart(string $body, string $contentType): array
+    {
+        if (preg_match('/boundary=(?:"([^"]+)"|([^;\s]+))/i', $contentType, $match) !== 1) {
+            return [[], []];
+        }
+        $boundary = $match[1] !== '' ? $match[1] : $match[2];
+        $fields = [];
+        $uploads = [];
+        /** @var list<array{string, string, string}> $paths */
+        $paths = [];
+        foreach (explode("--$boundary", $body) as $index => $part) {
+            // The preamble and the closing "--".
+            if ($index === 0 || str_starts_with($part, '--')) {
+                continue;
+            }
+            $split = strpos($part, "\r\n\r\n");
+            if ($split === false) {
+                continue;
+            }
+            $rawHeaders = substr($part, 0, $split);
+            $content = substr($part, $split + 4);
+            if (str_ends_with($content, "\r\n")) {
+                $content = substr($content, 0, -2);
+            }
+            $partHeaders = [];
+            foreach (explode("\r\n", $rawHeaders) as $line) {
+                $pair = explode(':', $line, 2);
+                if (count($pair) === 2) {
+                    $partHeaders[strtolower(trim($pair[0]))] = trim($pair[1]);
+                }
+            }
+            $disposition = $partHeaders['content-disposition'] ?? '';
+            if (preg_match('/\bname="((?:[^"\\\\]|\\\\.)*)"/', $disposition, $name) !== 1) {
+                continue;
+            }
+            $name = stripslashes($name[1]);
+            if (preg_match('/\bfilename="((?:[^"\\\\]|\\\\.)*)"/', $disposition, $file) !== 1) {
+                $fields[] = urlencode($name) . '=' . urlencode($content);
+                continue;
+            }
+            $path = tempnam(self::tempDir(), 'arco-upload-');
+            if ($path === false || file_put_contents($path, $content) === false) {
+                continue;
+            }
+            $uploads[] = urlencode($name) . '=' . count($paths);
+            $paths[] = [$path, stripslashes($file[1]), $partHeaders['content-type'] ?? 'application/octet-stream'];
+        }
+        parse_str(implode('&', $fields), $post);
+        parse_str(implode('&', $uploads), $slots);
+        $place = static function (mixed $slot) use (&$place, $paths): mixed {
+            if (is_array($slot)) {
+                return array_map($place, $slot);
+            }
+            $upload = is_string($slot) ? ($paths[(int) $slot] ?? null) : null;
+            return is_array($upload) ? new UploadedFile($upload[0], $upload[1], $upload[2], \UPLOAD_ERR_OK, true) : null;
+        };
+        $files = [];
+        foreach ($slots as $key => $slot) {
+            $files[$key] = $place($slot);
+        }
+        return [$post, $files];
+    }
+
+    private static function tempDir(): string
+    {
+        $dir = getenv('ARCO_TMP');
+        return is_string($dir) && is_dir($dir) ? $dir : sys_get_temp_dir();
     }
 
     /** @return array<array-key, mixed> */

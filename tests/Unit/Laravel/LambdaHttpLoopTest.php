@@ -20,7 +20,7 @@ final class LambdaHttpLoopTest extends TestCase
     protected function setUp(): void
     {
         $this->test = new HttpTestApp(TempPaths::path('arco-http-app-'));
-        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/hooks/*']);
+        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/hooks/*']);
     }
 
     protected function tearDown(): void
@@ -229,5 +229,56 @@ final class LambdaHttpLoopTest extends TestCase
         }
         self::assertStringContainsString(' k=web ', $kinds . ' ');
         self::assertTrue($this->process->isRunning());
+    }
+
+    public function test_nothing_one_request_did_reaches_the_next(): void
+    {
+        $first = $this->handle(self::event('GET', '/state', '', ['headers' => ['x-token' => 'user-a', 'x-write' => '1']]));
+        self::assertSame('user-a', self::json($first)['user']);
+        $cookies = $first['cookies'] ?? [];
+        self::assertIsArray($cookies);
+        self::assertStringStartsWith('remember=', (string) ($cookies[0] ?? ''));
+
+        $second = $this->handle(self::event('GET', '/state'));
+
+        $json = self::json($second);
+        self::assertNull($json['user']);
+        self::assertSame([], $json['session']);
+        self::assertSame([], $second['cookies'] ?? []);
+    }
+
+    public function test_a_form_body_reaches_the_app(): void
+    {
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'application/x-www-form-urlencoded'],
+            'body' => 'a=1&b%5Bc%5D=two+words',
+        ]));
+
+        self::assertSame(['a' => '1', 'b' => ['c' => 'two words']], self::json($response)['input']);
+    }
+
+    public function test_a_multipart_body_reaches_the_app_with_its_files(): void
+    {
+        $body = "--XX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello\r\n"
+            . "--XX\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nfile\r\nbody\r\n"
+            . "--XX--\r\n";
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'multipart/form-data; boundary=XX'],
+            'body' => $body,
+        ]));
+
+        $json = self::json($response);
+        self::assertSame(['title' => 'Hello'], $json['input']);
+        self::assertSame(['doc' => ['a.txt', "file\r\nbody"]], $json['files']);
+    }
+
+    public function test_no_headers_are_invented_and_the_query_arrives_as_sent(): void
+    {
+        $response = $this->handle(self::event('GET', '/usage', 'a=1&amp;b=2'));
+
+        $json = self::json($response);
+        self::assertSame([], array_intersect(['user-agent', 'accept', 'accept-language', 'accept-charset'], (array) $json['headers']));
+        self::assertContains('host', (array) $json['headers']);
+        self::assertSame(['a' => '1', 'amp;b' => '2'], $json['query']);
     }
 }
