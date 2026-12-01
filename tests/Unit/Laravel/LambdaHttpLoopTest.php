@@ -20,7 +20,7 @@ final class LambdaHttpLoopTest extends TestCase
     protected function setUp(): void
     {
         $this->test = new HttpTestApp(TempPaths::path('arco-http-app-'));
-        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/hooks/*']);
+        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/flash', '/read-flash', '/hooks/*']);
     }
 
     protected function tearDown(): void
@@ -237,14 +237,16 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame('user-a', self::json($first)['user']);
         $cookies = $first['cookies'] ?? [];
         self::assertIsArray($cookies);
-        self::assertStringStartsWith('remember=', (string) ($cookies[0] ?? ''));
+        self::assertContains('remember', array_map(static fn ($c) => explode('=', (string) $c)[0], $cookies));
 
         $second = $this->handle(self::event('GET', '/state'));
 
         $json = self::json($second);
         self::assertNull($json['user']);
         self::assertSame([], $json['session']);
-        self::assertSame([], $second['cookies'] ?? []);
+        foreach ((array) ($second['cookies'] ?? []) as $cookie) {
+            self::assertStringStartsNotWith('remember=', (string) $cookie);
+        }
     }
 
     public function test_a_form_body_reaches_the_app(): void
@@ -280,5 +282,54 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame([], array_intersect(['user-agent', 'accept', 'accept-language', 'accept-charset'], (array) $json['headers']));
         self::assertContains('host', (array) $json['headers']);
         self::assertSame(['a' => '1', 'amp;b' => '2'], $json['query']);
+    }
+
+    /** @param array<string, mixed> $response */
+    private static function sessionCookie(array $response): string
+    {
+        foreach ((array) $response['cookies'] as $cookie) {
+            if (str_starts_with((string) $cookie, 'arco_session=')) {
+                return explode(';', (string) $cookie)[0];
+            }
+        }
+        self::fail('No session cookie in the response.');
+    }
+
+    public function test_redirect_flashes_land_in_the_requests_own_session(): void
+    {
+        $first = $this->handle(self::event('GET', '/flash', 'v=one'));
+        $cookie = self::sessionCookie($first);
+        // Builds the redirector's session again: it must follow the new request's store.
+        $second = $this->handle(self::event('GET', '/flash', 'v=two', ['cookies' => [$cookie]]));
+        self::assertSame(302, $second['statusCode']);
+
+        $read = $this->handle(self::event('GET', '/read-flash', '', ['cookies' => [$cookie]]));
+        self::assertSame('two', self::json($read)['flash']);
+
+        $anonymous = $this->handle(self::event('GET', '/read-flash'));
+        self::assertNull(self::json($anonymous)['flash']);
+    }
+
+    public function test_an_empty_file_input_is_no_upload(): void
+    {
+        $body = "--XX\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--XX--\r\n";
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'multipart/form-data; boundary=XX'],
+            'body' => $body,
+        ]));
+
+        self::assertSame([], self::json($response)['files']);
+    }
+
+    public function test_a_boundary_inside_a_line_of_a_part_is_content(): void
+    {
+        $content = "line one --XXxyz still content\r\nline two";
+        $body = "--XX\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"\r\n\r\n$content\r\n--XX--\r\n";
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'multipart/form-data; boundary=XX'],
+            'body' => $body,
+        ]));
+
+        self::assertSame(['doc' => ['a.txt', $content]], self::json($response)['files']);
     }
 }

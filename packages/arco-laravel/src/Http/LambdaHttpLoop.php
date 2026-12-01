@@ -4,6 +4,7 @@ namespace Multiapi\Arco\Laravel\Http;
 
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Contracts\Routing\ResponseFactory;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Facade;
 use Multiapi\Arco\ConsoleRuntime\Telemetry;
@@ -101,7 +102,8 @@ final class LambdaHttpLoop
     /**
      * What the app must forget between two requests, like Octane does, so nothing one caller did reaches the next.
      * Reset: scoped container instances, resolved facades, the auth guards (a guard caches its user), the session
-     * manager and store (a store keeps its attributes), the cookies queued for the response, the log context and the
+     * manager and store (a store keeps its attributes), the redirector, response factory and StartSession middleware (they
+     * hold the store or the manager), the cookies queued for the response, the log context and the
      * uploaded files' temporary copies. Kept on purpose: every other singleton (config, routes, the database
      * connections, the cache, the container itself) and the `request` instance until the kernel replaces it with
      * the next one, which also moves the URL generator over (forgetting it would leave the generator on the old request).
@@ -115,7 +117,9 @@ final class LambdaHttpLoop
                 $auth->forgetGuards();
             }
         }
-        foreach (['auth.driver', 'session', 'session.store'] as $abstract) {
+        // `redirect` captured the old session store when it was built, the response factory holds the redirector and
+        // the StartSession middleware is a singleton holding the session manager: all follow the new store.
+        foreach (['auth.driver', 'session', 'session.store', 'redirect', ResponseFactory::class, 'Illuminate\\Session\\Middleware\\StartSession'] as $abstract) {
             $this->app->forgetInstance($abstract);
         }
         if ($this->app->resolved('cookie')) {

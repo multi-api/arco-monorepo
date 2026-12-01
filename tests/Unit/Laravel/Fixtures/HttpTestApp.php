@@ -4,6 +4,8 @@ namespace Multiapi\Arco\Tests\Unit\Laravel\Fixtures;
 
 use Illuminate\Auth\AuthServiceProvider;
 use Illuminate\Config\Repository;
+use Illuminate\Filesystem\Filesystem;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Cookie\CookieServiceProvider;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -48,8 +50,10 @@ final class HttpTestApp
 
         $this->app->instance('config', new Repository([
             'auth' => ['defaults' => ['guard' => 'api'], 'guards' => ['api' => ['driver' => 'token']]],
-            'session' => ['driver' => 'array', 'lifetime' => 120, 'cookie' => 'arco_session', 'path' => '/', 'domain' => null, 'secure' => false, 'same_site' => 'lax'],
+            'session' => ['driver' => 'file', 'lifetime' => 120, 'cookie' => 'arco_session', 'path' => '/', 'domain' => null, 'secure' => false, 'same_site' => 'lax', 'files' => $basePath . '/sessions', 'lottery' => [0, 100], 'expire_on_close' => false, 'http_only' => true, 'partitioned' => false],
         ]));
+        mkdir($basePath . '/sessions', 0777, true);
+        $this->app->singleton('files', static fn (): Filesystem => new Filesystem());
         $this->app->register(CookieServiceProvider::class);
         $this->app->register(SessionServiceProvider::class);
         $this->app->register(AuthServiceProvider::class);
@@ -58,8 +62,7 @@ final class HttpTestApp
         $router = $this->app->make(Router::class);
         // Everything a caller could leave behind: a user, session data and a cookie for the response.
         $router->get('/state', function (Request $request) {
-            $session = $this->app->make('session.store');
-            $session->start();
+            $session = $request->session();
             $user = Auth::guard('api')->user();
             $before = $session->all();
             unset($before['_token']);
@@ -68,7 +71,9 @@ final class HttpTestApp
                 CookieFacade::queue('remember', 'A');
             }
             return new JsonResponse(['user' => $user?->getAuthIdentifier(), 'session' => $before]);
-        });
+        })->middleware(StartSession::class);
+        $router->get('/flash', static fn (Request $request) => redirect('/x')->with('flash', $request->query('v', 'hi')))->middleware(StartSession::class);
+        $router->get('/read-flash', static fn (Request $request) => new JsonResponse(['flash' => $request->session()->get('flash')]))->middleware(StartSession::class);
         $router->match(['GET', 'POST'], '/usage', fn (Request $request) => new JsonResponse([
             'ip' => $request->ip(),
             'host' => $request->getHost(),

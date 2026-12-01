@@ -126,20 +126,24 @@ final class FunctionUrlEvent
         $uploads = [];
         /** @var list<array{string, string, string}> $paths */
         $paths = [];
-        foreach (explode("--$boundary", $body) as $index => $part) {
+        // RFC 2046: a delimiter is CRLF + "--boundary" (the first may start the body), so "--boundary" inside a line is content.
+        foreach (explode("\r\n--$boundary", "\r\n$body") as $index => $part) {
             // The preamble and the closing "--".
             if ($index === 0 || str_starts_with($part, '--')) {
                 continue;
             }
-            $split = strpos($part, "\r\n\r\n");
+            $part = ltrim($part, " \t");
+            if (! str_starts_with($part, "\r\n")) {
+                continue;
+            }
+            $part = substr($part, 2);
+            // A part without headers starts with its own blank line.
+            $split = str_starts_with($part, "\r\n") ? 0 : strpos($part, "\r\n\r\n");
             if ($split === false) {
                 continue;
             }
             $rawHeaders = substr($part, 0, $split);
-            $content = substr($part, $split + 4);
-            if (str_ends_with($content, "\r\n")) {
-                $content = substr($content, 0, -2);
-            }
+            $content = substr($part, $split + ($split === 0 ? 2 : 4));
             $partHeaders = [];
             foreach (explode("\r\n", $rawHeaders) as $line) {
                 $pair = explode(':', $line, 2);
@@ -154,6 +158,10 @@ final class FunctionUrlEvent
             $name = stripslashes($name[1]);
             if (preg_match('/\bfilename="((?:[^"\\\\]|\\\\.)*)"/', $disposition, $file) !== 1) {
                 $fields[] = urlencode($name) . '=' . urlencode($content);
+                continue;
+            }
+            // An empty file input (PHP: UPLOAD_ERR_NO_FILE) is no upload.
+            if ($file[1] === '') {
                 continue;
             }
             $path = tempnam(self::tempDir(), 'arco-upload-');
