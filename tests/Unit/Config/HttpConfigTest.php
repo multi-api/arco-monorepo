@@ -169,4 +169,16 @@ final class HttpConfigTest extends TestCase
         self::assertSame(['config.http_name_invalid'], self::layerKeys(['Bad_Name' => ['routes' => ['/r']]]));
         self::assertSame(['config.http_timeout_invalid'], self::layerKeys(['reports' => ['routes' => ['/r'], 'timeout' => 901]]));
     }
+
+    public function test_a_layer_http_entry_on_a_process_app_needs_laravel(): void
+    {
+        $layer = new ConfigLayer('layer.json', 'shop', 'us-east-1', 'production', ['http' => ['reports' => ['routes' => ['/r']]]]);
+        $raw = ConfigResolver::layerOnly($layer);
+        $raw['process'] = ['language' => 'go'];
+        $config = ConfigResolver::resolve($raw, 'production', $layer);
+
+        $keys = array_map(fn (array $e): string => $e['key'], (new Validator())->validate($config, self::projectDir())->errors);
+
+        self::assertContains('config.http_requires_laravel', $keys);
+    }
 }

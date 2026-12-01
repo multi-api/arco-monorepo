@@ -3,7 +3,7 @@
 The config layer is a JSON document that Arco merges over `arco.php` (or, for a [process app](configuration.md#process-runtime-go),
 over `arco.json`), or uses alone when there is neither.
 It exists for tools that manage resources outside your code (a dashboard, a platform such as Arco Cloud): they write
-the queues, buckets, tables, variables and domains they own into a layer and pass it to Arco at deploy time, and
+the queues, buckets, tables, HTTP functions, variables and domains they own into a layer and pass it to Arco at deploy time, and
 never edit `arco.php`. Without a layer Arco behaves exactly as before; nothing here changes a deploy that does not
 use one.
 
@@ -274,6 +274,8 @@ without it. `adopt` is not an option of the resolved schedule: `info --resources
   function carry their queue's options. A distribution, its certificate (also a reused one) and its CloudFront
   function carry the domains: `{domains, dns, certificate}`, with `arco.php` as source if any domain comes from there,
   `cloud` if every domain comes from the layer.
+  An HTTP function's Lambda (`<app>-<env>-http-<name>`) carries its entry's `source` and `{routes, timeout, memory,
+  maxInstances}`, like the `http` item of `config`.
   The console function reports the stored value: `console: null` when only the scheduler turns the console on.
 - `variables`: `[{"name", "source"}]`, sorted by name. Never values.
 - `config`: every item the resolved configuration declares, deployed or not, `[{kind, name, source, options}]` with

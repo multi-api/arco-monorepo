@@ -266,7 +266,7 @@ Flags shared by many commands:
 
 `--config-layer=<path>` (or `ARCO_CONFIG_LAYER`, the flag wins; empty or blank means the other one) on `deploy`,
 `package`, `info`, `remove`, `logs`, `scheduler:pause`, `scheduler:resume` and `tenants:restore` merges a JSON file over `arco.php`, or replaces a missing `arco.php`. It adds queues,
-buckets, tables, variables, domains and settings and never overrides `arco.php`: a different value is
+buckets, tables, HTTP functions, variables, domains and settings and never overrides `arco.php`: a different value is
 `config.layer_conflict` before any AWS call. Every other command ignores the flag and the variable, so do not expect
 `queue:list` or the editing commands to see layer entries. A layer queue, storage or table with `adopt: true` imports
 a retained resource of this app and environment. A layer `http` (name to `{routes, timeout, memory, maxInstances, adopt}`; Laravel apps, never `arco.json`) declares an HTTP function; a name `arco.php` declares is a `config.layer_conflict` of kind `http` unless `adopt: true`. `--json` errors carry `error.params` when the key has params

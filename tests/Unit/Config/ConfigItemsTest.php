@@ -114,6 +114,18 @@ final class ConfigItemsTest extends TestCase
         self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/w'], 'timeout' => 60, 'memory' => 2048, 'maxInstances' => 5]], $byKey['http wide']);
     }
 
+    public function test_an_http_function_resource_carries_its_entrys_source_and_options(): void
+    {
+        $config = self::config(
+            fn (Environment $e) => $e->http('hooks', routes: ['/h/*'], timeout: 10, memory: 256, maxInstances: 2),
+            ['http' => ['reports' => ['routes' => ['/a']]]],
+        );
+
+        self::assertSame(['source' => 'arco.php', 'options' => ['routes' => ['/h/*'], 'timeout' => 10, 'memory' => 256, 'maxInstances' => 2]], self::forResource($config, 'lambda:function', 'shop-production-http-hooks', []));
+        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/a'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => null]], self::forResource($config, 'lambda:function', 'shop-production-http-reports', []));
+        self::assertSame(['source' => null, 'options' => null], self::forResource($config, 'lambda:function', 'shop-production-http-gone', []), 'an entry that left the config');
+    }
+
     public function test_an_empty_config_declares_nothing(): void
     {
         self::assertSame([], ConfigItems::list(self::config()));

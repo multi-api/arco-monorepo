@@ -88,7 +88,7 @@ like the others (an environment's call replaces the app's, and `cache(false)` tu
 ## Config layer
 
 `deploy`, `package`, `info`, `remove`, `logs`, `scheduler:pause` and `scheduler:resume` also accept a JSON config layer (`--config-layer=<path>` or
-`ARCO_CONFIG_LAYER`) that adds queues, buckets, tables, variables, domains and settings (and, for process apps,
+`ARCO_CONFIG_LAYER`) that adds queues, buckets, tables, HTTP functions, variables, domains and settings (and, for process apps,
 schedules) on top of `arco.php` or `arco.json`, or replaces them when there is none. It never overrides `arco.php`: a different value is an error. The format, the merge
 rules and `adopt` are in [Config layer](config-layer.md).
 
@@ -2406,7 +2406,7 @@ the same settings as `arco.php`, flat at the top level, with optional per-enviro
 | `variables`, `permissions`, `domains` | as in the config layer | `variables` values may be `arco-ssm:` / `arco-secret:` references |
 | `queues`, `storage`, `tables` | object of name to options | The config layer's options (without `adopt`, which only a layer uses), plus `queues.<name>.route` |
 | `schedules` | object of name to options | See [Schedules](#schedules) |
-| `environments` | object of environment name to entry | Each entry takes `settings`, `variables`, `permissions`, `domains`, `queues`, `storage`, `tables` and `schedules`; a named entry set to `false` drops the top level's entry of that name in that environment |
+| `environments` | object of environment name to entry | Each entry takes `settings`, `variables`, `permissions`, `domains`, `queues`, `storage`, `tables` and `schedules` (no `http`: HTTP functions are `arco.php` or [config layer](config-layer.md#http-functions) only); a named entry set to `false` drops the top level's entry of that name in that environment |
 
 Values resolve as for `arco.php`: Arco default < top level < environment entry, and the
 [config layer](config-layer.md) merges over the result with the same conflict rules. Unknown keys, wrong types and

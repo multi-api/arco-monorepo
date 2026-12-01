@@ -156,6 +156,11 @@ final class ConfigItems
                 return self::found(self::source($config, "queue:{$queue->name}"), self::queueOptions($config, $queue));
             }
         }
+        foreach ($config->http as $http) {
+            if ($config->httpFunctionName($http->name) === $name) {
+                return self::found(self::source($config, "http:{$http->name}"), self::httpOptions($http));
+            }
+        }
         return self::none();
     }
 
