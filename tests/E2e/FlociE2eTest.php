@@ -172,6 +172,42 @@ final class FlociE2eTest extends TestCase
         self::assertNotSame([], $zip, '[deploy --json] no build.zip progress reaching 100');
     }
 
+    /**
+     * ->http('reports', routes: ['/arco-mode']): the deploy result carries the function and its Function URL;
+     * the listed route reaches the app in web mode, an unlisted one is answered 404 by the function itself.
+     */
+    #[Depends('test_deploy_json')]
+    public function test_http_function(): void
+    {
+        \assert(self::$jsonDeploy !== null);
+        $lines = explode("\n", trim(self::$jsonDeploy->getOutput()));
+        $result = json_decode((string) end($lines), true);
+        self::assertIsArray($result);
+        $http = $result['http'] ?? null;
+        self::assertIsArray($http, '[http] the deploy result has no "http" object');
+        $entry = $http['reports'] ?? null;
+        self::assertIsArray($entry, '[http] the deploy result has no entry for "reports": ' . json_encode($http));
+        self::assertSame('arco-example-floci-http-reports', $entry['function'] ?? null, '[http] function name');
+        $url = $entry['url'] ?? null;
+        self::assertIsString($url, '[http] the deploy result has no Function URL for "reports"');
+        $url = rtrim($url, '/');
+
+        $listed = $this->http->get('http', $url . '/arco-mode', deadlineSeconds: 180);
+        self::assertSame(200, $listed['status'], "[http] GET $url/arco-mode answered {$listed['status']}: " . E2eHttp::excerpt($listed['body']));
+        $data = json_decode($listed['body'], true);
+        self::assertTrue(is_array($data) && ($data['console'] ?? null) === false, '[http] the listed route did not run the app in web mode: ' . E2eHttp::excerpt($listed['body']));
+
+        $unlisted = $this->http->get('http', $url . '/arco-check', retryServerErrors: false);
+        self::assertSame(404, $unlisted['status'], "[http] GET $url/arco-check (not listed) answered {$unlisted['status']}: " . E2eHttp::excerpt($unlisted['body']));
+        self::assertSame('not-served', $unlisted['headers']['x-arco-http'] ?? null, '[http] the 404 of an unlisted route does not come from the function');
+
+        // arco info --json reports the same function and URL.
+        $reports = self::$info['http']['reports'] ?? null;
+        self::assertIsArray($reports, '[http] arco info --json has no "reports" entry');
+        self::assertSame($entry['function'], $reports['function'] ?? null, '[http] info function');
+        self::assertSame($entry['url'], $reports['url'] ?? null, '[http] info url');
+    }
+
     /** The table ->table('state', ttl: 'expires_at') creates: PK/SK strings, on demand, TTL on expires_at, in info --json. */
     #[Depends('test_up')]
     public function test_table_resource(): void

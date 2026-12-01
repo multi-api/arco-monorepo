@@ -20,6 +20,9 @@ Route::get('/arco-check', fn () => response()->json([
     'requestId' => app('log')->sharedContext()['requestId'] ?? null,
 ]));
 
+// Used by the HTTP function integration test: an HTTP function boots the app in web mode.
+Route::get('/arco-mode', fn () => response()->json(['console' => app()->runningInConsole(), 'sapi' => PHP_SAPI]));
+
 Route::get('/arco-slow', function () {
     usleep(min((int) request('ms', 300), 5000) * 1000);
     return response()->json(['ok' => true]);

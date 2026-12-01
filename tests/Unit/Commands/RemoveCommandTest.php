@@ -67,7 +67,7 @@ final class RemoveCommandTest extends TestCase
         self::assertStringNotContainsString('plain-token', $tester->getDisplay());
         self::assertSame([
             'schema' => 1, 'type' => 'result', 'outcome' => 'removed', 'app' => 'shop', 'environment' => 'production',
-            'revision' => null, 'url' => null, 'domains' => [], 'rolled_back' => false, 'cold_start_ms' => null, 'cold_start_deferred' => null, 'error' => null,
+            'revision' => null, 'url' => null, 'domains' => [], 'rolled_back' => false, 'cold_start_ms' => null, 'cold_start_deferred' => null, 'error' => null, 'http' => [],
         ], $lines[count($lines) - 1]);
         self::assertSame('', $tester->getErrorOutput());
         $project->restore();
@@ -196,7 +196,7 @@ final class RemoveCommandTest extends TestCase
         // Only the role is left (a remove without waiting ran before): still something to remove, not "nothing".
         $deployer = new FakeDeployer(status: null);
         $deployer->tagged = [['type' => 'iam:role', 'name' => 'arco-shop-production', 'arn' => 'arn:aws:iam::111111111111:role/arco-shop-production', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null]];
-        $deployer->removeSteps = [['remove.role_kept_for_interfaces', ['role' => 'arco-shop-production', 'region' => 'us-east-1', 'functions' => 'shop-production-console, shop-production-queue-*']]];
+        $deployer->removeSteps = [['remove.role_kept_for_interfaces', ['role' => 'arco-shop-production', 'region' => 'us-east-1', 'functions' => 'shop-production-console, shop-production-queue-*, shop-production-http-*']]];
         $tester = $project->tester($this->command($deployer));
 
         $lines = $this->removeJson($tester, ['--env' => 'production', '--yes' => true, '--no-wait-interfaces' => true]);
@@ -205,7 +205,7 @@ final class RemoveCommandTest extends TestCase
         self::assertFalse($deployer->removeWaitedInterfaces);
         $note = array_values(array_filter($lines, fn (array $l) => ($l['key'] ?? null) === 'remove.role_kept_for_interfaces'));
         self::assertSame('note', $note[0]['status'] ?? null);
-        self::assertSame(['role' => 'arco-shop-production', 'region' => 'us-east-1', 'functions' => 'shop-production-console, shop-production-queue-*'], $note[0]['params']);
+        self::assertSame(['role' => 'arco-shop-production', 'region' => 'us-east-1', 'functions' => 'shop-production-console, shop-production-queue-*, shop-production-http-*'], $note[0]['params']);
         self::assertSame('removed', $lines[count($lines) - 1]['outcome']);
 
         $tester = $project->tester($this->command($deployer));

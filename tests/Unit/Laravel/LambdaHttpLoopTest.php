@@ -1,0 +1,377 @@
+<?php declare(strict_types=1);
+
+namespace Multiapi\Arco\Tests\Unit\Laravel;
+
+use Multiapi\Arco\Laravel\Http\LambdaHttpLoop;
+use Multiapi\Arco\Laravel\Queue\RuntimeApiClient;
+use Multiapi\Arco\Tests\Support\RuntimeApiEmulator;
+use Multiapi\Arco\Tests\Support\TempPaths;
+use Multiapi\Arco\Tests\Unit\Laravel\Fixtures\HttpTestApp;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
+
+final class LambdaHttpLoopTest extends TestCase
+{
+    private HttpTestApp $test;
+    private LambdaHttpLoop $loop;
+    private ?RuntimeApiEmulator $api = null;
+    private ?Process $process = null;
+
+    protected function setUp(): void
+    {
+        $this->test = new HttpTestApp(TempPaths::path('arco-http-app-'));
+        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/locale', '/transaction', '/flash', '/read-flash', '/hooks/*']);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->api?->stop();
+        $this->process?->stop(1);
+        $this->test->tearDown();
+    }
+
+    /**
+     * @param array<string, mixed> $override
+     * @return array<string, mixed>
+     */
+    private static function event(string $method, string $path, string $query = '', array $override = []): array
+    {
+        return array_replace_recursive([
+            'version' => '2.0',
+            'rawPath' => $path,
+            'rawQueryString' => $query,
+            'headers' => ['host' => 'abc.lambda-url.us-east-1.on.aws'],
+            'requestContext' => [
+                'domainName' => 'abc.lambda-url.us-east-1.on.aws',
+                'http' => ['method' => $method, 'path' => $path, 'sourceIp' => '5.6.7.8'],
+            ],
+            'isBase64Encoded' => false,
+        ], $override);
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     * @return array<string, mixed>
+     */
+    private function handle(array $event): array
+    {
+        return $this->loop->handle($event, 'req-1', null);
+    }
+
+    /** @param array<string, mixed> $response @return array<string, mixed> */
+    private static function json(array $response): array
+    {
+        $body = $response['body'];
+        self::assertIsString($body);
+        $decoded = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        return $decoded;
+    }
+
+    public function test_a_listed_route_runs_through_the_app(): void
+    {
+        $response = $this->handle(self::event('POST', '/usage', 'x=1', [
+            'headers' => ['content-type' => 'application/json'],
+            'body' => '{"n":1}',
+        ]));
+
+        self::assertSame(200, $response['statusCode']);
+        $json = self::json($response);
+        self::assertSame(['x' => '1'], $json['query']);
+        self::assertSame(['n' => 1], $json['body']);
+        self::assertTrue($json['secure']);
+        self::assertFalse($json['console']);
+    }
+
+    public function test_an_unlisted_path_is_not_served(): void
+    {
+        $response = $this->handle(self::event('GET', '/other'));
+
+        self::assertSame(404, $response['statusCode']);
+        self::assertSame('', $response['body']);
+        self::assertSame('not-served', $response['headers']['x-arco-http']);
+        self::assertSame([], $this->test->hits);
+    }
+
+    public function test_the_check_path_is_not_served(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/*']);
+        foreach (['/.arco-http-check', '/.arco-http-check/'] as $path) {
+            $response = $loop->handle(self::event('GET', $path), 'req-1', null);
+            self::assertSame(404, $response['statusCode']);
+            self::assertSame('', $response['body']);
+            self::assertSame('not-served', $response['headers']['x-arco-http']);
+        }
+        self::assertSame([], $this->test->hits);
+    }
+
+    public function test_the_path_is_matched_decoded(): void
+    {
+        // %2E%2Earco... decodes to the check path; an encoded listed path is served.
+        $response = $this->handle(self::event('GET', '/%75sage'));
+        self::assertSame(200, $response['statusCode']);
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/*']);
+        $check = $loop->handle(self::event('GET', '/%2Earco-http-check'), 'req-1', null);
+        self::assertSame(404, $check['statusCode']);
+    }
+
+    public function test_forwarded_headers_from_the_caller_are_replaced(): void
+    {
+        $response = $this->handle(self::event('GET', '/usage', '', ['headers' => [
+            'x-forwarded-for' => '1.2.3.4',
+            'x-forwarded-host' => 'evil.test',
+            'x-forwarded-proto' => 'http',
+            'x-forwarded-port' => '80',
+            'forwarded' => 'for=9.9.9.9',
+        ]]));
+
+        $json = self::json($response);
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
+        self::assertTrue($json['secure']);
+        self::assertNull($json['forwarded']);
+    }
+
+    public function test_the_host_is_the_domain_lambda_received_not_the_callers_header(): void
+    {
+        $json = self::json($this->handle(self::event('GET', '/usage', '', ['headers' => ['host' => 'evil.test']])));
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
+
+        $event = self::event('GET', '/usage', '', ['headers' => ['host' => 'fallback.test']]);
+        unset($event['requestContext']['domainName']);
+        self::assertSame('fallback.test', self::json($this->handle($event))['host']);
+    }
+
+    public function test_an_event_without_rawpath_uses_the_context_path_for_the_gate_and_the_request(): void
+    {
+        $event = self::event('GET', '/usage');
+        unset($event['rawPath']);
+        self::assertSame(200, $this->handle($event)['statusCode']);
+
+        $other = self::event('GET', '/other');
+        unset($other['rawPath']);
+        self::assertSame(404, $this->handle($other)['statusCode']);
+        self::assertSame([], $this->test->hits);
+    }
+
+    public function test_base64_request_bodies_are_decoded(): void
+    {
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'application/json'],
+            'isBase64Encoded' => true,
+            'body' => base64_encode('{"n":2}'),
+        ]));
+
+        self::assertSame(['n' => 2], self::json($response)['body']);
+    }
+
+    public function test_binary_bodies_are_base64_encoded(): void
+    {
+        $response = $this->handle(self::event('GET', '/pdf'));
+
+        self::assertTrue($response['isBase64Encoded']);
+        self::assertSame("%PDF\xff\x00", base64_decode((string) $response['body'], true));
+    }
+
+    public function test_text_bodies_are_not_encoded(): void
+    {
+        $response = $this->handle(self::event('GET', '/usage'));
+
+        self::assertFalse($response['isBase64Encoded']);
+        self::assertSame('application/json', $response['headers']['content-type']);
+    }
+
+    public function test_each_set_cookie_goes_to_cookies(): void
+    {
+        $response = $this->handle(self::event('GET', '/cookies'));
+
+        $cookies = $response['cookies'];
+        self::assertIsArray($cookies);
+        self::assertCount(2, $cookies);
+        self::assertStringStartsWith('a=1', (string) $cookies[0]);
+        self::assertStringStartsWith('b=2', (string) $cookies[1]);
+        $headers = $response['headers'];
+        self::assertIsArray($headers);
+        self::assertArrayNotHasKey('set-cookie', $headers);
+    }
+
+    public function test_request_cookies_reach_the_app(): void
+    {
+        $response = $this->handle(self::event('GET', '/usage', '', ['cookies' => ['k=v']]));
+
+        self::assertSame('v', self::json($response)['cookie']);
+    }
+
+    public function test_an_exception_answers_500(): void
+    {
+        $response = $this->handle(self::event('GET', '/boom'));
+
+        self::assertSame(500, $response['statusCode']);
+        self::assertNotSame([], $this->test->exceptions->reported);
+        self::assertSame('boom', $this->test->exceptions->reported[0]->getMessage());
+    }
+
+    public function test_streamed_and_file_responses_are_buffered(): void
+    {
+        $stream = $this->handle(self::event('GET', '/stream'));
+        self::assertSame('one,two', $stream['body']);
+        self::assertFalse($stream['isBase64Encoded']);
+
+        $file = $this->handle(self::event('GET', '/file'));
+        self::assertSame((string) file_get_contents(__DIR__ . '/Fixtures/HttpTestApp.php'), $file['body']);
+    }
+
+    public function test_run_serves_events_from_the_runtime_api_and_counts_each_as_web(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $packets = TempPaths::path('arco-http-packets-', '.txt');
+        $this->process = new Process([PHP_BINARY, __DIR__ . '/Fixtures/http-app.php'], null, [
+            'AWS_LAMBDA_RUNTIME_API' => "127.0.0.1:{$this->api->port}",
+            'ARCO_TEST_PACKETS' => $packets,
+            'ARCO_TEST_BASE' => TempPaths::path('arco-http-base-'),
+        ]);
+        $this->process->setTimeout(60);
+        $this->process->start();
+
+        $served = $this->api->await($this->api->enqueue(self::event('GET', '/usage', 'a=b')));
+        $notServed = $this->api->await($this->api->enqueue(self::event('GET', '/nope')));
+        $broken = $this->api->await($this->api->enqueueRaw('not json'));
+
+        self::assertSame('response', $served['type']);
+        $payload = json_decode($served['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($payload);
+        self::assertSame(200, $payload['statusCode']);
+        self::assertSame('response', $notServed['type']);
+        self::assertSame(404, json_decode($notServed['body'], true, flags: JSON_THROW_ON_ERROR)['statusCode']);
+        self::assertSame('error', $broken['type']);
+
+        $deadline = microtime(true) + 10;
+        $kinds = '';
+        while (microtime(true) < $deadline && substr_count($kinds = (string) @file_get_contents($packets), 'web') < 1) {
+            usleep(50_000);
+        }
+        self::assertStringContainsString(' k=web ', $kinds . ' ');
+        self::assertTrue($this->process->isRunning());
+    }
+
+    public function test_nothing_one_request_did_reaches_the_next(): void
+    {
+        $first = $this->handle(self::event('GET', '/state', '', ['headers' => ['x-token' => 'user-a', 'x-write' => '1']]));
+        self::assertSame('user-a', self::json($first)['user']);
+        $cookies = $first['cookies'] ?? [];
+        self::assertIsArray($cookies);
+        self::assertContains('remember', array_map(static fn ($c) => explode('=', (string) $c)[0], $cookies));
+
+        $second = $this->handle(self::event('GET', '/state'));
+
+        $json = self::json($second);
+        self::assertNull($json['user']);
+        self::assertSame([], $json['session']);
+        foreach ((array) ($second['cookies'] ?? []) as $cookie) {
+            self::assertStringStartsNotWith('remember=', (string) $cookie);
+        }
+    }
+
+    public function test_the_boot_locale_is_restored_after_each_request(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/locale']);
+        $first = self::json($loop->handle(self::event('GET', '/locale', 'set=fr'), 'r1', null));
+        self::assertSame(['before' => 'en', 'after' => 'fr'], $first);
+
+        self::assertSame(['before' => 'en', 'after' => 'en'], self::json($loop->handle(self::event('GET', '/locale'), 'r2', null)));
+        self::assertSame('en', $this->test->app->getLocale());
+    }
+
+    public function test_an_open_transaction_is_rolled_back_after_the_request(): void
+    {
+        $first = self::json($this->handle(self::event('GET', '/transaction', 'open=1')));
+        self::assertSame(['before' => 0, 'after' => 2], $first);
+        self::assertSame(0, $this->test->app->make('db')->connection()->transactionLevel());
+
+        self::assertSame(['before' => 0, 'after' => 0], self::json($this->handle(self::event('GET', '/transaction'))));
+    }
+
+    public function test_a_form_body_reaches_the_app(): void
+    {
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'application/x-www-form-urlencoded'],
+            'body' => 'a=1&b%5Bc%5D=two+words',
+        ]));
+
+        self::assertSame(['a' => '1', 'b' => ['c' => 'two words']], self::json($response)['input']);
+    }
+
+    public function test_a_multipart_body_reaches_the_app_with_its_files(): void
+    {
+        $body = "--XX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello\r\n"
+            . "--XX\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nfile\r\nbody\r\n"
+            . "--XX--\r\n";
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'multipart/form-data; boundary=XX'],
+            'body' => $body,
+        ]));
+
+        $json = self::json($response);
+        self::assertSame(['title' => 'Hello'], $json['input']);
+        self::assertSame(['doc' => ['a.txt', "file\r\nbody"]], $json['files']);
+    }
+
+    public function test_no_headers_are_invented_and_the_query_arrives_as_sent(): void
+    {
+        $response = $this->handle(self::event('GET', '/usage', 'a=1&amp;b=2'));
+
+        $json = self::json($response);
+        self::assertSame([], array_intersect(['user-agent', 'accept', 'accept-language', 'accept-charset'], (array) $json['headers']));
+        self::assertContains('host', (array) $json['headers']);
+        self::assertSame(['a' => '1', 'amp;b' => '2'], $json['query']);
+    }
+
+    /** @param array<string, mixed> $response */
+    private static function sessionCookie(array $response): string
+    {
+        foreach ((array) $response['cookies'] as $cookie) {
+            if (str_starts_with((string) $cookie, 'arco_session=')) {
+                return explode(';', (string) $cookie)[0];
+            }
+        }
+        self::fail('No session cookie in the response.');
+    }
+
+    public function test_redirect_flashes_land_in_the_requests_own_session(): void
+    {
+        $first = $this->handle(self::event('GET', '/flash', 'v=one'));
+        $cookie = self::sessionCookie($first);
+        // Builds the redirector's session again: it must follow the new request's store.
+        $second = $this->handle(self::event('GET', '/flash', 'v=two', ['cookies' => [$cookie]]));
+        self::assertSame(302, $second['statusCode']);
+
+        $read = $this->handle(self::event('GET', '/read-flash', '', ['cookies' => [$cookie]]));
+        self::assertSame('two', self::json($read)['flash']);
+
+        $anonymous = $this->handle(self::event('GET', '/read-flash'));
+        self::assertNull(self::json($anonymous)['flash']);
+    }
+
+    public function test_an_empty_file_input_is_no_upload(): void
+    {
+        $body = "--XX\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--XX--\r\n";
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'multipart/form-data; boundary=XX'],
+            'body' => $body,
+        ]));
+
+        self::assertSame([], self::json($response)['files']);
+    }
+
+    public function test_a_boundary_inside_a_line_of_a_part_is_content(): void
+    {
+        $content = "line one --XXxyz still content\r\nline two";
+        $body = "--XX\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"\r\n\r\n$content\r\n--XX--\r\n";
+        $response = $this->handle(self::event('POST', '/usage', '', [
+            'headers' => ['content-type' => 'multipart/form-data; boundary=XX'],
+            'body' => $body,
+        ]));
+
+        self::assertSame(['doc' => ['a.txt', $content]], self::json($response)['files']);
+    }
+}

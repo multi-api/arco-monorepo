@@ -46,4 +46,17 @@ final class LogGroupsTest extends TestCase
         self::assertSame(['/aws/lambda/web/shop-production', '/aws/lambda/web/shop-production.local', '/aws/lambda/shop-production-console'], LogGroups::for($config, 'all'));
         self::assertSame([], LogGroups::for($config, 'queues'));
     }
+
+    public function test_http_function_groups_join_http_and_all(): void
+    {
+        $app = App::make('shop')->region('us-east-1')->http('reports', routes: ['/r'])->http('exports', routes: ['/e']);
+        $config = ConfigResolver::resolve($app->environment('production')->toArray(), 'production');
+
+        self::assertSame(['/aws/lambda/shop-production-http-reports', '/aws/lambda/shop-production-http-exports'], LogGroups::for($config, 'http'));
+        self::assertSame(
+            ['/aws/lambda/shop-production-http-reports', '/aws/lambda/shop-production-http-exports'],
+            array_slice(LogGroups::for($config, 'all'), -2),
+        );
+        self::assertSame([], LogGroups::for($this->config(false), 'http'));
+    }
 }

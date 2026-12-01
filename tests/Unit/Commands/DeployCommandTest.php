@@ -98,7 +98,7 @@ final class DeployCommandTest extends TestCase
     {
         $command = new DeployCommand(
             awsFactory: fn (?string $profile, string $region) => new AwsClients($profile, $region, ['handler' => $this->aws, 'credentials' => false]),
-            pipeline: new DeployPipeline(new Builder(new FakeRunner()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
+            pipeline: new DeployPipeline(new Builder(\Multiapi\Arco\Tests\Support\HttpLoopRunner::make()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
             deployerFactory: function (AwsClients $aws, ?AwsClients $dns, bool $force, bool $forceOwnership = false, ?DnsProvider $dnsProvider = null, ?\Closure $decider = null) use ($deployer) {
                 $this->factoryCalls[] = [$aws->profile, $dns?->profile, $force];
                 $this->ownershipForced[] = $forceOwnership;
@@ -115,6 +115,22 @@ final class DeployCommandTest extends TestCase
         $app = Application::create();
         $app->addCommands([$command]);
         return new CommandTester($app->find('deploy'));
+    }
+
+    public function test_the_http_functions_urls_follow_the_success_box(): void
+    {
+        $this->aws->append(new Result(['Account' => '222222222222']));
+        $deployer = new FakeDeployer();
+        file_put_contents("$this->project/composer.json", '{"require": {}}');
+        file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->http('reports', routes: ['/r'])", (string) file_get_contents("$this->project/arco.php")));
+        $deployer->httpUrls = ['reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/']];
+        $tester = $this->tester($deployer);
+
+        $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true]);
+
+        $display = $tester->getDisplay();
+        self::assertStringContainsString('HTTP reports: https://abc.lambda-url.us-east-1.on.aws/', $display);
+        self::assertGreaterThan(strpos($display, '[OK]'), strpos($display, 'HTTP reports:'));
     }
 
     public function test_tenant_domains_proceed_to_the_deployer(): void

@@ -41,6 +41,8 @@ final class AwsE2eTest extends TestCase
     private static ?AwsClients $aws = null;
     /** From the first call that may create something on: tearDownAfterClass removes and cleans up. */
     private static bool $mayHaveCreated = false;
+    /** @var array<string, mixed> arco info --json after the deploy */
+    private static array $info = [];
 
     protected static function environment(): string
     {
@@ -93,7 +95,7 @@ final class AwsE2eTest extends TestCase
                 self::fail("[deploy] arco deploy failed:\n" . $deploy->getOutput() . $deploy->getErrorOutput());
             }
             fwrite(STDERR, "\n" . self::tail($deploy->getOutput(), 40) . "\n");
-            self::readInfo();
+            self::$info = self::readInfo();
             fwrite(STDERR, sprintf("[deploy] url %s\n", self::$url));
         } catch (\Throwable $e) {
             // PHPUnit skips tearDownAfterClass when setUpBeforeClass fails: remove and clean up here.
@@ -139,6 +141,26 @@ final class AwsE2eTest extends TestCase
         }
         $this->http = new E2eHttp();
         self::$started = microtime(true);
+    }
+
+    /** The http('reports') function: its URL from arco info --json serves the listed route in web mode and refuses the rest. */
+    #[Depends('test_up')]
+    public function test_http_function(): void
+    {
+        $reports = self::$info['http']['reports'] ?? null;
+        self::assertIsArray($reports, '[http] arco info --json has no "reports" entry: ' . json_encode(self::$info['http'] ?? null));
+        $url = $reports['url'] ?? null;
+        self::assertIsString($url, '[http] arco info --json has no Function URL for "reports": ' . json_encode($reports));
+        $url = rtrim($url, '/');
+
+        $listed = $this->http->get('http', $url . '/arco-mode', deadlineSeconds: 180);
+        self::assertSame(200, $listed['status'], "[http] GET $url/arco-mode answered {$listed['status']}: " . E2eHttp::excerpt($listed['body']));
+        $data = json_decode($listed['body'], true);
+        self::assertTrue(is_array($data) && ($data['console'] ?? null) === false, '[http] the listed route did not run the app in web mode: ' . E2eHttp::excerpt($listed['body']));
+
+        $unlisted = $this->http->get('http', $url . '/arco-check', retryServerErrors: false);
+        self::assertSame(404, $unlisted['status'], "[http] GET $url/arco-check (not listed) answered {$unlisted['status']}: " . E2eHttp::excerpt($unlisted['body']));
+        self::assertSame('not-served', $unlisted['headers']['x-arco-http'] ?? null, '[http] the 404 of an unlisted route does not come from the function');
     }
 
     #[Depends('test_up')]
@@ -198,6 +220,9 @@ final class AwsE2eTest extends TestCase
         $create = ["ssm-parameter /{$config->app}/" . self::ENV . '/app-key (created by the run)', "web-function {$config->functionName()}"];
         if ($config->consoleEnabled()) {
             $create[] = "lambda-function {$config->consoleFunctionName()}";
+        }
+        foreach ($config->http as $http) {
+            $create[] = "lambda-function {$config->httpFunctionName($http->name)} (public Function URL)";
         }
         $create[] = 'cloudformation-stack ' . ResourcesStack::name($config);
         foreach (ResourcesStack::createdQueues($config) as $queue) {

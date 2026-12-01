@@ -11,6 +11,18 @@ composer require multiapi/arco-laravel:^0.12
 vendor/bin/arco info --env=staging     # validation runs here: errors and deprecations name the fix
 ```
 
+## Upgrading to 0.27.0: HTTP functions
+
+Existing configurations need no change. To use `http()` (see [HTTP functions](configuration.md#http-functions)):
+
+- Upgrade `multiapi/arco-laravel` to `^0.12` together with `multiapi/arco` (`composer update multiapi/arco-laravel`);
+  `arco deploy` refuses `http()` with an older one.
+- Add the Function URL permissions of [Permissions for HTTP functions](getting-started.md#permissions-for-http-functions)
+  to the deploy profile.
+- The function's URL is public: authenticate in the app. Only the listed routes reach it.
+- With `vpc()`, the `functions` list of the `deploy.vpc_*` and `remove.vpc_*` steps now includes the `-http-` functions
+  (nothing to do).
+
 ## Upgrading to 0.25.2 (security)
 
 Upgrade and redeploy every environment now. The default runtime build becomes `php8.5.13-fp1.13.6-r1`: PHP 8.5.13

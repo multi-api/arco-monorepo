@@ -24,7 +24,7 @@ final class E2eHttp
      * pass; returns the last answer, or fails the check when there never was one.
      *
      * @param array<string, string> $headers
-     * @return array{status: int, body: string}
+     * @return array{status: int, body: string, headers: array<string, string>} headers: lowercase name to first value
      */
     public function get(string $check, string $url, array $headers = [], int $deadlineSeconds = 90, bool $retryServerErrors = true): array
     {
@@ -34,7 +34,11 @@ final class E2eHttp
             try {
                 // No single request runs past the deadline (60 s at most).
                 $response = $this->client->get($url, ['headers' => $headers, 'timeout' => min(60, max(1, $deadline - time()))]);
-                $answer = ['status' => $response->getStatusCode(), 'body' => (string) $response->getBody()];
+                $responseHeaders = [];
+                foreach ($response->getHeaders() as $header => $values) {
+                    $responseHeaders[strtolower((string) $header)] = (string) ($values[0] ?? '');
+                }
+                $answer = ['status' => $response->getStatusCode(), 'body' => (string) $response->getBody(), 'headers' => $responseHeaders];
                 if ($answer['status'] < 500 || ! $retryServerErrors) {
                     return $answer;
                 }

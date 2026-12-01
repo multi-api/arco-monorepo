@@ -43,6 +43,7 @@ The example app is copied without `vendor/` to `build/tmp/integration/e2e-app-<r
 | `test_up` | `/up` answers 200 through the function endpoint (first request may pull the runtime image: up to 180 s) |
 | `test_custom_domain_through_cloudfront` | `arco info --json` shows a distribution, and Floci's CloudFront answers `/up` for `Host: app.arco-e2e.test` (Floci serves every distribution on its own port and picks it by Host, as the alias record would; `*.cloudfront.net` does not lead to Floci) |
 | `test_deploy_json` | a second deploy with `--json`: stdout is pure NDJSON (every line a `"schema": 1` object of type `step`, `progress` or `result`), the last line is the only result, `deployed` with no error and the live environment, domains, revision and URL; every step has a known status and an `at` time, `elapsed_ms` only when done; the `deploy.step_role` params carry the boundary; `build.zip` progress reaches 100 |
+| `test_http_function` | `->http('reports', routes: ['/arco-mode'])`: the `--json` deploy result has `http.reports` with function `arco-example-floci-http-reports` and a Function URL (Floci hands out `http://<id>.lambda-url.us-east-1.localhost:4566/`, reachable inside Floci's network namespace); `GET /arco-mode` through it answers 200 from the app in web mode (`console: false`), `GET /arco-check` (not listed) answers 404 from the function, and `arco info --json` shows the same function and URL. Floci (`nightly-11082026`) serves Lambda Function URLs, so there is no gap here; the real-AWS run does not include this check |
 | `test_table_resource` | `->table('state', ttl: 'expires_at')`: `arco info --json` lists it as `arco-example-floci-state`; DynamoDB has PK/SK string keys, on-demand billing (read from the resources stack template where Floci's `DescribeTable` omits it), TTL on `expires_at` and the `arco:app`, `arco:environment` and `arco:resource` (`table:state`) tags |
 | `test_cache` | `/e2e/cache`: the DynamoDB cache store reads back what it wrote |
 | `test_storage` | `/e2e/storage`: the S3 disk writes and reads a file |
@@ -121,9 +122,11 @@ Both former gaps were filed and fixed: [floci-io/floci#5979](https://github.com/
 
 # Real-AWS end-to-end run
 
-`composer test:e2e-aws` (`bin/test-docker e2e-aws`, PHPUnit suite `e2e-aws`, `tests/E2e/AwsE2eTest.php`) deploys `examples/laravel` (environment `e2e`: console, scheduler every minute, queue `default`, storage `files`, cache, Lambda URL only, no custom domain) to the dedicated Arco E2E account and runs the same checks as the Floci suite minus the custom domain. `test_storage` must pass on AWS. It is the release gate (see [releasing.md](releasing.md)); it is manual and is not run in CI.
+`composer test:e2e-aws` (`bin/test-docker e2e-aws`, PHPUnit suite `e2e-aws`, `tests/E2e/AwsE2eTest.php`) deploys `examples/laravel` (environment `e2e`: console, scheduler every minute, queue `default`, storage `files`, cache, a public `http('reports')` HTTP function with its own Function URL, Lambda URL only, no custom domain) to the dedicated Arco E2E account and runs the same checks as the Floci suite minus the custom domain. `test_storage` must pass on AWS. It is the release gate (see [releasing.md](releasing.md)); it is manual and is not run in CI.
 
 It is a **dry run unless `ARCO_E2E_DRY_RUN=0`**. Until the dedicated account exists, only the dry run is meaningful, and only once that account's profile is set up.
+
+The HTTP function is public: the E2E profile needs the [HTTP function permissions](../../packages/arco/docs/getting-started.md#permissions-for-http-functions) (Function URL, `lambda:AddPermission`, `lambda:InvokeFunction` and the concurrency actions on `*-http-*` functions). It is reachable from the internet while the run lasts.
 
 ## Inputs
 

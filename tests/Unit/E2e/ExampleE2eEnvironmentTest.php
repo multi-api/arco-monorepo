@@ -67,6 +67,7 @@ final class ExampleE2eEnvironmentTest extends TestCase
             's3-bucket arco-e2e-0123abcd-e2e-files-111122223333',
             'dynamodb-table arco-e2e-0123abcd-e2e-cache',
             'dynamodb-table arco-e2e-0123abcd-e2e-state',
+            'lambda-function arco-e2e-0123abcd-e2e-http-reports (public Function URL)',
         ] as $resource) {
             self::assertContains($resource, $create);
         }

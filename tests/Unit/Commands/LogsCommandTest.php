@@ -203,7 +203,7 @@ final class LogsCommandTest extends TestCase
         self::assertStringContainsString('--level must be one of debug, info, warning, error, got "loud"', $tester->getDisplay());
 
         $tester->execute(['--env' => 'staging', '--profile' => 'p', '--source' => 'db'], ['interactive' => false]);
-        self::assertStringContainsString('--source must be all, web, console or queues, got "db"', $tester->getDisplay());
+        self::assertStringContainsString('--source must be all, web, console, queues or http, got "db"', $tester->getDisplay());
 
         $tester->execute(['--env' => 'staging', '--profile' => 'p', '--since' => '1500'], ['interactive' => false]);
         self::assertStringContainsString('"1500" is not a time', $tester->getDisplay());

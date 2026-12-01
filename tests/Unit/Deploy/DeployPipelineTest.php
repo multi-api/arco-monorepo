@@ -71,7 +71,9 @@ final class DeployPipelineTest extends TestCase
 
     private const PROVIDER = 'vendor/multiapi/arco-laravel/src/ArcoServiceProvider.php';
 
-    private const VENDOR_FILES = [...self::QUEUE_FILES, self::FLYSYSTEM_S3, self::PROVIDER];
+    private const HTTP_FILE = 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php';
+
+    private const VENDOR_FILES = [...self::QUEUE_FILES, self::FLYSYSTEM_S3, self::PROVIDER, self::HTTP_FILE];
 
     /** What arco-laravel 0.6's provider reads, and 0.5's does not. */
     private const PROVIDER_06 = "<?php Env::get('ARCO_STORAGE'); Env::get('ARCO_CACHE_TABLE'); Env::get('ARCO_FAILED_JOBS_TABLE');";
@@ -1559,6 +1561,93 @@ final class DeployPipelineTest extends TestCase
         self::assertSame(['queue' => 'emails', 'function' => 'shop-production-queue-emails', 'version' => '3'], $steps['deploy.worker_ready'] ?? null);
     }
 
+    /** One HTTP function and nothing else: the console is off. */
+    private function httpOnlyConfig(): AppConfig
+    {
+        return ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->http('usage', routes: ['/api/usage'])
+                ->environment('production')
+                ->toArray(),
+            'production',
+        );
+    }
+
+    public function test_http_functions_activate_only_after_the_web_is_verified(): void
+    {
+        $failing = new FakeDeployer('rev-1');
+        $failing->previousRevision = 'rev-0';
+        $failing->httpVersions = ['usage' => ['version' => '4', 'previous' => '3']];
+        $outcome = $this->pipeline()->deployPackage($this->httpOnlyConfig(), new PlainPhpPreset(), self::webPackage(null), $failing, new FakeVerifier(false), fn () => null);
+
+        self::assertNotContains('http:usage', $failing->calls, 'a failed verification never moves an HTTP function');
+        self::assertSame([], $outcome->result->http);
+
+        $deployer = new FakeDeployer('rev-1');
+        $deployer->httpVersions = ['usage' => ['version' => '4', 'previous' => '3']];
+        $deployer->httpUrls = ['usage' => ['function' => 'shop-production-http-usage', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/']];
+        $outcome = $this->pipeline()->deployPackage($this->httpOnlyConfig(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+
+        self::assertContains('http:usage', $deployer->calls);
+        self::assertSame($deployer->httpUrls, $outcome->result->http);
+        self::assertSame($deployer->httpVersions, $outcome->result->httpVersions);
+        self::assertSame($deployer->httpUrls, $outcome->result->withDomains(['a.test'])->http, 'attaching domains keeps the HTTP functions');
+    }
+
+    public function test_http_sync_runs_on_a_verified_deploy_even_without_entries_and_never_on_a_failed_one(): void
+    {
+        $deployer = new FakeDeployer('rev-1');
+        $this->pipeline()->deployPackage($this->config(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+        self::assertSame(1, $deployer->httpSyncs, 'it removes the functions of entries that left arco.php');
+
+        $deployer = new FakeDeployer('rev-1');
+        $this->pipeline()->deployPackage($this->config(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(false), fn () => null);
+        self::assertSame(0, $deployer->httpSyncs);
+    }
+
+    public function test_a_failed_http_sync_is_a_warning_and_the_deploy_goes_on(): void
+    {
+        $deployer = new FakeDeployer('rev-1');
+        $deployer->httpError = new \RuntimeException('boom');
+        $steps = [];
+        $outcome = $this->pipeline()->deployPackage($this->httpOnlyConfig(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(true), function (string $key, array $params) use (&$steps): void { $steps[$key] = $params; });
+
+        self::assertSame(['error' => 'boom'], $steps['deploy.http_sync_failed'] ?? null);
+        self::assertContains('prune', $deployer->calls);
+        self::assertSame([], $outcome->result->http);
+    }
+
+    public function test_http_functions_need_the_console_zip(): void
+    {
+        $deployer = new FakeDeployer('rev-1');
+        $this->pipeline()->deployPackage($this->httpOnlyConfig(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+        self::assertNotNull($deployer->console, 'the HTTP functions run the console zip');
+        self::assertNotContains('scheduler:off', $deployer->calls);
+
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->pipeline()->deployPackage($this->httpOnlyConfig(), new PlainPhpPreset(), self::webPackage(null, ConsoleFunction::MAX_UNZIPPED_BYTES + 4), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected deploy.http_package_too_large');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.http_package_too_large', $e->key);
+            self::assertSame(['max' => (int) round(ConsoleFunction::MAX_UNZIPPED_BYTES / 1048576)], $e->params);
+        }
+        self::assertSame([], $deployer->calls, 'before checkOwnership and any AWS change');
+    }
+
+    public function test_http_functions_need_the_loop_class_before_any_change(): void
+    {
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->pipeline()->deployPackage($this->httpOnlyConfig(), new PlainPhpPreset(), self::webPackage(null, without: [self::HTTP_FILE]), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected deploy.needs_packages');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.needs_packages', $e->key);
+        }
+        self::assertSame([], $deployer->calls);
+    }
+
     public function test_queues_with_a_package_too_large_for_lambda_stop_before_any_change(): void
     {
         $deployer = new FakeDeployer('rev-1');
@@ -1575,9 +1664,9 @@ final class DeployPipelineTest extends TestCase
     public function test_queues_need_a_package_with_arco_laravel_and_the_aws_sdk_before_any_change(): void
     {
         foreach ([
-            [[self::QUEUE_FILES[0]], 'multiapi/arco-laravel:^0.11'],
+            [[self::QUEUE_FILES[0]], 'multiapi/arco-laravel:^0.12'],
             [[self::QUEUE_FILES[1]], 'aws/aws-sdk-php'],
-            [self::QUEUE_FILES, 'multiapi/arco-laravel:^0.11 aws/aws-sdk-php'],
+            [self::QUEUE_FILES, 'multiapi/arco-laravel:^0.12 aws/aws-sdk-php'],
         ] as [$without, $packages]) {
             $deployer = new FakeDeployer('rev-1');
             try {
@@ -1617,17 +1706,17 @@ final class DeployPipelineTest extends TestCase
         foreach ([
             [$storage, [self::FLYSYSTEM_S3], self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0', '- league/flysystem-aws-s3-v3:^3.0 (storage())'],
             [$storage, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (storage())'],
-            [$storage, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.11', '- multiapi/arco-laravel:^0.11 (storage())'],
+            [$storage, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.12', '- multiapi/arco-laravel:^0.12 (storage())'],
             [$cache, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (cache())'],
             [fn (App $app) => $app->cache(existing: 'Legacy'), [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (cache())'],
             [$failed, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (failedJobsTable())'],
-            [$failed, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.11', '- multiapi/arco-laravel:^0.11 (failedJobsTable())'],
-            [$failed, [self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.11', '- multiapi/arco-laravel:^0.11 (failedJobsTable())'],
-            [$all, self::VENDOR_FILES, self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.11',
-                "- league/flysystem-aws-s3-v3:^3.0 (storage())\n- aws/aws-sdk-php (storage(), cache(), failedJobsTable())\n- multiapi/arco-laravel:^0.11 (storage(), failedJobsTable())"],
+            [$failed, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.12', '- multiapi/arco-laravel:^0.12 (failedJobsTable())'],
+            [$failed, [self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.12', '- multiapi/arco-laravel:^0.12 (failedJobsTable())'],
+            [$all, self::VENDOR_FILES, self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.12',
+                "- league/flysystem-aws-s3-v3:^3.0 (storage())\n- aws/aws-sdk-php (storage(), cache(), failedJobsTable())\n- multiapi/arco-laravel:^0.12 (storage(), failedJobsTable())"],
             // one arco-laravel requirement for every feature that needs it.
-            [fn (App $app) => $app->queue('emails')->storage('uploads'), [self::QUEUE_FILES[0], self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.11', '- multiapi/arco-laravel:^0.11 (queue(), storage())'],
-            [fn (App $app) => $app->queue('emails')->storage('uploads'), [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.11', '- multiapi/arco-laravel:^0.11 (storage())'],
+            [fn (App $app) => $app->queue('emails')->storage('uploads'), [self::QUEUE_FILES[0], self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.12', '- multiapi/arco-laravel:^0.12 (queue(), storage())'],
+            [fn (App $app) => $app->queue('emails')->storage('uploads'), [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.12', '- multiapi/arco-laravel:^0.12 (storage())'],
         ] as $i => [$build, $without, $provider, $packages, $list]) {
             $deployer = new FakeDeployer('rev-1');
             try {
