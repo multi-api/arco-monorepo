@@ -7,11 +7,11 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 - **Added: HTTP functions.** `->http('reports', routes: ['/api/v1/usage'], timeout:, memory:, maxInstances:)` deploys
   `<app>-<env>-http-<name>`, a plain Lambda that runs the Laravel app in web mode behind a public Function URL on its
-  `live` alias and serves only the listed routes (other paths answer 404 with `x-arco-http: not-served`). A new version
-  takes the alias only after the URL answers a check; on failure an existing function returns to its previous version
-  and a new one loses its URL. `arco remove` and a deploy without the entry delete the function. Needs
-  `multiapi/arco-laravel` `^0.12`; Laravel apps only; no `http()` in config layers yet. See
-  [HTTP functions](docs/configuration.md#http-functions).
+  `live` alias and serves only the listed routes (other paths answer 404 with `x-arco-http: not-served`). A new
+  version takes the alias only after the URL answers a check; on failure an existing function returns to its previous
+  version and a new one loses its URL. `arco remove` and a deploy without the entry delete the function. Needs
+  `multiapi/arco-laravel` `^0.12`; Laravel apps only; no `http()` in config layers yet. See [HTTP
+  functions](docs/configuration.md#http-functions).
 - **Added: HTTP function output and keys.** `deploy --json` and `remove --json` results carry `"http"` (name to
   `{function, url}`, `{}` when none); `info --json` has `http` (name to `{function, url, routes, memory, timeout,
   maxInstances}`, with an `error` code when the URL could not be read). New config error keys
@@ -19,17 +19,19 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   `config.http_routes_missing`, `config.http_route_invalid`, `config.http_timeout_invalid`,
   `config.http_memory_invalid`, `config.http_max_instances_invalid`; step and error keys `deploy.step_http`,
   `deploy.http_ready`, `deploy.http_failed`, `deploy.http_missing`, `deploy.http_update_failed`,
-  `deploy.http_url_missing`, `deploy.http_cleanup_failed`, `deploy.http_concurrency_failed` (a reserved-concurrency error after a passed check is a warning; the function stays live), `deploy.http_removed`, `deploy.http_remove_failed`,
-  `deploy.http_scan_failed`, `deploy.http_sync_failed`, `deploy.http_package_too_large`, `deploy.success_http`,
-  `remove.step_http`, `remove.http_scan_failed`, `info.http`, `info.http_status`, `info.http_missing`,
-  `info.http_denied` and `info.http_unknown`. The deploy profile needs `lambda:CreateFunctionUrlConfig`,
-  `lambda:GetFunctionUrlConfig`, `lambda:UpdateFunctionUrlConfig`, `lambda:DeleteFunctionUrlConfig`,
-  `lambda:AddPermission`, `lambda:GetPolicy`, `lambda:RemovePermission`, `lambda:PutFunctionConcurrency` (with `maxInstances:`),
-  `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` (every deploy) on `*-http-*` functions, besides the worker
-  actions ([permissions](docs/getting-started.md#permissions-for-http-functions)).
+  `deploy.http_url_missing`, `deploy.http_cleanup_failed`, `deploy.http_concurrency_failed` (a reserved-concurrency
+  error after a passed check is a warning; the function stays live), `deploy.http_removed`,
+  `deploy.http_remove_failed`, `deploy.http_scan_failed`, `deploy.http_sync_failed`, `deploy.http_package_too_large`,
+  `deploy.success_http`, `remove.step_http`, `remove.http_scan_failed`, `info.http`, `info.http_status`,
+  `info.http_missing`, `info.http_denied` and `info.http_unknown`. The deploy profile needs
+  `lambda:CreateFunctionUrlConfig`, `lambda:GetFunctionUrlConfig`, `lambda:UpdateFunctionUrlConfig`,
+  `lambda:DeleteFunctionUrlConfig`, `lambda:AddPermission`, `lambda:GetPolicy`, `lambda:RemovePermission`,
+  `lambda:PutFunctionConcurrency` (with `maxInstances:`), `lambda:GetFunctionConcurrency` and
+  `lambda:DeleteFunctionConcurrency` (every deploy) on `*-http-*` functions, besides the worker actions
+  ([permissions](docs/getting-started.md#permissions-for-http-functions)).
 - **Changed:** with `vpc()`, the `functions` summary of the `deploy.vpc_*` and `remove.vpc_*` steps includes the
-  environment's `-http-` functions, which run in the VPC like the workers. `PackageRequirements::ARCO_LARAVEL` is
-  now `^0.12`.
+  environment's `-http-` functions, which run in the VPC like the workers. `PackageRequirements::ARCO_LARAVEL` is now
+  `^0.12`.
 
 ## 0.26.1
 

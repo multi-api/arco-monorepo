@@ -34,11 +34,11 @@ final class E2eHttp
             try {
                 // No single request runs past the deadline (60 s at most).
                 $response = $this->client->get($url, ['headers' => $headers, 'timeout' => min(60, max(1, $deadline - time()))]);
-                $headers = [];
+                $responseHeaders = [];
                 foreach ($response->getHeaders() as $header => $values) {
-                    $headers[strtolower((string) $header)] = (string) ($values[0] ?? '');
+                    $responseHeaders[strtolower((string) $header)] = (string) ($values[0] ?? '');
                 }
-                $answer = ['status' => $response->getStatusCode(), 'body' => (string) $response->getBody(), 'headers' => $headers];
+                $answer = ['status' => $response->getStatusCode(), 'body' => (string) $response->getBody(), 'headers' => $responseHeaders];
                 if ($answer['status'] < 500 || ! $retryServerErrors) {
                     return $answer;
                 }
