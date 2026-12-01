@@ -33,7 +33,6 @@ final class DeployJsonTest extends TestCase
     private string $project;
     private string $cwd;
     private MockHandler $aws;
-    private bool $httpLoop = false;
     /** @var array<string, string|false> */
     private array $savedEnv = [];
     private float $now = 1792591385.0;
@@ -92,13 +91,7 @@ final class DeployJsonTest extends TestCase
     {
         $command = new DeployCommand(
             awsFactory: fn (?string $profile, string $region) => new AwsClients($profile, $region, ['handler' => $this->aws, 'credentials' => false]),
-            pipeline: new DeployPipeline(new Builder($runner ?? new FakeRunner(onRun: function (array $command, string $cwd): void {
-                if ($this->httpLoop && is_dir($cwd)) {
-                    // composer install in the staging copy: the loop the http() entries need
-                    @mkdir("$cwd/vendor/multiapi/arco-laravel/src/Http", 0777, true);
-                    file_put_contents("$cwd/vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php", '<?php');
-                }
-            })), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
+            pipeline: new DeployPipeline(new Builder($runner ?? \Multiapi\Arco\Tests\Support\HttpLoopRunner::make()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
             deployerFactory: function () use ($deployer, $onDeployer) {
                 if ($onDeployer !== null) {
                     $onDeployer();
@@ -210,7 +203,6 @@ final class DeployJsonTest extends TestCase
     {
         $this->aws->append(new Result(['Account' => '222222222222']));
         $deployer = $this->existing();
-        $this->httpLoop = true;
         file_put_contents("$this->project/composer.json", '{"require": {}}');
         file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->http('reports', routes: ['/r'])", (string) file_get_contents("$this->project/arco.php")));
         $deployer->httpUrls = ['reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/']];

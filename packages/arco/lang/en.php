@@ -622,6 +622,7 @@ return [
     'info.http' => 'HTTP {name}',
     'info.http_status' => '{url} · {routes}',
     'info.http_missing' => 'not deployed yet (run arco deploy) · {routes}',
+    'info.http_denied' => 'unknown (permission denied: lambda:GetFunctionUrlConfig) · {routes}',
     'info.http_unknown' => 'unknown ({error}) · {routes}',
     'info.queue' => 'Queue {queue}',
     'info.queue_status' => '{url} · worker {worker}',

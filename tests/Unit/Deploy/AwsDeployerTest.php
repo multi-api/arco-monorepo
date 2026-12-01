@@ -4468,6 +4468,40 @@ final class AwsDeployerTest extends TestCase
         self::assertSame(['GetResources', 'GetRole', 'GetRole'], $mocks->calls, 'the execution role and the operator role');
     }
 
+    public function test_resources_lists_the_http_functions_by_tag(): void
+    {
+        $arn = 'arn:aws:lambda:us-east-1:111111111111:function:shop-production-http-reports';
+        $mocks = new AwsMocks();
+        $mocks->handler->append(new Result(['ResourceTagMappingList' => [
+            ['ResourceARN' => $arn, 'Tags' => [['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production']]],
+        ]]), self::noRole(), self::noRole());
+
+        $resources = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->resources($this->config());
+
+        self::assertSame([['type' => 'lambda:function', 'name' => 'shop-production-http-reports', 'arn' => $arn, 'retained' => false, 'relations' => [], 'source' => null, 'options' => null]], $resources);
+    }
+
+    public function test_describe_reads_the_http_urls_and_an_unreadable_one_is_unknown_not_missing(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('reports', routes: ['/r'])->http('late', routes: ['/l'])->http('locked', routes: ['/k'])->environment('production')->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(['functionName' => 'shop-production', 'state' => 'Active']),
+            new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => []]),
+            new Result(['FunctionUrl' => 'https://abc.lambda-url.us-east-1.on.aws/']),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'AccessDeniedException', 403),
+        );
+
+        $status = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->describe($config);
+
+        self::assertSame([
+            'reports' => ['url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'error' => null],
+            'late' => ['url' => null, 'error' => null],
+            'locked' => ['url' => null, 'error' => 'AccessDeniedException'],
+        ], $status?->http);
+    }
+
     public function test_tag_audit_a_first_deploy_tags_the_role_and_the_web_function(): void
     {
         // The console function's tags are asserted in test_first_deploy; the scheduler rule, stacks,

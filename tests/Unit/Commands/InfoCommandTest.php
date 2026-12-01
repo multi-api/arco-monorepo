@@ -539,6 +539,49 @@ final class InfoCommandTest extends TestCase
         $project->restore();
     }
 
+    public function test_an_unreadable_http_url_is_unknown_with_a_permission_hint_and_an_error_key(): void
+    {
+        $config = str_replace('->concurrency(48)', "->concurrency(48)->http('reports', routes: ['/a'])->http('odd', routes: ['/b'])", ProjectFixture::standardConfig());
+        $project = new ProjectFixture($config);
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1', http: [
+            'reports' => ['url' => null, 'error' => 'AccessDeniedException'],
+            'odd' => ['url' => null, 'error' => 'TooManyRequestsException'],
+        ]);
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        $display = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('HTTP reports unknown (permission denied: lambda:GetFunctionUrlConfig) · /a', $display);
+        self::assertStringContainsString('HTTP odd unknown (TooManyRequestsException) · /b', $display);
+
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        $json = json_decode($tester->getDisplay(), true);
+        self::assertNull($json['http']['reports']['url']);
+        self::assertSame('AccessDeniedException', $json['http']['reports']['error']);
+        self::assertSame('TooManyRequestsException', $json['http']['odd']['error']);
+        putenv('AWS_PROFILE');
+        $project->restore();
+    }
+
+    public function test_resources_lists_the_http_functions(): void
+    {
+        $project = new ProjectFixture(ProjectFixture::standardConfig());
+        putenv('AWS_PROFILE=p');
+        $deployer = new FakeDeployer();
+        $http = ['type' => 'lambda:function', 'name' => 'shop-production-http-reports', 'arn' => 'arn:aws:lambda:us-east-1:111111111111:function:shop-production-http-reports', 'retained' => false, 'relations' => [], 'source' => null, 'options' => null];
+        $deployer->tagged = [...self::tagged(), $http];
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => $deployer));
+
+        $tester->execute(['--env' => 'production', '--resources' => true], ['interactive' => false]);
+        self::assertMatchesRegularExpression('/lambda:function\s+shop-production-http-reports\s+deleted/', $tester->getDisplay());
+
+        $tester->execute(['--env' => 'production', '--resources' => true, '--json' => true], ['interactive' => false]);
+        self::assertContains($http, json_decode($tester->getDisplay(), true)['resources']);
+        putenv('AWS_PROFILE');
+        $project->restore();
+    }
+
     public function test_queues_without_remote_status_have_no_url_or_version(): void
     {
         $project = new ProjectFixture(str_replace('->concurrency(48)', "->concurrency(48)->queue('emails')", ProjectFixture::standardConfig()));

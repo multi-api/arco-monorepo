@@ -622,6 +622,7 @@ return [
     'info.http' => 'HTTP {name}',
     'info.http_status' => '{url} · {routes}',
     'info.http_missing' => 'aún no desplegada (ejecuta arco deploy) · {routes}',
+    'info.http_denied' => 'desconocido (permiso denegado: lambda:GetFunctionUrlConfig) · {routes}',
     'info.http_unknown' => 'desconocido ({error}) · {routes}',
     'info.queue' => 'Cola {queue}',
     'info.queue_status' => '{url} · worker {worker}',

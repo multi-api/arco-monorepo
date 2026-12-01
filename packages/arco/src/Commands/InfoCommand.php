@@ -391,6 +391,7 @@ final class InfoCommand extends ArcoCommand
         $routes = implode(', ', $http->routes);
         return match (true) {
             ($read['url'] ?? null) !== null => $this->t('info.http_status', ['url' => $read['url'], 'routes' => $routes]),
+            str_contains((string) ($read['error'] ?? ''), 'AccessDenied') => $this->t('info.http_denied', ['routes' => $routes]),
             ($read['error'] ?? null) !== null => $this->t('info.http_unknown', ['error' => $read['error'], 'routes' => $routes]),
             default => $this->t('info.http_missing', ['routes' => $routes]),
         };

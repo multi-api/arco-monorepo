@@ -31,7 +31,6 @@ final class DeployCommandTest extends TestCase
     private string $project;
     private string $cwd;
     private MockHandler $aws;
-    private bool $httpLoop = false;
     /** @var array<string, string|false> */
     private array $endpointEnv = [];
 
@@ -99,13 +98,7 @@ final class DeployCommandTest extends TestCase
     {
         $command = new DeployCommand(
             awsFactory: fn (?string $profile, string $region) => new AwsClients($profile, $region, ['handler' => $this->aws, 'credentials' => false]),
-            pipeline: new DeployPipeline(new Builder(new FakeRunner(onRun: function (array $command, string $cwd): void {
-                if ($this->httpLoop && is_dir($cwd)) {
-                    // composer install in the staging copy: the loop the http() entries need
-                    @mkdir("$cwd/vendor/multiapi/arco-laravel/src/Http", 0777, true);
-                    file_put_contents("$cwd/vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php", '<?php');
-                }
-            })), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
+            pipeline: new DeployPipeline(new Builder(\Multiapi\Arco\Tests\Support\HttpLoopRunner::make()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
             deployerFactory: function (AwsClients $aws, ?AwsClients $dns, bool $force, bool $forceOwnership = false, ?DnsProvider $dnsProvider = null, ?\Closure $decider = null) use ($deployer) {
                 $this->factoryCalls[] = [$aws->profile, $dns?->profile, $force];
                 $this->ownershipForced[] = $forceOwnership;
@@ -128,7 +121,6 @@ final class DeployCommandTest extends TestCase
     {
         $this->aws->append(new Result(['Account' => '222222222222']));
         $deployer = new FakeDeployer();
-        $this->httpLoop = true;
         file_put_contents("$this->project/composer.json", '{"require": {}}');
         file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->http('reports', routes: ['/r'])", (string) file_get_contents("$this->project/arco.php")));
         $deployer->httpUrls = ['reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/']];
@@ -507,13 +499,7 @@ final class DeployCommandTest extends TestCase
     /** Builds a real package of the fixture project and optionally rewrites fields of its manifest. */
     private function prebuilt(array $manifest = []): string
     {
-        $pipeline = new DeployPipeline(new Builder(new FakeRunner(onRun: function (array $command, string $cwd): void {
-                if ($this->httpLoop && is_dir($cwd)) {
-                    // composer install in the staging copy: the loop the http() entries need
-                    @mkdir("$cwd/vendor/multiapi/arco-laravel/src/Http", 0777, true);
-                    file_put_contents("$cwd/vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php", '<?php');
-                }
-            })), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager());
+        $pipeline = new DeployPipeline(new Builder(new FakeRunner()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager());
         $config = \Multiapi\Arco\Config\ConfigResolver::resolve((new \Multiapi\Arco\Config\ConfigLoader())->load("$this->project/arco.php"), 'production');
         [$build, $package] = $pipeline->package($config, new \Multiapi\Arco\Build\PlainPhpPreset(), $this->project, fn () => null);
         $zip = TempPaths::path('arco-prebuilt-', '.zip');
@@ -1052,13 +1038,7 @@ final class DeployCommandTest extends TestCase
                 $this->factoryCalls[] = ['aws', $profile, false];
                 return new AwsClients($profile, $region, ['handler' => $this->aws, 'credentials' => false]);
             },
-            pipeline: new DeployPipeline(new Builder(new FakeRunner(onRun: function (array $command, string $cwd): void {
-                if ($this->httpLoop && is_dir($cwd)) {
-                    // composer install in the staging copy: the loop the http() entries need
-                    @mkdir("$cwd/vendor/multiapi/arco-laravel/src/Http", 0777, true);
-                    file_put_contents("$cwd/vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php", '<?php');
-                }
-            })), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
+            pipeline: new DeployPipeline(new Builder(new FakeRunner()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
             deployerFactory: function (AwsClients $aws, ?AwsClients $dns, bool $force, bool $forceOwnership = false, ?DnsProvider $provider = null) use ($deployer) {
                 $this->factoryCalls[] = [$aws->profile, $dns?->profile, $force];
                 $this->providers[] = $provider;

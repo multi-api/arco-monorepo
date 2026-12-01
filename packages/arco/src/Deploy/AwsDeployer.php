@@ -1948,9 +1948,10 @@ final class AwsDeployer implements Deployer
             $endpoints = $config->vpc?->endpointIds() === [] ? [] : $this->endpointStatus($config);
         }
         $http = [];
+        $httpFunctions = $config->http === [] ? null : $this->httpFunctions();
         foreach ($config->http as $entry) {
             try {
-                $http[$entry->name] = ['url' => $this->httpFunctions()->url($config->httpFunctionName($entry->name)), 'error' => null];
+                $http[$entry->name] = ['url' => $httpFunctions?->url($config->httpFunctionName($entry->name)), 'error' => null];
             } catch (AwsException $e) {
                 // Unknown (e.g. without lambda:GetFunctionUrlConfig), never "not deployed yet".
                 $http[$entry->name] = ['url' => null, 'error' => $e->getAwsErrorCode() ?? 'UnknownError'];
