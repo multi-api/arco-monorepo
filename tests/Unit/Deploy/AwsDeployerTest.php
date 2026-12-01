@@ -3631,8 +3631,8 @@ final class AwsDeployerTest extends TestCase
 
         $mocks = new AwsMocks();
         $mocks->handler->append(
-            // activate(): UpdateAlias, GetFunctionUrlConfig fails first so the function is reported, not removed
-            new Result([]), AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'AccessDeniedException', 403, 'denied'),
+            // activate(): the version's check invoke, UpdateAlias, GetFunctionUrlConfig fails first so the function is reported, not removed
+            self::httpCheckPasses(), new Result([]), AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'AccessDeniedException', 403, 'denied'),
             new Result([]),                                                                     // UpdateAlias back (previous)
             $lookup,
         );
@@ -3644,6 +3644,12 @@ final class AwsDeployerTest extends TestCase
         self::assertContains('deploy.http_scan_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
     }
 
+    /** The answer of lambda:Invoke to the check event of an HTTP function version. */
+    private static function httpCheckPasses(): Result
+    {
+        return new Result(['StatusCode' => 200, 'Payload' => '{"statusCode":404,"headers":{"x-arco-http":"not-served"},"body":""}']);
+    }
+
     public function test_a_failed_http_clean_up_does_not_stop_the_other_functions(): void
     {
         $config = ConfigResolver::resolve(
@@ -3652,8 +3658,8 @@ final class AwsDeployerTest extends TestCase
         );
         $mocks = new AwsMocks();
         $mocks->handler->append(
-            // a: the alias moves, the URL is created, the check never passes (HTTP 500 x10), undo fails, the alias is not moved back
-            new Result([]),
+            // a: the version's check passes, the alias moves, the URL is created, the URL check never passes (HTTP 500 x10), undo fails, the alias is not moved back
+            self::httpCheckPasses(), new Result([]),
             AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
             new Result(['FunctionUrl' => 'https://a.lambda-url.us-east-1.on.aws/']),
             new Result(['Policy' => json_encode(['Statement' => []])]),
@@ -3661,7 +3667,7 @@ final class AwsDeployerTest extends TestCase
             AwsMocks::error(LambdaException::class, 'DeleteFunctionUrlConfig', 'AccessDeniedException', 403, 'denied'),
             new Result([]), new Result([]),
             // b: the same, and its clean-up works
-            new Result([]),
+            self::httpCheckPasses(), new Result([]),
             AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
             new Result(['FunctionUrl' => 'https://b.lambda-url.us-east-1.on.aws/']),
             new Result(['Policy' => json_encode(['Statement' => []])]),

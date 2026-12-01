@@ -35,7 +35,7 @@ final class LambdaHttpLoop
         private readonly ?Telemetry $telemetry = null,
     ) {
         $locale = $app->getLocale();
-        $this->locale = is_string($locale) && $locale !== '' ? $locale : null;
+        $this->locale = $locale !== '' ? $locale : null;
     }
 
     /** Serves invocations until the Runtime API fails; the exception ends the process and Lambda starts a new one. */

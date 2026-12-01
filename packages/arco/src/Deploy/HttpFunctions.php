@@ -13,11 +13,13 @@ use Multiapi\Arco\Arco;
 use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\HttpConfig;
 use Multiapi\Arco\Deploy\Domains\Aws;
+use Throwable;
 
 /**
  * The HTTP functions: one <app>-<env>-http-<name> classic Lambda function per http() entry, running the
  * console zip through the HTTP runtime (ARCO_HTTP_FUNCTION, ARCO_HTTP_ROUTES), behind a public Function
- * URL on its live alias. A new version only takes traffic after the URL answers the runtime's check.
+ * URL on its live alias. A new version only takes traffic after it answers the runtime's check when invoked
+ * itself, and stays only if the URL answers it too.
  */
 final class HttpFunctions
 {
@@ -25,6 +27,7 @@ final class HttpFunctions
     public const HANDLER = 'arco.http';
     public const SID_URL = 'ArcoHttpUrl';
     public const SID_INVOKE = 'ArcoHttpInvoke';
+    private const CHECK_PATH = '/.arco-http-check';
     private const CHECK_TRIES = 10;
     private const CHECK_PAUSE_SECONDS = 3;
     private const CHECK_TIMEOUT_SECONDS = 10;
@@ -80,11 +83,14 @@ final class HttpFunctions
     }
 
     /**
-     * Points the live alias at $version, makes sure the public Function URL and its two permission
-     * statements exist, and checks that the URL reaches the new code. A failed check, or an AWS
-     * error on the way, removes whatever this call created (the URL, the statements; never what was there
-     * before), puts the alias back on $previous when there is one, reports deploy.http_failed and returns null.
-     * A clean-up that itself fails is rethrown after the report, since the URL may still be public.
+     * Checks the new version before anything public serves it, then points the live alias at $version, makes
+     * sure the public Function URL and its two permission statements exist, and checks that the URL reaches the
+     * new code. The first check invokes that exact version (lambda:Invoke with the version as qualifier) with a
+     * synthetic Function URL event for GET /.arco-http-check, so a version that does not boot never takes the alias,
+     * and a new function never gets its URL. A failed check, or an error on the way (any Throwable), removes
+     * whatever this call created (the URL, the statements; never what was there before), puts the alias back on
+     * $previous when this call moved it, reports deploy.http_failed and returns null. A clean-up that itself
+     * fails is rethrown after the report, since the URL may still be public.
      * Reserved concurrency is only touched after the check passes; a failure there is the warning
      * deploy.http_concurrency_failed and the function stays live (deploy.http_ready follows).
      *
@@ -94,25 +100,31 @@ final class HttpFunctions
     public function activate(AppConfig $config, HttpConfig $http, string $version, ?string $previous, Closure $onStep): ?string
     {
         $name = $config->httpFunctionName($http->name);
-        $this->function->point($name, $version);
         /** @var array{url: bool, sids: list<string>} $created what this call made, to undo exactly that */
         $created = ['url' => false, 'sids' => []];
+        $moved = false;
+        $url = null;
         try {
-            $url = $this->ensureUrl($name, $created);
-            $this->ensureStatements($name, $created);
-            $error = $this->check($url);
-        } catch (AwsException|DeployException $e) {
+            $error = $this->precheck($name, $version);
+            if ($error === null) {
+                $this->function->point($name, $version);
+                $moved = true;
+                $url = $this->ensureUrl($name, $created);
+                $this->ensureStatements($name, $created);
+                $error = $this->check($url);
+            }
+        } catch (Throwable $e) {
             $error = $e instanceof AwsException ? (Aws::string($e->getAwsErrorMessage()) ?? $e->getMessage()) : $e->getMessage();
         }
-        if ($error !== null) {
+        if ($error !== null || $url === null) {
             $cleanup = null;
             try {
                 $cleanup = $this->undo($name, $created);
-                if ($previous !== null) {
+                if ($moved && $previous !== null) {
                     $this->function->point($name, $previous);
                 }
             } finally {
-                $onStep('deploy.http_failed', ['name' => $http->name, 'function' => $name, 'error' => $error]);
+                $onStep('deploy.http_failed', ['name' => $http->name, 'function' => $name, 'error' => $error ?? '']);
             }
             if ($cleanup !== null) {
                 // The URL (or a statement) this deploy made is still there: the deploy must not go on as if it were not.
@@ -129,6 +141,51 @@ final class HttpFunctions
         }
         $onStep('deploy.http_ready', ['name' => $http->name, 'function' => $name, 'version' => $version, 'url' => $url]);
         return $url;
+    }
+
+    /**
+     * Invokes the version itself (not the alias, not the URL) with the check event and passes only on the
+     * runtime's 404 + x-arco-http: not-served and no function error. The invoke waits for the version's
+     * initialisation; only a version still being made ready, or throttling, is retried.
+     *
+     * @return string|null why it failed, null when it passed
+     */
+    private function precheck(string $function, string $version): ?string
+    {
+        $event = json_encode([
+            'version' => '2.0',
+            'rawPath' => self::CHECK_PATH,
+            'rawQueryString' => '',
+            'headers' => ['host' => 'arco-http-check.invalid'],
+            'requestContext' => [
+                'domainName' => 'arco-http-check.invalid',
+                'http' => ['method' => 'GET', 'path' => self::CHECK_PATH, 'sourceIp' => '127.0.0.1'],
+            ],
+            'isBase64Encoded' => false,
+        ], JSON_THROW_ON_ERROR);
+        for ($try = 1; ; $try++) {
+            try {
+                $result = $this->lambda->invoke(['FunctionName' => $function, 'Qualifier' => $version, 'InvocationType' => 'RequestResponse', 'Payload' => $event]);
+            } catch (LambdaException $e) {
+                if ($try < self::CHECK_TRIES && in_array($e->getAwsErrorCode(), ['ResourceNotReadyException', 'TooManyRequestsException'], true)) {
+                    $this->sleeper->sleep(self::CHECK_PAUSE_SECONDS);
+                    continue;
+                }
+                throw $e;
+            }
+            $body = $result['Payload'] ?? '';
+            $payload = json_decode(is_string($body) || $body instanceof \Stringable ? (string) $body : '', true);
+            $payload = is_array($payload) ? $payload : [];
+            $functionError = Aws::string($result['FunctionError'] ?? null);
+            if ($functionError !== null) {
+                return $functionError . ': ' . (Aws::string($payload['errorMessage'] ?? null) ?? 'the function failed');
+            }
+            $headers = is_array($payload['headers'] ?? null) ? $payload['headers'] : [];
+            if (($payload['statusCode'] ?? null) === 404 && ($headers['x-arco-http'] ?? null) === 'not-served') {
+                return null;
+            }
+            return 'HTTP ' . (is_int($payload['statusCode'] ?? null) ? $payload['statusCode'] : 'none');
+        }
     }
 
     /** The Function URL of the live alias, or null when the function or its URL does not exist. */
@@ -224,7 +281,7 @@ final class HttpFunctions
         $error = '';
         for ($try = 1; $try <= self::CHECK_TRIES; $try++) {
             try {
-                $response = $this->http->request('GET', $url . '.arco-http-check', ['http_errors' => false, 'allow_redirects' => false, 'timeout' => self::CHECK_TIMEOUT_SECONDS]);
+                $response = $this->http->request('GET', $url . ltrim(self::CHECK_PATH, '/'), ['http_errors' => false, 'allow_redirects' => false, 'timeout' => self::CHECK_TIMEOUT_SECONDS]);
                 if ($response->getStatusCode() === 404 && $response->getHeaderLine('x-arco-http') === 'not-served') {
                     return null;
                 }
