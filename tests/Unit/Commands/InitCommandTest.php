@@ -802,7 +802,7 @@ ENV);
 
         $tester->assertCommandIsSuccessful();
         self::assertStringContainsString(
-            'composer require league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.27',
+            'composer require league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.28',
             $tester->getDisplay(),
         );
         $project->restore();

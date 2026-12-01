@@ -3,7 +3,13 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.28.0
+
+Released 2026-12-01. Public suffix list `VERSION: 2026-12-01_05-58-15_UTC` (unchanged). The real-AWS end-to-end run was not
+done for this release (config and inventory only; 0.27.0 passed it). Use `multiapi/arco-laravel` `^0.28` with it.
+
+- **Changed:** `PackageRequirements::ARCO_LARAVEL` (what `arco init` and the deploy check suggest) is now `^0.28`, the
+  `multiapi/arco-laravel` line of this release.
 
 - **Added: HTTP functions in the config layer.** An environment of a [config layer](docs/config-layer.md#http-functions)
   takes `http`, keyed by name like `schedules`: `{"reports": {"routes": ["/a", "/b/*"], "timeout": 30, "memory": 1024,
