@@ -414,6 +414,7 @@ return [
     'deploy.http_ready' => 'HTTP function {name}: {function} is live (version {version}) at {url}',
     'deploy.http_failed' => 'HTTP function {name} ({function}) did not answer its check through the Function URL ({error}); the previous version, if any, is still live. Allow lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission and lambda:RemovePermission in the profile if the error is access denied.',
     'deploy.http_missing' => 'The HTTP function {function} disappeared during the deploy.',
+    'deploy.http_url_missing' => 'The HTTP function {function} has no Function URL in the response from AWS.',
     'deploy.http_update_failed' => 'Updating the HTTP function {function} failed: {reason}',
     'deploy.worker_missing' => 'The worker function {function} disappeared during the deploy.',
     'deploy.worker_update_failed' => 'Updating the worker function {function} failed: {reason}',

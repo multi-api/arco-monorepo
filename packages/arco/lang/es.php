@@ -414,6 +414,7 @@ return [
     'deploy.http_ready' => 'Función HTTP {name}: {function} está activa (versión {version}) en {url}',
     'deploy.http_failed' => 'La función HTTP {name} ({function}) no respondió su comprobación por la Function URL ({error}); la versión anterior, si la había, sigue activa. Permite lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission y lambda:RemovePermission en el perfil si el error es de acceso denegado.',
     'deploy.http_missing' => 'La función HTTP {function} desapareció durante el despliegue.',
+    'deploy.http_url_missing' => 'AWS no devolvió una Function URL para la función HTTP {function}.',
     'deploy.http_update_failed' => 'Falló la actualización de la función HTTP {function}: {reason}',
     'deploy.worker_missing' => 'La función worker {function} desapareció durante el despliegue.',
     'deploy.worker_update_failed' => 'Falló la actualización de la función worker {function}: {reason}',

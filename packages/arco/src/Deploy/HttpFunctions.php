@@ -81,9 +81,11 @@ final class HttpFunctions
 
     /**
      * Points the live alias at $version, makes sure the public Function URL and its two permission
-     * statements exist, and checks that the URL reaches the new code. A failed check puts the alias back
-     * on $previous (or, for a function that never had a version, removes the URL and statements it just
-     * made) and returns null. Reserved concurrency is only touched after the check passes.
+     * statements exist, and checks that the URL reaches the new code. A failed check, or an AWS
+     * error on the way, removes whatever this call created (the URL, the statements; never what was there
+     * before), puts the alias back on $previous when there is one, reports deploy.http_failed and returns null.
+     * A clean-up that itself fails is rethrown after the report, since the URL may still be public.
+     * Reserved concurrency is only touched after the check passes.
      *
      * @param Closure(string, array<string, string|int>): void $onStep
      * @return string|null the Function URL (ends in /), null when the check failed
@@ -98,17 +100,22 @@ final class HttpFunctions
             $url = $this->ensureUrl($name, $created);
             $this->ensureStatements($name, $created);
             $error = $this->check($url);
-        } catch (AwsException $e) {
-            $error = Aws::string($e->getAwsErrorMessage()) ?? $e->getMessage();
+        } catch (AwsException|DeployException $e) {
+            $error = $e instanceof AwsException ? (Aws::string($e->getAwsErrorMessage()) ?? $e->getMessage()) : $e->getMessage();
         }
         if ($error !== null) {
+            $cleanup = null;
             try {
-                $this->undo($name, $created);
+                $cleanup = $this->undo($name, $created);
                 if ($previous !== null) {
                     $this->function->point($name, $previous);
                 }
             } finally {
                 $onStep('deploy.http_failed', ['name' => $http->name, 'function' => $name, 'error' => $error]);
+            }
+            if ($cleanup !== null) {
+                // The URL (or a statement) this deploy made is still there: the deploy must not go on as if it were not.
+                throw $cleanup;
             }
             return null;
         }
@@ -118,8 +125,11 @@ final class HttpFunctions
         return $url;
     }
 
-    /** Creates the URL on the live alias, or corrects its auth type; a URL that is right is not written. */
-    /** @param array{url: bool, sids: list<string>} $created */
+    /**
+     * Creates the URL on the live alias, or corrects its auth type; a URL that is right is not written.
+     *
+     * @param array{url: bool, sids: list<string>} $created
+     */
     private function ensureUrl(string $function, array &$created): string
     {
         $args = ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS];
@@ -134,16 +144,19 @@ final class HttpFunctions
         if ($current === null) {
             $made = Aws::call($this->lambda, 'CreateFunctionUrlConfig', $args + ['AuthType' => 'NONE']);
             $created['url'] = true;
-            return Aws::string($made['FunctionUrl'] ?? null) ?? throw DeployException::make('deploy.http_missing', ['function' => $function]);
+            return Aws::string($made['FunctionUrl'] ?? null) ?? throw DeployException::make('deploy.http_url_missing', ['function' => $function]);
         }
         if (($current['AuthType'] ?? null) !== 'NONE') {
             $current = Aws::call($this->lambda, 'UpdateFunctionUrlConfig', $args + ['AuthType' => 'NONE']);
         }
-        return Aws::string($current['FunctionUrl'] ?? null) ?? throw DeployException::make('deploy.http_missing', ['function' => $function]);
+        return Aws::string($current['FunctionUrl'] ?? null) ?? throw DeployException::make('deploy.http_url_missing', ['function' => $function]);
     }
 
-    /** Adds the two statements a public Function URL needs when missing; statements of others are never touched. */
-    /** @param array{url: bool, sids: list<string>} $created */
+    /**
+     * Adds the two statements a public Function URL needs when missing; statements of others are never touched.
+     *
+     * @param array{url: bool, sids: list<string>} $created
+     */
     private function ensureStatements(string $function, array &$created): void
     {
         $have = $this->statementIds($function);
@@ -220,13 +233,14 @@ final class HttpFunctions
     }
 
     /**
-     * Best effort: removes the URL and statements this deploy created (not ones that were already there),
-     * so a failed check never leaves a public URL on code that did not pass it. An error here must not
-     * hide the failure being reported.
+     * Removes the URL and statements this deploy created (not ones that were already there), each one
+     * even if another fails,
+     * so a failed check never leaves a public URL on code that did not pass it.
      *
      * @param array{url: bool, sids: list<string>} $created
+     * @return AwsException|null the first error, for the caller to surface after reporting the failure
      */
-    private function undo(string $function, array $created): void
+    private function undo(string $function, array $created): ?AwsException
     {
         $calls = [];
         if ($created['url']) {
@@ -235,12 +249,15 @@ final class HttpFunctions
         foreach ($created['sids'] as $sid) {
             $calls[] = fn () => $this->lambda->removePermission(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => $sid]);
         }
+        $failure = null;
         foreach ($calls as $call) {
             try {
                 $call();
-            } catch (AwsException) {
+            } catch (AwsException $e) {
+                $failure ??= $e;
             }
         }
+        return $failure;
     }
 
     /** @param Closure(): mixed $call */

@@ -205,11 +205,15 @@ final class HttpFunctionsTest extends TestCase
             new Result(), AwsMocks::error(LambdaException::class, 'RemovePermission', 'AccessDeniedException', 403),
         );
 
-        self::assertNull($this->activate(new HttpConfig('reports', ['/a']), '1', null));
+        try {
+            $this->activate(new HttpConfig('reports', ['/a']), '1', null);
+            self::fail('expected the clean-up failure');
+        } catch (LambdaException) {
+        }
 
         self::assertSame(['UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'DeleteFunctionUrlConfig', 'RemovePermission'], $this->aws->calls);
         self::assertSame('ArcoHttpUrl', $this->params(7)['StatementId']);
-        self::assertSame('slow down', $this->steps[0][1]['error'], 'a cleanup error does not hide the original');
+        self::assertSame('slow down', $this->steps[0][1]['error'], 'the report keeps the original failure');
     }
 
     public function test_the_failure_is_reported_even_when_the_rollback_throws(): void
@@ -227,6 +231,41 @@ final class HttpFunctionsTest extends TestCase
             self::fail('expected the rollback error');
         } catch (LambdaException) {
         }
+        self::assertSame('deploy.http_failed', $this->steps[0][0]);
+    }
+
+    public function test_a_failed_url_deletion_is_surfaced_after_the_failure_is_reported(): void
+    {
+        $this->aws->handler->append(
+            new Result(),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => self::URL]),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            AwsMocks::error(LambdaException::class, 'DeleteFunctionUrlConfig', 'AccessDeniedException', 403, 'no delete'),
+        );
+        $this->http->append(...array_fill(0, 10, new Response(500)));
+
+        try {
+            $this->activate(new HttpConfig('reports', ['/a']), '1', null);
+            self::fail('expected the delete failure');
+        } catch (LambdaException $e) {
+            self::assertSame('AccessDeniedException', $e->getAwsErrorCode());
+        }
+        self::assertSame(['deploy.http_failed', ['name' => 'reports', 'function' => self::FUNCTION, 'error' => 'HTTP 500']], $this->steps[0]);
+    }
+
+    public function test_a_url_response_without_the_url_is_a_failed_deploy(): void
+    {
+        $this->aws->handler->append(
+            new Result(),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(),
+            new Result(),
+        );
+
+        self::assertNull($this->activate(new HttpConfig('reports', ['/a']), '1', null));
+
+        self::assertSame(['UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'DeleteFunctionUrlConfig'], $this->aws->calls);
         self::assertSame('deploy.http_failed', $this->steps[0][0]);
     }
 
