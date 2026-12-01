@@ -1328,8 +1328,9 @@ fit Lambda's 64 characters. Repeated calls for a name accumulate; an environment
   `x-arco-http: not-served`, before Laravel boots a request. `/.arco-http-check` is reserved: Arco calls it to verify a
   deploy.
 - **Laravel apps only**, with `multiapi/arco-laravel` `^0.27`. A process app (`arco.json` or `go.mod`)
-  refuses `http()` with `config.http_requires_laravel`. A [config layer](config-layer.md) does not carry `http()` in
-  this release; set it in `arco.php`.
+  refuses `http()` with `config.http_requires_laravel`. `arco.json` has no `http` key. A [config layer](config-layer.md)
+  carries them too, `"http": {"<name>": {"routes": [...], "timeout", "memory", "maxInstances", "adopt"}}` under the
+  environment (see [HTTP functions in the layer](config-layer.md#http-functions)).
 - **Payload.** The Function URL has Lambda's 6 MB request and response limit and does not stream (the
   [Responses](#responses) section describes the Web Function, which does). Form and multipart bodies work.
 - **Forwarded headers are Lambda's.** The client IP, host and scheme are what the Function URL reports; any incoming
@@ -1363,12 +1364,12 @@ its public permission get created; a final call to `/.arco-http-check` through t
 fails, `live` does not move and nothing public is created; if the final check fails, an existing function goes back to
 its previous version and a new function loses its URL. Either way the deploy warns (`deploy.http_failed`; the Web Function
 stays deployed and the other HTTP functions go on). A clean-up that cannot finish is reported too (`deploy.http_cleanup_failed`), because the URL may still serve
-the failed version. An entry removed from `arco.php` is deleted on the next deploy (`deploy.http_removed`), and
+the failed version. An entry removed from `arco.php` or from the config layer is deleted on the next deploy (`deploy.http_removed`), and
 `arco remove` deletes all of the environment's HTTP functions. They appear in `arco info --resources` (as deleted
 after a remove). `arco deploy --json` and `arco remove --json` always carry `"http"` in the result (`{}` when there
 is none): name to `{function, url}`, only for functions that passed this deploy's check. `arco info --json` has
 `http`: name to `{function, url, routes, memory, timeout, maxInstances}`, plus an `error` code when the URL could not
-be read.
+be read; `arco info --resources --json` carries the same `http`.
 
 The HTTP functions run the console package, so the package must stay under Lambda's 250 MB limit for classic functions
 (`deploy.http_package_too_large` otherwise).
