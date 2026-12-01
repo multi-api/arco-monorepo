@@ -28,6 +28,8 @@ return App::make($app)
         ->cache()
         ->table('state', ttl: 'expires_at')
         ->domain(['app.arco-e2e.test'])
+        // An HTTP function serving one route of the app (the end-to-end suite calls it, and an unlisted one).
+        ->http('reports', routes: ['/arco-mode'], timeout: 30, memory: 512)
         ->variables([
             'APP_ENV' => 'production',
             'APP_DEBUG' => 'false',
