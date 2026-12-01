@@ -37,6 +37,13 @@ final class ArcoJsonTest extends TestCase
         $this->invalid(['name' => 'orders', 'region' => 'us-east-1', 'runtime' => ['language' => 'go'], 'settings' => ['tenantDomainTarget' => 'routing.example.com'], 'environments' => ['production' => []]], '/settings/tenantDomainTarget');
     }
 
+    public function test_http_functions_cannot_be_set_from_arco_json(): void
+    {
+        // http() is for PHP apps: only arco.php and the config layer take it, so arco.json keeps `unknown key`.
+        $this->invalid(['name' => 'orders', 'region' => 'us-east-1', 'runtime' => ['language' => 'go'], 'http' => ['reports' => ['routes' => ['/a']]], 'environments' => ['production' => []]], '/http');
+        $this->invalid(['name' => 'orders', 'region' => 'us-east-1', 'runtime' => ['language' => 'go'], 'environments' => ['production' => ['http' => ['reports' => ['routes' => ['/a']]]]]], '/environments/production/http');
+    }
+
     public function test_the_spec_example_resolves_for_production(): void
     {
         $raw = ArcoJson::load($this->write([

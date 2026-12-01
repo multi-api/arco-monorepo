@@ -286,6 +286,72 @@ final class ConfigResolverLayerTest extends TestCase
         self::assertSame(['shop', 'us-east-1'], [$config->app, $config->region]);
     }
 
+    public function test_layer_adds_http_functions_after_arco_phps_with_their_sources(): void
+    {
+        $config = ConfigResolver::resolve(
+            self::raw(fn (App $a) => $a->http('hooks', routes: ['/h'])),
+            'production',
+            self::layer(['http' => ['reports' => ['routes' => ['/a', '/b/*'], 'timeout' => 45, 'memory' => 512, 'maxInstances' => 3]]]),
+        );
+
+        self::assertEquals([
+            new \Multiapi\Arco\Config\HttpConfig('hooks', ['/h']),
+            new \Multiapi\Arco\Config\HttpConfig('reports', ['/a', '/b/*'], 45, 512, 3),
+        ], $config->http);
+        self::assertSame('app', $config->sources['http:hooks']);
+        self::assertSame('cloud', $config->sources['http:reports']);
+        self::assertSame([], $config->notes);
+
+        $env = ConfigResolver::resolve(self::raw(env: fn (Environment $e) => $e->http('hooks', routes: ['/h'])), 'production', self::layer([]));
+        self::assertSame('environment', $env->sources['http:hooks']);
+    }
+
+    public function test_layer_http_works_without_arco_php(): void
+    {
+        $layer = self::layer(['http' => ['reports' => ['routes' => ['/a']]]]);
+        $config = ConfigResolver::resolve(ConfigResolver::layerOnly($layer), 'production', $layer);
+
+        self::assertSame(['reports'], array_map(fn ($h) => $h->name, $config->http));
+        self::assertSame('cloud', $config->sources['http:reports']);
+    }
+
+    public function test_an_http_name_arco_php_declares_is_a_conflict_unless_adopt_waits(): void
+    {
+        $entry = ['routes' => ['/a']];
+        self::assertSame(
+            [self::conflict('http', 'hooks')],
+            self::conflicts(self::raw(fn (App $a) => $a->http('hooks', routes: ['/h'])), self::layer(['http' => ['hooks' => $entry]])),
+        );
+        self::assertSame(
+            [self::conflict('http', 'hooks')],
+            self::conflicts(self::raw(env: fn (Environment $e) => $e->http('hooks', routes: ['/h'])), self::layer(['http' => ['hooks' => $entry]])),
+        );
+
+        $config = ConfigResolver::resolve(
+            self::raw(fn (App $a) => $a->http('hooks', routes: ['/h'])),
+            'production',
+            self::layer(['http' => ['hooks' => $entry + ['adopt' => true, 'timeout' => 90]]]),
+        );
+        self::assertSame(['/h'], $config->http[0]->routes, 'arco.php still owns it');
+        self::assertSame(30, $config->http[0]->timeout);
+        self::assertSame('app', $config->sources['http:hooks']);
+        self::assertSame([['key' => 'config.layer_adopt_waiting', 'params' => ['kind' => 'http', 'name' => 'hooks', 'file' => 'arco.php']]], $config->notes);
+    }
+
+    public function test_an_adopted_http_name_takes_over_once_arco_php_lets_it_go(): void
+    {
+        $layer = self::layer(['http' => ['hooks' => ['routes' => ['/a'], 'adopt' => true, 'timeout' => 90]]]);
+
+        $config = ConfigResolver::resolve(self::raw(), 'production', $layer);
+
+        self::assertEquals([new \Multiapi\Arco\Config\HttpConfig('hooks', ['/a'], 90)], $config->http, 'adopt never reaches the options');
+        self::assertSame('cloud', $config->sources['http:hooks']);
+        self::assertSame([], $config->notes);
+        // An arco.php that drops the entry with false lets it go as well.
+        $freed = ConfigResolver::resolve(self::raw(fn (App $a) => $a->http('hooks', routes: ['/h']), fn (Environment $e) => $e->http('hooks', false)), 'production', $layer);
+        self::assertSame(['/a'], $freed->http[0]->routes);
+    }
+
     public function test_adopt_waits_while_arco_php_declares_the_name(): void
     {
         $config = ConfigResolver::resolve(

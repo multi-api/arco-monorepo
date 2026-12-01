@@ -294,6 +294,14 @@ final class FakeDeployer implements Deployer
         $this->calls[] = 'schedulerPaused';
         return $this->schedulerPausedError !== null ? throw $this->schedulerPausedError : $this->schedulerPaused;
     }
+    /** @var array<string, array{url: ?string, error: ?string}> what httpStatus() returns */
+    public array $httpStatus = [];
+    public ?\Throwable $httpStatusError = null;
+    public function httpStatus(AppConfig $config): array
+    {
+        $this->calls[] = 'httpStatus';
+        return $this->httpStatusError !== null ? throw $this->httpStatusError : $this->httpStatus;
+    }
     public ?bool $resourcesConfirmed = null;
     public function resources(AppConfig $config, bool $confirmed = false): array
     {

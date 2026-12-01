@@ -97,6 +97,35 @@ final class ConfigItemsTest extends TestCase
         self::assertSame(['source' => 'arco.php', 'options' => ['subnets' => ['subnet-1', 'subnet-2'], 'securityGroups' => ['sg-1'], 'endpoints' => ['s3', 'dynamodb' => 'vpce-1']]], $byKey['vpc vpc']);
     }
 
+    public function test_http_items_come_last_with_their_source_and_options(): void
+    {
+        $config = self::config(
+            fn (Environment $e) => $e->vpc(['subnet-1'], ['sg-1'])->http('hooks', routes: ['/h/*'], timeout: 10, memory: 256, maxInstances: 2),
+            ['http' => ['reports' => ['routes' => ['/a', '/b/*'], 'adopt' => true], 'wide' => ['routes' => ['/w'], 'timeout' => 60, 'memory' => 2048, 'maxInstances' => 5]]],
+        );
+
+        $items = ConfigItems::list($config);
+
+        self::assertSame(['vpc', 'http', 'http', 'http'], array_column($items, 'kind'), 'after the existing kinds');
+        self::assertSame(['hooks', 'reports', 'wide'], array_column(array_slice($items, 1), 'name'));
+        $byKey = self::byKey($items);
+        self::assertSame(['source' => 'arco.php', 'options' => ['routes' => ['/h/*'], 'timeout' => 10, 'memory' => 256, 'maxInstances' => 2]], $byKey['http hooks']);
+        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/a', '/b/*'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => null]], $byKey['http reports']);
+        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/w'], 'timeout' => 60, 'memory' => 2048, 'maxInstances' => 5]], $byKey['http wide']);
+    }
+
+    public function test_an_http_function_resource_carries_its_entrys_source_and_options(): void
+    {
+        $config = self::config(
+            fn (Environment $e) => $e->http('hooks', routes: ['/h/*'], timeout: 10, memory: 256, maxInstances: 2),
+            ['http' => ['reports' => ['routes' => ['/a']]]],
+        );
+
+        self::assertSame(['source' => 'arco.php', 'options' => ['routes' => ['/h/*'], 'timeout' => 10, 'memory' => 256, 'maxInstances' => 2]], self::forResource($config, 'lambda:function', 'shop-production-http-hooks', []));
+        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/a'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => null]], self::forResource($config, 'lambda:function', 'shop-production-http-reports', []));
+        self::assertSame(['source' => null, 'options' => null], self::forResource($config, 'lambda:function', 'shop-production-http-gone', []), 'an entry that left the config');
+    }
+
     public function test_an_empty_config_declares_nothing(): void
     {
         self::assertSame([], ConfigItems::list(self::config()));

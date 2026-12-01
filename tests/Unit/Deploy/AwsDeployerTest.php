@@ -4501,6 +4501,48 @@ final class AwsDeployerTest extends TestCase
         self::assertSame([['type' => 'lambda:function', 'name' => 'shop-production-http-reports', 'arn' => $arn, 'retained' => false, 'relations' => [], 'source' => null, 'options' => null]], $resources);
     }
 
+    public function test_an_http_entry_that_left_the_config_layer_is_removed_by_the_sweep(): void
+    {
+        $raw = App::make('shop')->region('us-east-1')->environment('production')->toArray();
+        $layer = fn (array $http) => new \Multiapi\Arco\Config\ConfigLayer('layer.json', 'shop', 'us-east-1', 'production', $http === [] ? [] : ['http' => $http]);
+        $deploy = function (AppConfig $config) use (&$steps): void {
+            $mocks = new AwsMocks();
+            $mocks->handler->append(
+                new Result(['ResourceTagMappingList' => [['ResourceARN' => self::arn('shop-production-http-reports')]]]),
+                new Result([]),                                                                     // DeleteFunctionUrlConfig
+                new Result([]),                                                                     // DeleteFunction
+            );
+            (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->syncHttp($config, [], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+        };
+
+        $before = ConfigResolver::resolve($raw, 'production', $layer(['reports' => ['routes' => ['/r']]]));
+        self::assertSame(['reports'], array_map(fn ($h) => $h->name, $before->http));
+        // The entry leaves the layer: the next deploy's sweep deletes the function the entry made.
+        $steps = [];
+        $deploy(ConfigResolver::resolve($raw, 'production', $layer([])));
+
+        self::assertSame([['deploy.http_removed', ['name' => 'reports', 'function' => 'shop-production-http-reports']]], $steps);
+    }
+
+    public function test_http_status_reads_only_the_urls(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('reports', routes: ['/r'])->http('locked', routes: ['/k'])->environment('production')->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(['FunctionUrl' => 'https://abc.lambda-url.us-east-1.on.aws/']),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'AccessDeniedException', 403),
+        );
+
+        $http = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->httpStatus($config);
+
+        self::assertSame(['GetFunctionUrlConfig', 'GetFunctionUrlConfig'], $mocks->calls, 'no function, endpoint or stack reads');
+        self::assertSame([
+            'reports' => ['url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'error' => null],
+            'locked' => ['url' => null, 'error' => 'AccessDeniedException'],
+        ], $http);
+        self::assertSame([], (new AwsDeployer((new AwsMocks())->clients(), AwsMocks::noSleep()))->httpStatus(ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production')));
+    }
+
     public function test_describe_reads_the_http_urls_and_an_unreadable_one_is_unknown_not_missing(): void
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('reports', routes: ['/r'])->http('late', routes: ['/l'])->http('locked', routes: ['/k'])->environment('production')->toArray(), 'production');
