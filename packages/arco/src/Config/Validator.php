@@ -18,7 +18,7 @@ final class Validator
 
     /**
      * Endings of the names Arco derives from <app>-<environment> for its other resources (console
-     * function, resources stack, scheduler rule, CloudFront function); `-queue-` marks a worker.
+     * function, resources stack, scheduler rule, CloudFront function); `-queue-` marks a worker, `-http-` an HTTP function.
      */
     public const RESERVED_SUFFIXES = ['-console', '-resources', '-scheduler', '-host'];
 
@@ -74,12 +74,13 @@ final class Validator
 
     /**
      * App and environment names that would collide with a name Arco gives another resource of some
-     * app and environment: ending in a reserved suffix, or containing `-queue-` (also across the
-     * hyphen that joins them).
+     * app and environment: ending in a reserved suffix, or containing `-queue-` or `-http-` (also across
+     * the hyphen that joins them).
      */
     private static function addReservedNameErrors(AppConfig $config, ValidationResult $result): void
     {
         $queue = false;
+        $http = false;
         $suffixed = false;
         foreach (['app' => $config->app, 'environment' => $config->environment] as $kind => $name) {
             foreach (self::RESERVED_SUFFIXES as $suffix) {
@@ -92,6 +93,10 @@ final class Validator
                 $result->error("validation.{$kind}_name_queue", ['name' => $name]);
                 $queue = true;
             }
+            if (str_contains($name, '-http-')) {
+                $result->error("validation.{$kind}_name_http", ['name' => $name]);
+                $http = true;
+            }
         }
         // App `shop-eu` + environment `console` is the console function of app `shop`, environment `eu`;
         // app `shop` + environment `console` is no one's (`shop` alone is no <app>-<environment>).
@@ -103,6 +108,9 @@ final class Validator
         }
         if (! $queue && str_contains($config->functionName(), '-queue-')) {
             $result->error('validation.function_name_queue', ['app' => $config->app, 'environment' => $config->environment, 'function' => $config->functionName()]);
+        }
+        if (! $http && str_contains($config->functionName(), '-http-')) {
+            $result->error('validation.function_name_http', ['app' => $config->app, 'environment' => $config->environment, 'function' => $config->functionName()]);
         }
     }
 

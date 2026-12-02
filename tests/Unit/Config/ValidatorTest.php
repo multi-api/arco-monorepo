@@ -42,6 +42,10 @@ final class ValidatorTest extends TestCase
         yield 'app containing -queue-' => ['shop-queue-x', 'prod', [['key' => 'validation.app_name_queue', 'params' => ['name' => 'shop-queue-x']]]];
         // Neither name contains -queue-, but <app>-<env> is the worker of shop/prod's queue "emails".
         yield 'app and environment joined into a worker name' => ['shop-prod', 'queue-emails', [['key' => 'validation.function_name_queue', 'params' => ['app' => 'shop-prod', 'environment' => 'queue-emails', 'function' => 'shop-prod-queue-emails']]]];
+        yield 'environment containing -http-' => ['shop', 'prod-http-x', [['key' => 'validation.environment_name_http', 'params' => ['name' => 'prod-http-x']]]];
+        yield 'app containing -http-' => ['shop-http-x', 'prod', [['key' => 'validation.app_name_http', 'params' => ['name' => 'shop-http-x']]]];
+        // Neither name contains -http-, but <app>-<env> is the HTTP function "x" of shop/prod.
+        yield 'app and environment joined into an HTTP function name' => ['shop-prod', 'http-x', [['key' => 'validation.function_name_http', 'params' => ['app' => 'shop-prod', 'environment' => 'http-x', 'function' => 'shop-prod-http-x']]]];
         // Neither name ends in -console, but shop-eu-console is the console function of shop/eu.
         yield 'app and environment joined into a console name' => ['shop-eu', 'console', [['key' => 'validation.function_name_suffix', 'params' => ['app' => 'shop-eu', 'environment' => 'console', 'function' => 'shop-eu-console', 'suffix' => '-console']]]];
         yield 'app and environment joined into a resources stack name' => ['shop-eu', 'resources', [['key' => 'validation.function_name_suffix', 'params' => ['app' => 'shop-eu', 'environment' => 'resources', 'function' => 'shop-eu-resources', 'suffix' => '-resources']]]];

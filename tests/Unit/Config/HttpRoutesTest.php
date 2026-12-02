@@ -43,6 +43,8 @@ final class HttpRoutesTest extends TestCase
         yield 'star inside a segment' => ['/x*', false];
         yield 'query string' => ['/x?y=1', false];
         yield 'laravel parameter' => ['/{id}', false];
+        yield 'percent-encoded' => ['/a%20b', false];
+        yield 'decoded space is not a valid route character either' => ['/a b', false];
         yield 'empty' => ['', false];
     }
 

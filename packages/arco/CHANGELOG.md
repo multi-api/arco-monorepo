@@ -3,6 +3,19 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Changed:** an HTTP function route with `%` is refused with `config.http_route_invalid`: requests are matched on the
+  decoded path, so such a route never matched. Write routes decoded (`/a b`, not `/a%20b`); the message says so.
+- **Changed:** a route in `routes` that is not a string (for example `routes: [5]`) is now `config.http_route_invalid`
+  (its `route` param is the type, such as `int`), no longer `config.http_routes_missing`.
+- **Changed:** app and environment names containing `-http-`, and an `<app>-<env>` that joins into one, are refused
+  like `-queue-`, since they would collide with another environment's HTTP function:
+  `validation.app_name_http`, `validation.environment_name_http` and `validation.function_name_http`.
+- **Fixed:** when an HTTP function's activation failed and both the clean-up (the URL may still be public) and putting
+  the alias back failed, the clean-up error was lost. The deploy now stops with `deploy.http_cleanup_and_rollback_failed`
+  (`{name, function, cleanup, rollback}`).
+
 ## 0.28.0
 
 Released 2026-12-01. Public suffix list `VERSION: 2026-12-01_05-58-15_UTC` (unchanged). The real-AWS end-to-end run was not

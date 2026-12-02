@@ -4505,7 +4505,7 @@ final class AwsDeployerTest extends TestCase
     {
         $raw = App::make('shop')->region('us-east-1')->environment('production')->toArray();
         $layer = fn (array $http) => new \Multiapi\Arco\Config\ConfigLayer('layer.json', 'shop', 'us-east-1', 'production', $http === [] ? [] : ['http' => $http]);
-        $deploy = function (AppConfig $config) use (&$steps): void {
+        $deploy = function (AppConfig $config) use (&$steps): array {
             $mocks = new AwsMocks();
             $mocks->handler->append(
                 new Result(['ResourceTagMappingList' => [['ResourceARN' => self::arn('shop-production-http-reports')]]]),
@@ -4513,14 +4513,16 @@ final class AwsDeployerTest extends TestCase
                 new Result([]),                                                                     // DeleteFunction
             );
             (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->syncHttp($config, [], function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+            return $mocks->calls;
         };
 
         $before = ConfigResolver::resolve($raw, 'production', $layer(['reports' => ['routes' => ['/r']]]));
         self::assertSame(['reports'], array_map(fn ($h) => $h->name, $before->http));
         // The entry leaves the layer: the next deploy's sweep deletes the function the entry made.
         $steps = [];
-        $deploy(ConfigResolver::resolve($raw, 'production', $layer([])));
+        $calls = $deploy(ConfigResolver::resolve($raw, 'production', $layer([])));
 
+        self::assertSame(['GetResources', 'DeleteFunctionUrlConfig', 'DeleteFunction'], $calls);
         self::assertSame([['deploy.http_removed', ['name' => 'reports', 'function' => 'shop-production-http-reports']]], $steps);
     }
 
