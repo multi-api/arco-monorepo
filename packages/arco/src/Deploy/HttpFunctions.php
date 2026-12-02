@@ -132,6 +132,7 @@ final class HttpFunctions
                         throw DeployException::make('deploy.http_cleanup_and_rollback_failed', [
                             'name' => $http->name,
                             'function' => $name,
+                            'previous' => $previous,
                             'cleanup' => Aws::string($cleanup->getAwsErrorMessage()) ?? $cleanup->getMessage(),
                             'rollback' => $rollback instanceof AwsException ? (Aws::string($rollback->getAwsErrorMessage()) ?? $rollback->getMessage()) : $rollback->getMessage(),
                         ], $rollback);

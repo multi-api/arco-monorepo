@@ -618,11 +618,14 @@ final class ConfigResolver
     {
         $http = [];
         foreach ($merged as $name => $o) {
-            // A route that is not a string stays, as its type (`int`), so the Validator reports it as invalid.
-            $routes = is_array($o['routes'] ?? null) ? array_values(array_map(static fn (mixed $route): string => is_string($route) ? $route : get_debug_type($route), $o['routes'])) : [];
+            $given = is_array($o['routes'] ?? null) ? array_values($o['routes']) : [];
+            $routes = array_values(array_filter($given, 'is_string'));
+            // A route that is not a string is kept apart, as its type (`(int)`), so the Validator reports it as invalid.
+            $invalid = array_map(static fn (mixed $route): string => '(' . get_debug_type($route) . ')', array_values(array_filter($given, static fn (mixed $route): bool => ! is_string($route))));
             $http[] = new HttpConfig(
                 name: (string) $name,
                 routes: $routes,
+                invalidRoutes: $invalid,
                 timeout: self::nullableInt($o['timeout'] ?? null) ?? 30,
                 memory: self::nullableInt($o['memory'] ?? null) ?? 1024,
                 maxInstances: self::nullableInt($o['maxInstances'] ?? null),

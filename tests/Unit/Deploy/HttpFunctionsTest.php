@@ -377,11 +377,12 @@ final class HttpFunctionsTest extends TestCase
             self::fail('expected both failures');
         } catch (DeployException $e) {
             self::assertSame('deploy.http_cleanup_and_rollback_failed', $e->key);
-            self::assertSame(['name' => 'reports', 'function' => self::FUNCTION, 'cleanup' => 'no delete', 'rollback' => 'no alias'], $e->params);
+            self::assertSame(['name' => 'reports', 'function' => self::FUNCTION, 'previous' => '7', 'cleanup' => 'no delete', 'rollback' => 'no alias'], $e->params);
             self::assertInstanceOf(LambdaException::class, $e->getPrevious());
             self::assertSame('ThrottlingException', $e->getPrevious()->getAwsErrorCode());
         }
         self::assertSame('deploy.http_failed', $this->steps[0][0], 'the failure is still reported first');
+        self::assertSame(['DeleteFunctionUrlConfig', 'UpdateAlias'], array_slice($this->aws->calls, -2), 'the alias is still put back after the failed deletion');
     }
 
     public function test_a_failed_url_deletion_is_surfaced_after_the_failure_is_reported(): void

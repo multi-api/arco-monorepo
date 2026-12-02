@@ -40,6 +40,11 @@ final class ConfigLayerTest extends TestCase
         }
     }
 
+    public function test_a_route_that_is_not_a_string_is_refused_by_the_layer(): void
+    {
+        $this->invalid($this->layer(['http' => ['reports' => ['routes' => [5]]]]), '/environments/production/http/reports/routes/0');
+    }
+
     public function test_loads_the_documented_example(): void
     {
         $path = $this->write([

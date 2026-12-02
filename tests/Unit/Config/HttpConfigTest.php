@@ -116,10 +116,10 @@ final class HttpConfigTest extends TestCase
         $errors = self::errors(self::base()->http('reports', routes: ['/ok', 5, ['/x'], null]));
         self::assertNotContains('config.http_routes_missing', array_column($errors, 'key'));
         self::assertSame(
-            [['key' => 'config.http_route_invalid', 'params' => ['name' => 'reports', 'route' => 'int']], ['key' => 'config.http_route_invalid', 'params' => ['name' => 'reports', 'route' => 'array']], ['key' => 'config.http_route_invalid', 'params' => ['name' => 'reports', 'route' => 'null']]],
+            [['key' => 'config.http_route_invalid', 'params' => ['name' => 'reports', 'route' => '(int)']], ['key' => 'config.http_route_invalid', 'params' => ['name' => 'reports', 'route' => '(array)']], ['key' => 'config.http_route_invalid', 'params' => ['name' => 'reports', 'route' => '(null)']]],
             array_values(array_filter($errors, fn (array $e): bool => $e['key'] === 'config.http_route_invalid')),
         );
-        self::assertSame(['config.http_route_invalid'], self::layerKeys(['reports' => ['routes' => [5]]]));
+        self::assertSame(['/ok'], ConfigResolver::resolve(self::base()->http('reports', routes: ['/ok', 5])->toArray(), 'production')->http[0]->routes, 'only strings are routes');
     }
 
     public function test_the_name(): void

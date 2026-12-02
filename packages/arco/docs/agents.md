@@ -80,7 +80,7 @@ unless the user explicitly says otherwise for the case at hand.
   Steps and warnings: `deploy.step_http`, `deploy.http_ready` (`{name, function, version, url}`), `deploy.http_failed`
   (`{name, function, error}`: a failed check, an AWS error while activating, or a missing URL; the previous version
   stays live, a new function loses its URL), `deploy.http_cleanup_failed` (`{name, function, error}`: the URL may still
-  be public, fix the permission and deploy again), `deploy.http_cleanup_and_rollback_failed` (`{name, function, cleanup, rollback}`: the clean-up and putting the alias back both failed; check the URL and the alias in AWS), `deploy.http_concurrency_failed`
+  be public, fix the permission and deploy again), `deploy.http_cleanup_and_rollback_failed` (`{name, function, previous, cleanup, rollback}`: the clean-up and putting the alias back both failed; check the URL and the alias in AWS), `deploy.http_concurrency_failed`
   (`{name, function, error}`: warning; the function is live and its URL works but its reserved concurrency could not be
   set or lifted, check `lambda:*FunctionConcurrency`), `deploy.http_removed` (`{name, function}`),
   `deploy.http_remove_failed` (`{name, function, error}`), `deploy.http_missing` (`{function}`),

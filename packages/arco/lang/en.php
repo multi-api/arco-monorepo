@@ -421,7 +421,7 @@ return [
     'deploy.success_http' => 'HTTP {name}: {url}',
     'deploy.http_ready' => 'HTTP function {name}: {function} is live (version {version}) at {url}',
     'deploy.http_failed' => 'HTTP function {name} ({function}) could not be made live ({error}); the previous version, if any, is still live. If the error is access denied, allow lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission and lambda:RemovePermission in the profile.',
-    'deploy.http_cleanup_and_rollback_failed' => 'HTTP function {name} ({function}): the clean-up failed ({cleanup}) and so did putting the live alias back ({rollback}). The Function URL may still be public and the alias may still point at the new version: check both in AWS.',
+    'deploy.http_cleanup_and_rollback_failed' => 'HTTP function {name} ({function}): the clean-up failed ({cleanup}) and so did putting the live alias back on version {previous} ({rollback}). The Function URL may still be public and the alias still points at the new version: delete the Function URL of {function} and point its live alias back to version {previous}, then allow lambda:UpdateAlias and lambda:DeleteFunctionUrlConfig in the profile.',
     'deploy.http_concurrency_failed' => 'HTTP function {name} ({function}) is live and its URL works, but its reserved concurrency could not be set or lifted ({error}). Check that the profile allows lambda:PutFunctionConcurrency, lambda:GetFunctionConcurrency and lambda:DeleteFunctionConcurrency, then deploy again.',
     'deploy.http_missing' => 'The HTTP function {function} disappeared during the deploy.',
     'deploy.http_url_missing' => 'The HTTP function {function} has no Function URL in the response from AWS.',

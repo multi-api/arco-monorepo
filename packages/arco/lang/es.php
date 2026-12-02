@@ -421,7 +421,7 @@ return [
     'deploy.success_http' => 'HTTP {name}: {url}',
     'deploy.http_ready' => 'Función HTTP {name}: {function} está activa (versión {version}) en {url}',
     'deploy.http_failed' => 'La función HTTP {name} ({function}) no pudo activarse ({error}); la versión anterior, si la había, sigue activa. Si el error es de acceso denegado, permite lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission y lambda:RemovePermission en el perfil.',
-    'deploy.http_cleanup_and_rollback_failed' => 'Función HTTP {name} ({function}): falló la limpieza ({cleanup}) y también devolver el alias activo a la versión anterior ({rollback}). La Function URL puede seguir siendo pública y el alias puede seguir en la versión nueva: revisa ambos en AWS.',
+    'deploy.http_cleanup_and_rollback_failed' => 'Función HTTP {name} ({function}): falló la limpieza ({cleanup}) y también devolver el alias activo a la versión {previous} ({rollback}). La Function URL puede seguir siendo pública y el alias seguir en la versión nueva: elimina la Function URL de {function} y apunta su alias activo de nuevo a la versión {previous}; después permite lambda:UpdateAlias y lambda:DeleteFunctionUrlConfig en el perfil.',
     'deploy.http_concurrency_failed' => 'La función HTTP {name} ({function}) está activa y su URL funciona, pero no se pudo fijar o quitar su concurrencia reservada ({error}). Comprueba que el perfil permite lambda:PutFunctionConcurrency, lambda:GetFunctionConcurrency y lambda:DeleteFunctionConcurrency y vuelve a desplegar.',
     'deploy.http_missing' => 'La función HTTP {function} desapareció durante el despliegue.',
     'deploy.http_url_missing' => 'AWS no devolvió una Function URL para la función HTTP {function}.',

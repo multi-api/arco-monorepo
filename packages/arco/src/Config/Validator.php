@@ -80,7 +80,6 @@ final class Validator
     private static function addReservedNameErrors(AppConfig $config, ValidationResult $result): void
     {
         $queue = false;
-        $http = false;
         $suffixed = false;
         foreach (['app' => $config->app, 'environment' => $config->environment] as $kind => $name) {
             foreach (self::RESERVED_SUFFIXES as $suffix) {
@@ -92,10 +91,6 @@ final class Validator
             if (str_contains($name, '-queue-')) {
                 $result->error("validation.{$kind}_name_queue", ['name' => $name]);
                 $queue = true;
-            }
-            if (str_contains($name, '-http-') && self::collidesWithHttpFunction($config->functionName())) {
-                $result->error("validation.{$kind}_name_http", ['name' => $name]);
-                $http = true;
             }
         }
         // App `shop-eu` + environment `console` is the console function of app `shop`, environment `eu`;
@@ -109,26 +104,39 @@ final class Validator
         if (! $queue && str_contains($config->functionName(), '-queue-')) {
             $result->error('validation.function_name_queue', ['app' => $config->app, 'environment' => $config->environment, 'function' => $config->functionName()]);
         }
-        if (! $http && self::collidesWithHttpFunction($config->functionName())) {
+        $blame = self::httpCollisions($config->app, $config->functionName());
+        foreach (['app' => $config->app, 'environment' => $config->environment] as $kind => $name) {
+            if (in_array($kind, $blame, true)) {
+                $result->error("validation.{$kind}_name_http", ['name' => $name]);
+            }
+        }
+        if (in_array('function', $blame, true)) {
             $result->error('validation.function_name_http', ['app' => $config->app, 'environment' => $config->environment, 'function' => $config->functionName()]);
         }
     }
 
     /**
-     * Whether a function name could be another environment's HTTP function (`<app>-<environment>-http-<name>`):
-     * it holds `-http-` after something that is itself an `<app>-<environment>`, so with a hyphen. `-http-` as
-     * the app's own words (`my-http-api` + `prod`) collides with nothing.
+     * Which names make `<app>-<env>` possibly another environment's HTTP function (`<app>-<environment>-http-<name>`,
+     * or its console or worker, which is `<app>-<environment>-http` plus `-console` or `-queue-x`): `-http-` (or an
+     * ending in `-http`) after something that is itself an `<app>-<environment>`, so with a hyphen. `-http-` as the
+     * app's own words (`my-http-api` + `prod`) collides with nothing. Each occurrence is blamed by where it lies: wholly
+     * inside the app name, wholly inside the environment name (after the joining hyphen), or across the join.
+     *
+     * @return list<'app'|'environment'|'function'>
      */
-    private static function collidesWithHttpFunction(string $function): bool
+    private static function httpCollisions(string $app, string $function): array
     {
+        $blame = [];
+        $joined = $function . '-';
         $offset = 0;
-        while (($at = strpos($function, '-http-', $offset)) !== false) {
-            if (str_contains(substr($function, 0, $at), '-')) {
-                return true;
-            }
+        while (($at = strpos($joined, '-http-', $offset)) !== false) {
             $offset = $at + 1;
+            if (! str_contains(substr($joined, 0, $at), '-')) {
+                continue;
+            }
+            $blame[] = $at + 6 <= strlen($app) ? 'app' : ($at > strlen($app) ? 'environment' : 'function');
         }
-        return false;
+        return array_values(array_unique($blame));
     }
 
     private function validatePhpRuntime(AppConfig $config, string $projectDir, ValidationResult $result): void
@@ -545,11 +553,11 @@ final class Validator
             if (strlen($config->httpFunctionName($name)) > 64) {
                 $result->error('config.http_name_too_long', ['name' => $name, 'function' => $config->httpFunctionName($name)]);
             }
-            if ($http->routes === []) {
+            if ($http->routes === [] && $http->invalidRoutes === []) {
                 $result->error('config.http_routes_missing', ['name' => $name]);
             }
-            foreach ($http->routes as $route) {
-                if (! HttpRoutes::valid($route)) {
+            foreach ([...$http->routes, ...$http->invalidRoutes] as $route) {
+                if (in_array($route, $http->invalidRoutes, true) || ! HttpRoutes::valid($route)) {
                     $result->error('config.http_route_invalid', ['name' => $name, 'route' => $route]);
                 }
             }

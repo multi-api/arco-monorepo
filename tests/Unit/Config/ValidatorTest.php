@@ -44,6 +44,10 @@ final class ValidatorTest extends TestCase
         yield 'app and environment joined into a worker name' => ['shop-prod', 'queue-emails', [['key' => 'validation.function_name_queue', 'params' => ['app' => 'shop-prod', 'environment' => 'queue-emails', 'function' => 'shop-prod-queue-emails']]]];
         yield 'environment containing -http-' => ['shop', 'prod-http-x', [['key' => 'validation.environment_name_http', 'params' => ['name' => 'prod-http-x']]]];
         yield 'app containing -http- after an app-environment' => ['shop-prod-http-x', 'y', [['key' => 'validation.app_name_http', 'params' => ['name' => 'shop-prod-http-x']]]];
+        yield 'http words in the app, -http- across the join' => ['my-http-api', 'http-x', [['key' => 'validation.function_name_http', 'params' => ['app' => 'my-http-api', 'environment' => 'http-x', 'function' => 'my-http-api-http-x']]]];
+        yield 'http words in the app, -http- in the environment' => ['my-http-api', 'eu-http-x', [['key' => 'validation.environment_name_http', 'params' => ['name' => 'eu-http-x']]]];
+        yield 'environment ending in -http' => ['shop', 'prod-http', [['key' => 'validation.environment_name_http', 'params' => ['name' => 'prod-http']]]];
+        yield 'app ending in -http is fine when nothing precedes it' => ['my-http', 'prod', []];
         yield 'app with -http- as its own words is fine' => ['my-http-api', 'prod', []];
         yield 'app starting with http- is fine' => ['shop-http-x', 'prod', []];
         // Neither name contains -http-, but <app>-<env> is the HTTP function "x" of shop/prod.

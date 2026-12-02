@@ -7,15 +7,16 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 - **Changed:** an HTTP function route with `%` is refused with `config.http_route_invalid`: requests are matched on the
   decoded path, so such a route never matched. Write routes decoded (`/a b`, not `/a%20b`); the message says so.
-- **Changed:** a route in `routes` that is not a string (for example `routes: [5]`) is now `config.http_route_invalid`
-  (its `route` param is the type, such as `int`), no longer `config.http_routes_missing`.
+- **Changed:** a route in `routes` that is not a string is now refused as `config.http_route_invalid` (its `route` param
+  is the type, such as `(int)`). `routes: ['/a', 5]` used to deploy with the `5` dropped silently; `routes: [5]` was
+  reported as `config.http_routes_missing`.
 - **Changed:** app and environment names whose `<app>-<env>` could be another environment's HTTP function are refused
-  (`-http-` after a part that contains a hyphen, like `shop-prod-http-x`, also across the joining hyphen); names that
+  (`-http-`, or a name ending in `-http`, after a part that contains a hyphen, like `shop-prod-http-x` or `shop` + `prod-http`, also across the joining hyphen; the error names the app, the environment or the pair by where it lies); names that
   collide with nothing, such as `my-http-api`, still deploy:
   `validation.app_name_http`, `validation.environment_name_http` and `validation.function_name_http`.
 - **Fixed:** when an HTTP function's activation failed and both the clean-up (the URL may still be public) and putting
   the alias back failed, the clean-up error was lost. The deploy now stops with `deploy.http_cleanup_and_rollback_failed`
-  (`{name, function, cleanup, rollback}`).
+  (`{name, function, previous, cleanup, rollback}`).
 
 ## 0.28.0
 
