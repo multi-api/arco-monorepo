@@ -13,6 +13,7 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Config\Environment;
 use Multiapi\Arco\Config\HttpConfig;
+use Multiapi\Arco\Deploy\DeployException;
 use Multiapi\Arco\Deploy\HttpFunctions;
 use PHPUnit\Framework\TestCase;
 
@@ -330,7 +331,8 @@ final class HttpFunctionsTest extends TestCase
         try {
             $this->activate(new HttpConfig('reports', ['/a']), '1', null);
             self::fail('expected the clean-up failure');
-        } catch (LambdaException) {
+        } catch (LambdaException $e) {
+            self::assertSame('AccessDeniedException', $e->getAwsErrorCode());
         }
 
         self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'DeleteFunctionUrlConfig', 'RemovePermission'], $this->aws->calls);
@@ -355,6 +357,32 @@ final class HttpFunctionsTest extends TestCase
         } catch (LambdaException) {
         }
         self::assertSame('deploy.http_failed', $this->steps[0][0]);
+    }
+
+    public function test_a_failed_clean_up_is_not_lost_when_the_rollback_fails_too(): void
+    {
+        $this->aws->handler->append(
+            self::pass(),
+            new Result(),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => self::URL]),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            AwsMocks::error(LambdaException::class, 'DeleteFunctionUrlConfig', 'AccessDeniedException', 403, 'no delete'),
+            AwsMocks::error(LambdaException::class, 'UpdateAlias', 'ThrottlingException', 400, 'no alias'),
+        );
+        $this->http->append(...array_fill(0, 10, new Response(500)));
+
+        try {
+            $this->activate(new HttpConfig('reports', ['/a']), '8', '7');
+            self::fail('expected both failures');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.http_cleanup_and_rollback_failed', $e->key);
+            self::assertSame(['name' => 'reports', 'function' => self::FUNCTION, 'previous' => '7', 'cleanup' => 'no delete', 'rollback' => 'no alias'], $e->params);
+            self::assertInstanceOf(LambdaException::class, $e->getPrevious());
+            self::assertSame('ThrottlingException', $e->getPrevious()->getAwsErrorCode());
+        }
+        self::assertSame('deploy.http_failed', $this->steps[0][0], 'the failure is still reported first');
+        self::assertSame(['DeleteFunctionUrlConfig', 'UpdateAlias'], array_slice($this->aws->calls, -2), 'the alias is still put back after the failed deletion');
     }
 
     public function test_a_failed_url_deletion_is_surfaced_after_the_failure_is_reported(): void
