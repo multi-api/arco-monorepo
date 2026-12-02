@@ -3,7 +3,11 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.28.1
+
+Released 2026-12-01. Public suffix list `VERSION: 2026-12-01_05-58-15_UTC` (unchanged). The real-AWS end-to-end run was not
+done for this release (validation and error handling only). Some configurations are now refused: see
+[Upgrading to 0.28.1](docs/upgrading.md#upgrading-to-0281).
 
 - **Changed:** an HTTP function route with `%` is refused with `config.http_route_invalid`: requests are matched on the
   decoded path, so such a route never matched. Write routes decoded (`/a b`, not `/a%20b`); the message says so.
