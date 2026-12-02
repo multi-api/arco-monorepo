@@ -74,8 +74,8 @@ final class Validator
 
     /**
      * App and environment names that would collide with a name Arco gives another resource of some
-     * app and environment: ending in a reserved suffix, or containing `-queue-` or `-http-` (also across
-     * the hyphen that joins them).
+     * app and environment: ending in a reserved suffix, or containing `-queue-`, or `-http-` where another
+     * environment's HTTP function could start (also across the hyphen that joins them).
      */
     private static function addReservedNameErrors(AppConfig $config, ValidationResult $result): void
     {
@@ -93,7 +93,7 @@ final class Validator
                 $result->error("validation.{$kind}_name_queue", ['name' => $name]);
                 $queue = true;
             }
-            if (str_contains($name, '-http-')) {
+            if (str_contains($name, '-http-') && self::collidesWithHttpFunction($config->functionName())) {
                 $result->error("validation.{$kind}_name_http", ['name' => $name]);
                 $http = true;
             }
@@ -109,9 +109,26 @@ final class Validator
         if (! $queue && str_contains($config->functionName(), '-queue-')) {
             $result->error('validation.function_name_queue', ['app' => $config->app, 'environment' => $config->environment, 'function' => $config->functionName()]);
         }
-        if (! $http && str_contains($config->functionName(), '-http-')) {
+        if (! $http && self::collidesWithHttpFunction($config->functionName())) {
             $result->error('validation.function_name_http', ['app' => $config->app, 'environment' => $config->environment, 'function' => $config->functionName()]);
         }
+    }
+
+    /**
+     * Whether a function name could be another environment's HTTP function (`<app>-<environment>-http-<name>`):
+     * it holds `-http-` after something that is itself an `<app>-<environment>`, so with a hyphen. `-http-` as
+     * the app's own words (`my-http-api` + `prod`) collides with nothing.
+     */
+    private static function collidesWithHttpFunction(string $function): bool
+    {
+        $offset = 0;
+        while (($at = strpos($function, '-http-', $offset)) !== false) {
+            if (str_contains(substr($function, 0, $at), '-')) {
+                return true;
+            }
+            $offset = $at + 1;
+        }
+        return false;
     }
 
     private function validatePhpRuntime(AppConfig $config, string $projectDir, ValidationResult $result): void

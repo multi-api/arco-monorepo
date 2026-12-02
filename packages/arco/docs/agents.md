@@ -479,7 +479,7 @@ an environment).
 
 | Method | Notes |
 |---|---|
-| `App::make(string $name)` | Lowercase letters, digits, hyphens, starting with a letter; `<app>-<env>` at most 56 characters; must not end in `-console`, `-resources`, `-scheduler`, `-host` or contain `-queue-` or `-http-` |
+| `App::make(string $name)` | Lowercase letters, digits, hyphens, starting with a letter; `<app>-<env>` at most 56 characters; must not end in `-console`, `-resources`, `-scheduler`, `-host` or contain `-queue-`, nor give `<app>-<env>` a `-http-` after a hyphen (`shop-prod-http-x`) |
 | `region(string)` | Required. One of `us-east-1`, `us-east-2`, `us-west-2`, `ap-northeast-1`, `eu-west-1`. Cannot change for a deployed environment (`deploy.region_changed`): use a new environment name instead |
 | `environment(string $name, ?callable $configure)` | Environment names follow the app name rules |
 | `exclude(array)` / `include(array)` | Packaging globs anchored at the project root (`docs/**`, `**/*.log`); `.env*` can never be included |

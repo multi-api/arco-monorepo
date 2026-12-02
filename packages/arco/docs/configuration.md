@@ -43,9 +43,9 @@ Arco names every resource after `<app>-<env>`: the web function `<app>-<env>`, t
 `arco-<app>-<env>-resources`. So that these names never collide across apps and environments:
 
 - app and environment names must not end in `-console`, `-resources`, `-scheduler` or `-host`, and must
-  not contain `-queue-` or `-http-`. The same holds for `<app>-<env>` as a whole when it would name another app's
+  not contain `-queue-`. The same holds for `<app>-<env>` as a whole when it would name another app's
   resource: app `shop-prod` with environment `queue-emails` (a worker of `shop`/`prod`), app `shop-eu` with
-  environment `console` (the console function of `shop`/`eu`), app `shop-prod` with environment `http-x` (an HTTP function of `shop`/`prod`). Validation names the rule that a name breaks.
+  environment `console` (the console function of `shop`/`eu`), app `shop-prod` with environment `http-x` (an HTTP function of `shop`/`prod`). `-http-` is refused only where it could start another environment's HTTP function, that is when what comes before it contains a hyphen (`shop-prod-http-x`); `my-http-api` is fine. Validation names the rule that a name breaks.
 - hyphens are otherwise allowed, so app `shop-eu` with environment `prod` and app `shop` with environment
   `eu-prod` share every name. Arco tells them apart by the `arco:app` and `arco:environment` tags it puts
   on everything it creates: before a deploy changes, or `arco remove` deletes, a function, role or

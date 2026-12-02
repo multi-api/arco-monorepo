@@ -9,8 +9,9 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   decoded path, so such a route never matched. Write routes decoded (`/a b`, not `/a%20b`); the message says so.
 - **Changed:** a route in `routes` that is not a string (for example `routes: [5]`) is now `config.http_route_invalid`
   (its `route` param is the type, such as `int`), no longer `config.http_routes_missing`.
-- **Changed:** app and environment names containing `-http-`, and an `<app>-<env>` that joins into one, are refused
-  like `-queue-`, since they would collide with another environment's HTTP function:
+- **Changed:** app and environment names whose `<app>-<env>` could be another environment's HTTP function are refused
+  (`-http-` after a part that contains a hyphen, like `shop-prod-http-x`, also across the joining hyphen); names that
+  collide with nothing, such as `my-http-api`, still deploy:
   `validation.app_name_http`, `validation.environment_name_http` and `validation.function_name_http`.
 - **Fixed:** when an HTTP function's activation failed and both the clean-up (the URL may still be public) and putting
   the alias back failed, the clean-up error was lost. The deploy now stops with `deploy.http_cleanup_and_rollback_failed`
