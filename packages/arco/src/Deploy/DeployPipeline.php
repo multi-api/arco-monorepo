@@ -18,6 +18,7 @@ use Multiapi\Arco\Build\ScheduleInspector;
 use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\QueueConfig;
 use Multiapi\Arco\Config\SchedulerInterval;
+use Multiapi\Arco\Deploy\Domains\DomainStack;
 use Multiapi\Arco\Package\ConsoleArtifacts;
 use Multiapi\Arco\Package\ConsolePackager;
 use Multiapi\Arco\Package\Package;
@@ -494,6 +495,14 @@ final class DeployPipeline
                 throw DeployException::make('deploy.http_package_too_large', ['max' => (int) round(ConsoleFunction::MAX_UNZIPPED_BYTES / 1048576)]);
             }
 
+            if ($console !== null && $config->web->isEvent() && $config->domains !== []) {
+                // Before any AWS change: one CloudFront behavior per top-level entry of public/.
+                $behaviors = count(AssetsBucket::paths(AssetsBucket::entries($console->package->path)));
+                if ($behaviors > DomainStack::MAX_BEHAVIORS) {
+                    throw DeployException::make('deploy.web_assets_too_many_paths', ['count' => $behaviors, 'max' => DomainStack::MAX_BEHAVIORS]);
+                }
+            }
+
             // Before any AWS change: resources addressed by name must belong to this app and environment.
             $deployer->checkOwnership($config, $onStep(...));
             // Read-only too: a layer entry with `adopt` whose resource is not provably this environment's.
@@ -503,6 +512,10 @@ final class DeployPipeline
 
             $since = (int) floor(microtime(true) * 1000) - 5000;
             $prepared = $deployer->prepare($config, $package, $console, $variables, $onStep);
+            if ($config->web->isEvent() && $config->domains !== []) {
+                // Event mode behind CloudFront: the public/ files are on S3 before the commands run and live moves.
+                $deployer->uploadAssets($config, $console, $onStep(...));
+            }
             $ran = $plan === null ? [] : $this->runCommands($config, $prepared, $plan, $onStep);
             $result = $deployer->release($config, $prepared, $onStep);
             try {
@@ -610,9 +623,17 @@ final class DeployPipeline
             if ($verification->ok && $config->domains !== []) {
                 $result = $deployer->attachDomains($config, $result, $preset instanceof CachesPaths ? $preset->cachedPaths() : [], $onStep, $preset->healthPath());
             }
+            // A switch of web mode ends here, once the new mode is verified and (with domain()) the distribution serves
+            // it: what the other mode left is deleted. A failure is a warning: the next deploy tries again.
+            if ($verification->ok) {
+                try {
+                    $deployer->switchWeb($config, $result, $onStep(...));
+                } catch (Throwable $e) {
+                    $onStep('deploy.web_switch_failed', ['error' => self::errorMessage($e)]);
+                }
+            }
             // Event mode: the warm-up rule only once the web function's live alias serves a verified version. A failure
-            // is a warning: the deploy is verified and live. (The assets bucket's prune of old public/ files joins here
-            // once the deploy uploads them: AssetsBucket::prune() needs the keys this deploy uploaded.)
+            // is a warning: the deploy is verified and live. (Old public/ files go with prune(), below.)
             if ($verification->ok && $config->web->isEvent()) {
                 try {
                     $deployer->warm($config, $result, $onStep(...));

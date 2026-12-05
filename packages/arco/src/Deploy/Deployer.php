@@ -50,6 +50,18 @@ interface Deployer
     public function prepare(AppConfig $config, Package $package, ?ConsoleArtifacts $console, array $variables, ?callable $onStep = null): PreparedDeploy;
 
     /**
+     * Event web mode with domain(), after prepare() and before the deploy commands and release(): makes sure the
+     * environment's assets bucket exists (AssetsBucket) and uploads the public/ files of the console package to it
+     * (step deploy.step_web_assets), so pages of the new version never reference files that are not there yet.
+     * attachDomains() routes them and prune() deletes the files neither this deploy nor the one before uses. Any
+     * other deploy: no change.
+     *
+     * @param Closure(string, array<string, string|int>): void $onStep
+     * @throws DeployException deploy.web_assets_not_owned, deploy.web_assets_too_many_paths
+     */
+    public function uploadAssets(AppConfig $config, ?ConsoleArtifacts $console, Closure $onStep): void;
+
+    /**
      * Moves traffic to the prepared revision. The console's live alias is left alone until the
      * revision is verified (activateConsole()), and nothing is pruned (prune()).
      *
@@ -124,6 +136,19 @@ interface Deployer
      * @param Closure(string, array<string, string|int>): void $onStep
      */
     public function warm(AppConfig $config, DeployResult $result, Closure $onStep): void;
+
+    /**
+     * Once the deploy is verified and its domains attached: finishes a switch of web mode by deleting what the other
+     * mode left, and only what is this environment's. Event mode: the Web Function <app>-<env> (after the distribution
+     * is Deployed on the HTTP API and CloudFront's statement is revoked). Function mode: the warm-up rule, the HTTP
+     * API, the assets bucket and the web function <app>-<env>-web (after the distribution is Deployed on the Web
+     * Function). Step deploy.step_web_switch; without domain() the address changes (warning deploy.web_url_changed);
+     * while a domain stack left from domain() still serves the old mode, it is kept (warning deploy.web_switch_kept).
+     * No switch: no change. The caller turns a failure into the warning deploy.web_switch_failed.
+     *
+     * @param Closure(string, array<string, string|int>): void $onStep
+     */
+    public function switchWeb(AppConfig $config, DeployResult $result, Closure $onStep): void;
 
     /** Whether custom-domain resources (the CloudFront stack, a managed certificate) exist for the environment. */
     public function hasDomainResources(AppConfig $config): bool;

@@ -196,6 +196,34 @@ final class FakeDeployer implements Deployer
         return $result->withDomains($config->domains);
     }
 
+    /** thrown by uploadAssets() */
+    public ?\Throwable $assetsError = null;
+    /** the console package uploadAssets() got */
+    public ?ConsoleArtifacts $assetsConsole = null;
+    public function uploadAssets(AppConfig $config, ?ConsoleArtifacts $console, \Closure $onStep): void
+    {
+        $this->calls[] = 'assets';
+        $this->assetsConsole = $console;
+        if ($this->assetsError !== null) {
+            throw $this->assetsError;
+        }
+    }
+
+    /** thrown by switchWeb() */
+    public ?\Throwable $switchError = null;
+    /** how many times switchWeb() ran (recorded in $calls in event mode only, like warm()) */
+    public int $switchLookups = 0;
+    public function switchWeb(AppConfig $config, DeployResult $result, \Closure $onStep): void
+    {
+        $this->switchLookups++;
+        if ($config->web->isEvent()) {
+            $this->calls[] = 'switch';
+        }
+        if ($this->switchError !== null) {
+            throw $this->switchError;
+        }
+    }
+
     /** thrown by warm(), e.g. AWS refusing events:PutRule */
     public ?\Throwable $warmError = null;
     public function warm(AppConfig $config, DeployResult $result, \Closure $onStep): void

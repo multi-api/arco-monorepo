@@ -33,8 +33,17 @@ final class FakeEventAws
 
     /** @var array<string, array{tags: array<string, string>, description: string, versions: int, alias: ?string, environment: array<string, string>, concurrency: ?int}> classic functions by name */
     public array $functions = [];
-    /** @var array<string, array{tags: array<string, string>}> Web Functions by name */
+    /**
+     * @var array<string, array{tags: array<string, string>, policy?: list<array<string, mixed>>|null}> Web Functions by name; `policy`
+     *      the statements of its resource-based policy (none when missing or null)
+     */
     public array $webFunctions = [];
+    /** @var array<string, array{tags: array<string, string>, objects: array<string, string>, policy: ?string}> assets buckets (names with -assets-) */
+    public array $buckets = [];
+    /** @var array<string, array{status: string, tags: array<string, string>, template: ?string}> CloudFormation stacks by name */
+    public array $stacks = [];
+    /** the status GetDistribution answers */
+    public string $distributionStatus = 'Deployed';
     /** @var array<string, array{id: string, tags: array<string, string>}> HTTP APIs by name */
     public array $apis = [];
     /** @var array<string, array{description: string, tags: array<string, string>}> EventBridge rules by name */
@@ -93,7 +102,19 @@ final class FakeEventAws
     private function answer(string $op, array $params, string $host): Result
     {
         // Lambda Web shares Lambda's host: its parameters are camelCase.
-        $lambdaWeb = array_key_exists('functionName', $params) || array_key_exists('resource', $params);
+        $lambdaWeb = array_key_exists('functionName', $params) || array_key_exists('resource', $params) || array_key_exists('resourceArn', $params);
+        if (is_string($params['Bucket'] ?? null) && str_contains($params['Bucket'], '-assets-')) {
+            return $this->assets($op, $params);
+        }
+        if (str_starts_with($host, 'cloudformation.')) {
+            return $this->cloudFormation($op, $params);
+        }
+        if (str_starts_with($host, 'acm.') && $op === 'DescribeCertificate') {
+            return new Result(['Certificate' => ['CertificateArn' => (string) $params['CertificateArn'], 'DomainName' => 'shop.example.com', 'SubjectAlternativeNames' => ['shop.example.com'], 'Status' => 'ISSUED', 'Type' => 'AMAZON_ISSUED', 'KeyAlgorithm' => 'RSA-2048']]);
+        }
+        if (str_starts_with($host, 'cloudfront.') && $op === 'GetDistribution') {
+            return new Result(['Distribution' => ['Id' => (string) $params['Id'], 'Status' => $this->distributionStatus]]);
+        }
         switch ($op) {
             case 'GetCallerIdentity':
                 return new Result(['Account' => self::ACCOUNT]);
@@ -105,8 +126,6 @@ final class FakeEventAws
                 return new Result(['Contents' => []]);
             case 'GetResources':
                 return new Result(['ResourceTagMappingList' => []]);
-            case 'DescribeStacks':
-                throw AwsMocks::error(CloudFormationException::class, $op, 'ValidationError', 400, 'Stack does not exist');
             case 'GetRole':
                 $role = (string) $params['RoleName'];
                 if (! isset($this->roles[$role])) {
@@ -156,13 +175,40 @@ final class FakeEventAws
             $name = basename(str_replace(':', '/', (string) $params['resource']));
             return new Result(['tags' => $this->webFunctions[$name]['tags'] ?? []]);
         }
+        if (isset($params['resourceArn'])) {
+            $name = basename(str_replace(':', '/', (string) $params['resourceArn']));
+        }
         if (! isset($this->webFunctions[$name])) {
             throw AwsMocks::error(LambdaWebException::class, $op, 'ResourceNotFoundException', 404);
         }
-        return match ($op) {
-            'GetWebFunction' => new Result(['functionName' => $name, 'functionArn' => "arn:aws:lambda:us-east-1:111111111111:web-function:$name", 'state' => 'Active']),
-            default => throw AwsMocks::error(LambdaWebException::class, $op, 'ResourceNotFoundException', 404),
-        };
+        $arn = "arn:aws:lambda:us-east-1:111111111111:web-function:$name";
+        switch ($op) {
+            case 'GetWebFunction':
+                return new Result(['functionName' => $name, 'functionArn' => $arn, 'state' => 'Active']);
+            case 'GetWebFunctionEndpoint':
+                return new Result([
+                    'functionArn' => $arn, 'endpointArn' => "$arn/endpoint/default", 'authType' => 'IamAuth', 'state' => 'Active', 'updateStatus' => 'Successful',
+                    'domainName' => 'abc.lambda-web.us-east-1.on.aws', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]],
+                ]);
+            case 'GetWebFunctionRevision':
+                return new Result(['revisionId' => (string) $params['revisionId'], 'description' => 'Deployed by Arco', 'serviceConfig' => []]);
+            case 'GetResourcePolicy':
+                $policy = $this->webFunctions[$name]['policy'] ?? null;
+                if ($policy === null) {
+                    throw AwsMocks::error(LambdaWebException::class, $op, 'ResourceNotFoundException', 404);
+                }
+                return new Result(['policy' => json_encode(['Version' => '2012-10-17', 'Statement' => $policy]), 'revisionId' => '0a1b2c3d-1111-2222-3333-444455556666']);
+            case 'PutResourcePolicy':
+                $this->webFunctions[$name]['policy'] = json_decode((string) $params['policy'], true)['Statement'];
+                return new Result([]);
+            case 'DeleteResourcePolicy':
+                $this->webFunctions[$name]['policy'] = null;
+                return new Result([]);
+            case 'DeleteWebFunction':
+                unset($this->webFunctions[$name]);
+                return new Result([]);
+        }
+        throw AwsMocks::error(LambdaWebException::class, $op, 'ResourceNotFoundException', 404);
     }
 
     /** @param array<string, mixed> $params */
@@ -246,6 +292,11 @@ final class FakeEventAws
                 return new Result($function['concurrency'] === null ? [] : ['ReservedConcurrentExecutions' => $function['concurrency']]);
             case 'ListVersionsByFunction':
                 return new Result(['Versions' => [['Version' => '$LATEST']]]);
+            case 'DeleteFunction':
+                if (! isset($params['Qualifier'])) {
+                    unset($this->functions[$name]);
+                }
+                return new Result([]);
         }
         return $this->empty($op);
     }
@@ -310,5 +361,93 @@ final class FakeEventAws
                 return new Result([]);
         }
         return $this->empty($op);
+    }
+
+    /** @param array<string, mixed> $params */
+    private function assets(string $op, array $params): Result
+    {
+        $name = (string) $params['Bucket'];
+        $key = (string) ($params['Key'] ?? '');
+        if ($op === 'CreateBucket') {
+            $this->buckets[$name] = ['tags' => [], 'objects' => [], 'policy' => null];
+            return new Result([]);
+        }
+        if (! isset($this->buckets[$name])) {
+            throw AwsMocks::error(S3Exception::class, $op, 'NotFound', 404);
+        }
+        $bucket = &$this->buckets[$name];
+        switch ($op) {
+            case 'HeadBucket':
+            case 'PutPublicAccessBlock':
+            case 'PutBucketEncryption':
+                return new Result([]);
+            case 'GetBucketTagging':
+                if ($bucket['tags'] === []) {
+                    throw AwsMocks::error(S3Exception::class, $op, 'NoSuchTagSet', 404);
+                }
+                return new Result(['TagSet' => array_map(fn (string $k, string $v) => ['Key' => $k, 'Value' => $v], array_keys($bucket['tags']), array_values($bucket['tags']))]);
+            case 'PutBucketTagging':
+                $bucket['tags'] = [];
+                foreach ($params['Tagging']['TagSet'] as $tag) {
+                    $bucket['tags'][$tag['Key']] = $tag['Value'];
+                }
+                return new Result([]);
+            case 'PutBucketPolicy':
+                $bucket['policy'] = (string) $params['Policy'];
+                return new Result([]);
+            case 'HeadObject':
+                if (! isset($bucket['objects'][$key])) {
+                    throw AwsMocks::error(S3Exception::class, $op, 'NotFound', 404);
+                }
+                return new Result(['ETag' => '"' . md5($bucket['objects'][$key]) . '"']);
+            case 'PutObject':
+                $bucket['objects'][$key] = (string) $params['Body'];
+                return new Result([]);
+            case 'GetObject':
+                if (! isset($bucket['objects'][$key])) {
+                    throw AwsMocks::error(S3Exception::class, $op, 'NoSuchKey', 404);
+                }
+                return new Result(['Body' => \GuzzleHttp\Psr7\Utils::streamFor($bucket['objects'][$key])]);
+            case 'ListObjectsV2':
+                return new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
+            case 'ListObjectVersions':
+                return new Result(['Versions' => array_map(fn (string $k) => ['Key' => $k, 'VersionId' => 'null'], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
+            case 'DeleteObjects':
+                foreach ($params['Delete']['Objects'] as $object) {
+                    unset($bucket['objects'][$object['Key']]);
+                }
+                return new Result([]);
+            case 'DeleteBucket':
+                unset($this->buckets[$name]);
+                return new Result([]);
+        }
+        throw new \LogicException("FakeEventAws does not answer $op on an assets bucket.");
+    }
+
+    /** @param array<string, mixed> $params */
+    private function cloudFormation(string $op, array $params): Result
+    {
+        $name = (string) ($params['StackName'] ?? '');
+        switch ($op) {
+            case 'DescribeStacks':
+                if (! isset($this->stacks[$name])) {
+                    throw AwsMocks::error(CloudFormationException::class, $op, 'ValidationError', 400, 'Stack does not exist');
+                }
+                $stack = $this->stacks[$name];
+                return new Result(['Stacks' => [[
+                    'StackName' => $name, 'StackStatus' => $stack['status'],
+                    'Tags' => array_map(fn (string $k, string $v) => ['Key' => $k, 'Value' => $v], array_keys($stack['tags']), array_values($stack['tags'])),
+                    'Outputs' => [['OutputKey' => 'DistributionId', 'OutputValue' => 'E123'], ['OutputKey' => 'DistributionDomain', 'OutputValue' => 'd111.cloudfront.net'], ['OutputKey' => 'Aliases', 'OutputValue' => 'shop.example.com']],
+                ]]]);
+            case 'CreateStack':
+            case 'UpdateStack':
+                $tags = [];
+                foreach ($params['Tags'] ?? [] as $tag) {
+                    $tags[$tag['Key']] = $tag['Value'];
+                }
+                $this->stacks[$name] = ['status' => $op === 'CreateStack' ? 'CREATE_COMPLETE' : 'UPDATE_COMPLETE', 'tags' => $tags, 'template' => (string) $params['TemplateBody']];
+                return new Result([]);
+        }
+        throw new \LogicException("FakeEventAws does not answer $op.");
     }
 }

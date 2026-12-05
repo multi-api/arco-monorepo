@@ -606,7 +606,7 @@ final class CustomDomainsTest extends TestCase
             self::fail('Expected the deploy to refuse.');
         } catch (DeployException $e) {
             self::assertSame('deploy.web_assets_too_many_paths', $e->key);
-            self::assertSame(['count' => 26, 'max' => 25], $e->params);
+            self::assertSame(['count' => 76, 'max' => 75], $e->params);
         }
         self::assertSame([], $this->aws->calls, 'refused before any AWS call');
         self::assertSame([], $this->dnsAws->calls);

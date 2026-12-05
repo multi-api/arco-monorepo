@@ -215,6 +215,36 @@ final class AssetsBucketTest extends TestCase
         self::assertNotContains('CreateBucket', $mocks->calls);
     }
 
+    /** @param list<object> $responses */
+    #[\PHPUnit\Framework\Attributes\DataProvider('foreignBuckets')]
+    public function test_check_refuses_a_foreign_bucket_read_only(array $responses): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...$responses);
+
+        try {
+            (new AssetsBucket($mocks->clients()->s3()))->check('taken', self::TAGS);
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_not_owned', $e->key);
+            self::assertSame(['bucket' => 'taken'], $e->params);
+        }
+        self::assertSame([], array_values(array_diff($mocks->calls, ['HeadBucket', 'GetBucketTagging'])), 'reads only');
+    }
+
+    public function test_check_accepts_a_missing_or_owned_bucket(): void
+    {
+        $mocks = new AwsMocks();
+        $tagSet = [['Key' => 'arco:managed', 'Value' => 'web-assets'], ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production']];
+        $mocks->handler->append(AwsMocks::error(S3Exception::class, 'HeadBucket', 'NotFound', 404), new Result([]), new Result(['TagSet' => $tagSet]));
+        $bucket = new AssetsBucket($mocks->clients()->s3());
+
+        $bucket->check('new', self::TAGS);
+        $bucket->check('ours', self::TAGS);
+
+        self::assertSame(['HeadBucket', 'HeadBucket', 'GetBucketTagging'], $mocks->calls);
+    }
+
     public function test_allow_writes_the_oac_policy(): void
     {
         $mocks = new AwsMocks();

@@ -252,6 +252,6 @@ final class DomainStackTest extends TestCase
 
     public function test_max_behaviors(): void
     {
-        self::assertSame(25, DomainStack::MAX_BEHAVIORS);
+        self::assertSame(75, DomainStack::MAX_BEHAVIORS, 'CloudFront\'s default quota: cache behaviors per distribution');
     }
 }

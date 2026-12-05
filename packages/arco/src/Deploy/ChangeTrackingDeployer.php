@@ -83,6 +83,18 @@ final class ChangeTrackingDeployer implements Deployer
         }
     }
 
+    public function uploadAssets(AppConfig $config, ?ConsoleArtifacts $console, Closure $onStep): void
+    {
+        $this->change();
+        $this->inner->uploadAssets($config, $console, $onStep);
+    }
+
+    public function switchWeb(AppConfig $config, DeployResult $result, Closure $onStep): void
+    {
+        $this->change();
+        $this->inner->switchWeb($config, $result, $onStep);
+    }
+
     public function warm(AppConfig $config, DeployResult $result, Closure $onStep): void
     {
         $this->change();

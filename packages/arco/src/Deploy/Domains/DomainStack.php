@@ -14,8 +14,8 @@ final class DomainStack
     /** "Always sign, preserve viewer authorization"; CloudFront rejects always, never and no-override for Web Function origins. */
     public const SIGNING_BEHAVIOR = 'always-amz-auth';
     private const ORIGIN_ID = 'arco-endpoint';
-    /** CloudFront's default quota of cache behaviors per distribution (extra routes and cached paths together). */
-    public const MAX_BEHAVIORS = 25;
+    /** CloudFront's default quota "Cache behaviors per distribution" (extra routes and cached paths together). */
+    public const MAX_BEHAVIORS = 75;
     /** The viewer-request function's source, relative to the package root. */
     public const FUNCTION_SOURCE = 'resources/cloudfront/viewer-request.js';
 

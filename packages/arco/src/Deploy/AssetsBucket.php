@@ -98,6 +98,31 @@ final class AssetsBucket
         ]);
     }
 
+    /**
+     * Read-only, before a deploy changes anything: a bucket with this name that is not this environment's
+     * (another account's, or without its tags) is refused, as ensure() would refuse it later.
+     *
+     * @param array<string, string> $tags
+     * @throws DeployException deploy.web_assets_not_owned
+     */
+    public function check(string $bucket, array $tags): void
+    {
+        try {
+            $this->s3->headBucket(['Bucket' => $bucket]);
+        } catch (S3Exception $e) {
+            if ($e->getStatusCode() === 404) {
+                return;
+            }
+            if ($e->getStatusCode() === 403) {
+                throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket], $e);
+            }
+            throw $e;
+        }
+        if (! $this->owned($bucket, $tags)) {
+            throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket]);
+        }
+    }
+
     /** Lets only this CloudFront distribution read the objects (origin access control), over HTTPS. */
     public function allow(string $bucket, string $distributionArn): void
     {

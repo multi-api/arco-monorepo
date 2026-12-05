@@ -6,6 +6,7 @@ use Closure;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Multiapi\Arco\Arco;
+use Multiapi\Arco\Aws\Endpoint;
 use Multiapi\Arco\Aws\AwsClients;
 use Aws\Exception\AwsException;
 use Multiapi\Arco\Config\AppConfig;
@@ -20,6 +21,8 @@ use Multiapi\Arco\Deploy\Domains\CloudFrontAccess;
 use Multiapi\Arco\Deploy\Domains\CustomDomains;
 use Multiapi\Arco\Deploy\Domains\DnsProvider;
 use Multiapi\Arco\Deploy\Domains\DomainStack;
+use Multiapi\Arco\Deploy\Domains\StackOrigin;
+use Multiapi\Arco\Deploy\Domains\StackRoute;
 use Multiapi\Arco\Deploy\Domains\Stacks;
 use Multiapi\Arco\Deploy\Domains\TenantDomains;
 use Multiapi\Arco\Deploy\Domains\TenantDomainStack;
@@ -42,6 +45,9 @@ final class AwsDeployer implements Deployer
      * drops the ENI statements: Lambda deletes them within about 20 minutes, with the role's permissions.
      */
     private const VPC_LEFT_WINDOW_SECONDS = 86_400;
+    /** Event web mode behind domain(): the origin ids of the HTTP API (the default behavior) and of the assets bucket. */
+    private const EVENT_WEB_ORIGIN = 'arco-web';
+    private const ASSETS_ORIGIN = 'arco-assets';
 
     /**
      * @param AwsClients|null $dns clients for the account holding the DNS zones (dns() profile or
@@ -74,6 +80,12 @@ final class AwsDeployer implements Deployer
 
     /** @var array<string, true> event mode: web functions whose HTTP API this deployer created (release()), deleted by rollback() without a previous version */
     private array $createdApis = [];
+
+    /**
+     * @var array<string, array{bucket: string, keys: list<string>}> event mode with domain(): per web function, the assets
+     *      bucket and the public/ files this deploy uploaded (uploadAssets()), which attachDomains() routes and prune() keeps
+     */
+    private array $assets = [];
 
     /** @var array<string, ?string> per web function, the connector version its live revision pins (read by checkOwnership()) */
     private array $liveConnectors = [];
@@ -142,6 +154,13 @@ final class AwsDeployer implements Deployer
         $this->checkStacks($config);
         // Refusals first: nothing more is read of a resource that is not this environment's.
         self::refuseForeignEventWeb($config, $eventWeb, $api);
+        if ($config->web->isEvent()) {
+            $this->checkSwitchToEvent($config, $web);
+            if ($config->domains !== []) {
+                // ensure() refuses it too, but only after prepare() changed the functions.
+                (new AssetsBucket($this->aws->s3()))->check(AssetsBucket::name($config, $this->aws->accountId()), self::tags($config));
+            }
+        }
         $this->checkApi($config, $api);
         $guard->check($config, array_values(array_filter([...$resources, ...$scheduleRules])), $this->force);
         // Before claim() tags anything, and even with --force: the console or a worker of the other kind (PHP
@@ -247,6 +266,27 @@ final class AwsDeployer implements Deployer
             if ($resource !== null && $resource->type === NamedResource::WEB) {
                 throw DeployException::make('deploy.web_name_taken', ['function' => $resource->name]);
             }
+        }
+    }
+
+    /**
+     * Event mode, with the Web Function <app>-<env> of function mode still there: switchWeb() deletes it once the new
+     * mode serves, so --force never takes it over (another owner's, untagged without Arco's revision, or unreadable).
+     * Without domain() but with the domain stack left, its distribution would lose its origin: refused too.
+     *
+     * @throws DeployException deploy.not_owned, deploy.untagged_resource, deploy.tags_unreadable, deploy.web_switch_domain_left
+     */
+    private function checkSwitchToEvent(AppConfig $config, ?NamedResource $web): void
+    {
+        if ($web === null) {
+            return;
+        }
+        if ($web->unreadable !== null) {
+            throw DeployException::make('deploy.tags_unreadable', ['resource' => $web->name, ...$web->unreadable]);
+        }
+        Ownership::check($web->tags, $config, $web->name, false, $web->arcoMade);
+        if ($config->domains === [] && $this->stackExists($config)) {
+            throw DeployException::make('deploy.web_switch_domain_left', ['stack' => DomainStack::stackName($config), 'from' => WebConfig::FUNCTION, 'to' => WebConfig::EVENT]);
         }
     }
 
@@ -908,6 +948,27 @@ final class AwsDeployer implements Deployer
         return ['ARCO_BINARY_BUCKET' => $bucket, 'ARCO_BINARY_KEY' => $console->download->key, 'ARCO_BINARY_SHA256' => $console->download->sha256];
     }
 
+    public function uploadAssets(AppConfig $config, ?ConsoleArtifacts $console, Closure $onStep): void
+    {
+        if (! $config->web->isEvent() || $config->domains === []) {
+            return;
+        }
+        if ($console === null) {
+            throw DeployException::make('deploy.web_package_too_large', ['max' => (int) round(ConsoleFunction::MAX_UNZIPPED_BYTES / 1048576)]);
+        }
+        $this->claimEventWeb($config, $onStep);
+        $keys = AssetsBucket::entries($console->package->path);
+        $behaviors = count(AssetsBucket::paths($keys));
+        if ($behaviors > DomainStack::MAX_BEHAVIORS) {
+            throw DeployException::make('deploy.web_assets_too_many_paths', ['count' => $behaviors, 'max' => DomainStack::MAX_BEHAVIORS]);
+        }
+        $bucket = AssetsBucket::name($config, $this->aws->accountId());
+        $assets = new AssetsBucket($this->aws->s3());
+        $onStep('deploy.step_web_assets', ['count' => count($keys)]);
+        $assets->ensure($bucket, (string) $config->region, self::tags($config));
+        $this->assets[$config->webFunctionName()] = ['bucket' => $bucket, 'keys' => $assets->upload($bucket, $console->package->path)];
+    }
+
     public function release(AppConfig $config, PreparedDeploy $prepared, ?callable $onStep = null): DeployResult
     {
         $step = $onStep ?? static function (string $key, array $params = []): void {};
@@ -1116,6 +1177,15 @@ final class AwsDeployer implements Deployer
                 $this->eventWebFunction()->function()->pruneVersions($name, self::KEEP_CONSOLE_VERSIONS, array_values(array_filter([$prepared->previousRevisionId, $prepared->revisionId])));
             } catch (AwsException $e) {
                 $step('deploy.prune_versions_failed', ['function' => $name, 'error' => self::awsError($e)]);
+            }
+            // Verified: the public/ files neither this deploy nor the one before uses go.
+            $assets = $this->assets[$name] ?? null;
+            if ($assets !== null) {
+                try {
+                    (new AssetsBucket($this->aws->s3()))->prune($assets['bucket'], $assets['keys']);
+                } catch (AwsException | DeployException $e) {
+                    $step('deploy.web_assets_prune_failed', ['bucket' => $assets['bucket'], 'error' => self::errorText($e)]);
+                }
             }
         }
         foreach ($prepared->httpVersions as $name => $versions) {
@@ -1537,6 +1607,9 @@ final class AwsDeployer implements Deployer
             return $result;
         }
         $step = $onStep ?? static function (string $key, array $params = []): void {};
+        if ($config->web->isEvent()) {
+            return $this->attachEventDomains($config, $result, $step);
+        }
         $tenants = $config->tenantDomainTarget === null ? null : $this->tenantDomains($config);
         if (! RevisionFactory::protectsEndpoint($config)) {
             // An emulator endpoint (AWS_ENDPOINT_URL): no origin access control, no policy, the configured auth.
@@ -1561,6 +1634,155 @@ final class AwsDeployer implements Deployer
             $this->tenantMediator()->deploy($config, $infra, self::tags($config), $step);
         }
         return $result->withDomains($domains);
+    }
+
+    /**
+     * Event mode: the distribution's default origin is the HTTP API (no access control: CloudFront sends the origin
+     * secret in x-arco-origin, which the loop checks), and one cached behavior per top-level entry of public/ goes to
+     * the assets bucket, which only this distribution may read (allowed once the stack made it, before DNS). The
+     * preset's cached paths are not used: the bucket serves them (two behaviors with one path pattern are refused).
+     * Tenant domains are refused in event mode by the config.
+     *
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function attachEventDomains(AppConfig $config, DeployResult $result, callable $step): DeployResult
+    {
+        $secret = $result->originSecret ?? throw new \LogicException('Event mode with domain() has an origin secret (prepare()).');
+        $assets = $this->assets[$config->webFunctionName()] ?? throw new \LogicException('uploadAssets() runs before attachDomains() in event mode.');
+        $default = new StackOrigin(self::EVENT_WEB_ORIGIN, $result->domainName, StackOrigin::NONE, min($config->timeout + 2, 60), [EventWebFunction::ORIGIN_HEADER => $secret]);
+        $routes = array_map(static fn (string $path): StackRoute => new StackRoute($path, self::ASSETS_ORIGIN, false, true), AssetsBucket::paths($assets['keys']));
+        $origins = $routes === [] ? [] : [new StackOrigin(self::ASSETS_ORIGIN, $assets['bucket'] . '.s3.' . $config->region . '.amazonaws.com', StackOrigin::S3, 30)];
+        // Behind an emulator the S3 origin is not signed (no access control): no policy to write.
+        $allow = RevisionFactory::protectsEndpoint($config)
+            ? fn (string $distributionId) => (new AssetsBucket($this->aws->s3()))->allow($assets['bucket'], $this->distributionArn($config, $distributionId))
+            : null;
+        $domains = $this->customDomains($config)->deploy($config, $result->domainName, [], self::tags($config), $step, $allow, $origins, $routes, $default);
+        return $result->withDomains($domains);
+    }
+
+    private function distributionArn(AppConfig $config, string $distributionId): string
+    {
+        $region = (string) $config->region;
+        $partition = match (true) {
+            str_starts_with($region, 'cn-') => 'aws-cn',
+            str_starts_with($region, 'us-gov-') => 'aws-us-gov',
+            default => 'aws',
+        };
+        return "arn:$partition:cloudfront::{$this->aws->accountId()}:distribution/$distributionId";
+    }
+
+    public function switchWeb(AppConfig $config, DeployResult $result, Closure $onStep): void
+    {
+        if ($config->web->isEvent()) {
+            $this->leaveFunctionMode($config, $result, $onStep);
+        } else {
+            $this->leaveEventMode($config, $result, $onStep);
+        }
+    }
+
+    /**
+     * function → event: the Web Function <app>-<env> goes once the HTTP API serves the environment. With domain(), the
+     * distribution must be Deployed on the API first, then CloudFront's statement goes, then the function. Without
+     * it, the address changes (deploy.web_url_changed). Only a Web Function tagged for this environment is deleted
+     * (checkOwnership() refused or tagged it).
+     *
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function leaveFunctionMode(AppConfig $config, DeployResult $result, callable $step): void
+    {
+        $name = $config->functionName();
+        $found = (new OwnershipGuard($this->aws))->webFunction($name, self::prefix($config));
+        if ($found === null || $found->unreadable !== null || ! Ownership::tagged($found->tags, $config)) {
+            return;
+        }
+        $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
+        $from = null;
+        if ($config->domains !== []) {
+            $step('deploy.step_web_switch', ['from' => WebConfig::FUNCTION, 'to' => WebConfig::EVENT]);
+            if (RevisionFactory::protectsEndpoint($config)) {
+                $access = $this->cloudFrontAccess($web);
+                // Edge locations keep the old origin until the distribution is Deployed.
+                $access->waitDeployed($this->distributionId($config));
+                $access->revoke($found->arn);
+            }
+        } else {
+            if ($this->stackExists($config)) {
+                // checkOwnership() refuses this; a direct caller keeps the Web Function the left distribution serves.
+                $step('deploy.web_switch_kept', ['from' => WebConfig::FUNCTION, 'to' => WebConfig::EVENT, 'stack' => DomainStack::stackName($config)]);
+                return;
+            }
+            $endpoint = WebFunctions::text($web->endpoint($name)['domainName'] ?? null);
+            $from = $endpoint === '' ? null : Endpoint::scheme() . '://' . $endpoint;
+            $step('deploy.step_web_switch', ['from' => WebConfig::FUNCTION, 'to' => WebConfig::EVENT]);
+        }
+        $web->delete($name);
+        if ($from !== null) {
+            $step('deploy.web_url_changed', ['from' => $from, 'to' => $result->web['url'] ?? $result->url()]);
+        }
+    }
+
+    /**
+     * event → function: once the Web Function is verified (and with domain() the distribution is Deployed on it), the
+     * warm-up rule, the HTTP API, the assets bucket and the web function <app>-<env>-web go, each only when tagged for
+     * this environment. The function goes last: a clean-up stopped half way is found again by the next deploy. A
+     * profile that never used event mode may not read the function: no switch then.
+     *
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function leaveEventMode(AppConfig $config, DeployResult $result, callable $step): void
+    {
+        try {
+            $function = (new OwnershipGuard($this->aws))->lambdaFunction($config->webFunctionName(), OwnershipGuard::WEB_MARKER);
+        } catch (AwsException $e) {
+            if (self::isAccessDenied($e)) {
+                return;
+            }
+            throw $e;
+        }
+        if ($function === null || $function->unreadable !== null || ! $function->arcoMade || ! Ownership::tagged($function->tags, $config)) {
+            return;
+        }
+        $gateway = $this->webGateway($config);
+        $api = $gateway->find($config);
+        if ($config->domains !== []) {
+            $step('deploy.step_web_switch', ['from' => WebConfig::EVENT, 'to' => WebConfig::FUNCTION]);
+            if (RevisionFactory::protectsEndpoint($config)) {
+                $this->cloudFrontAccess(new WebFunctions($this->aws->lambdaWeb(), $this->sleeper))->waitDeployed($this->distributionId($config));
+            }
+        } elseif ($this->stackExists($config)) {
+            // domain() left arco.php: its distribution, kept until arco remove, still serves the HTTP API and the bucket.
+            $step('deploy.web_switch_kept', ['from' => WebConfig::EVENT, 'to' => WebConfig::FUNCTION, 'stack' => DomainStack::stackName($config)]);
+            return;
+        } else {
+            $step('deploy.step_web_switch', ['from' => WebConfig::EVENT, 'to' => WebConfig::FUNCTION]);
+        }
+        $tags = self::tags($config);
+        $rule = $this->warmRule()->find($config);
+        if ($rule !== null && Ownership::tagged($rule['tags'], $config)) {
+            $this->warmRule()->delete($config);
+        }
+        if ($api !== null && Ownership::tagged($api['tags'], $config)) {
+            $gateway->delete($config);
+        }
+        try {
+            // Arco's build output, not user data: emptied and deleted.
+            (new AssetsBucket($this->aws->s3()))->remove(AssetsBucket::name($config, $this->aws->accountId()), $tags);
+        } catch (DeployException $e) {
+            if ($e->key !== 'deploy.web_assets_not_owned') {
+                throw $e;
+            }
+        }
+        $this->eventWebFunction()->remove($config);
+        if ($config->domains === [] && $api !== null && Ownership::tagged($api['tags'], $config)) {
+            $step('deploy.web_url_changed', ['from' => WebGateway::url($api['endpoint']), 'to' => $result->url()]);
+        }
+    }
+
+    /** @throws DeployException domains.distribution_missing */
+    private function distributionId(AppConfig $config): string
+    {
+        return $this->domainStack($config)['outputs']['DistributionId']
+            ?? throw DeployException::make('domains.distribution_missing', ['stack' => DomainStack::stackName($config), 'output' => 'DistributionId']);
     }
 
     /**

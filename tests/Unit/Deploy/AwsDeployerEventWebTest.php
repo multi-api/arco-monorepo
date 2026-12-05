@@ -7,6 +7,7 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Deploy\AwsDeployer;
 use Multiapi\Arco\Deploy\DeployException;
+use Multiapi\Arco\Deploy\Domains\CloudFrontAccess;
 use Multiapi\Arco\Deploy\DeployResult;
 use Multiapi\Arco\Deploy\EventWebFunction;
 use Multiapi\Arco\Deploy\PreparedDeploy;
@@ -21,6 +22,10 @@ use PHPUnit\Framework\TestCase;
 final class AwsDeployerEventWebTest extends TestCase
 {
     private const WEB = 'shop-production-web';
+    private const CERTIFICATE = 'arn:aws:acm:us-east-1:111111111111:certificate/0a1b2c3d-1111-2222-3333-444455556666';
+    private const BUCKET = 'shop-production-assets-111111111111';
+    private const OURS = ['arco:app' => 'shop', 'arco:environment' => 'production'];
+    private const WEB_FUNCTION_ARN = 'arn:aws:lambda:us-east-1:111111111111:web-function:shop-production';
 
     /** @var list<array{0: string, 1: array<string, string|int>}> */
     private array $steps = [];
@@ -29,7 +34,7 @@ final class AwsDeployerEventWebTest extends TestCase
     {
         $app = App::make('shop')->console()->region('us-east-1')->web('event', warm: $warm);
         if ($domain) {
-            $app->domain(['shop.example.com']);
+            $app->domain(['shop.example.com'])->dns(false)->certificate(self::CERTIFICATE);
         }
         if ($maxInstances !== null) {
             $app->maxInstances($maxInstances);
@@ -51,6 +56,66 @@ final class AwsDeployerEventWebTest extends TestCase
         $binary = (string) TempPaths::file('bin');
         file_put_contents($binary, 'ELF');
         return new ConsoleArtifacts(new Package($zip, str_repeat('c', 64), 7 * 1048576), new ConsoleDownload($binary, (string) hash_file('sha256', $binary), 3, 'runtime/1.13.0-r1/frankenphp'));
+    }
+
+    /** A console zip with public/ files, as the deploy builds it. */
+    private function consoleWithPublic(): ConsoleArtifacts
+    {
+        $zip = TempPaths::path('console-', '.zip');
+        $archive = new \ZipArchive();
+        $archive->open($zip, \ZipArchive::CREATE);
+        foreach (['app/public/build/app.js' => 'js', 'app/public/build/app.css' => 'css', 'app/public/favicon.ico' => 'ico', 'app/public/robots.txt' => 'txt', 'app/public/index.php' => '<?php', 'app/artisan' => '<?php'] as $name => $contents) {
+            $archive->addFromString($name, $contents);
+        }
+        $archive->close();
+        $binary = (string) TempPaths::file('bin');
+        file_put_contents($binary, 'ELF');
+        return new ConsoleArtifacts(new Package($zip, str_repeat('c', 64), 7 * 1048576), new ConsoleDownload($binary, (string) hash_file('sha256', $binary), 3, 'runtime/1.13.0-r1/frankenphp'));
+    }
+
+    /** The function mode config of shop/production, with or without a domain. */
+    private static function functionConfig(bool $domain): AppConfig
+    {
+        $app = App::make('shop')->console()->region('us-east-1');
+        if ($domain) {
+            $app->domain(['shop.example.com'])->dns(false)->certificate(self::CERTIFICATE);
+        }
+        return ConfigResolver::resolve($app->environment('production')->toArray(), 'production');
+    }
+
+    /** The Web Function shop/production served in function mode, locked to its distribution. */
+    private static function existingWebFunction(FakeEventAws $aws): void
+    {
+        $aws->webFunctions['shop-production'] = ['tags' => self::OURS, 'policy' => [
+            CloudFrontAccess::statement(self::WEB_FUNCTION_ARN . '/endpoint/default', 'arn:aws:cloudfront::111111111111:distribution/E123'),
+            ['Sid' => 'PartnerReads', 'Effect' => 'Allow', 'Principal' => ['AWS' => '222222222222'], 'Action' => 'lambda:GetWebFunction', 'Resource' => self::WEB_FUNCTION_ARN],
+        ]];
+    }
+
+    private static function domainStack(FakeEventAws $aws): void
+    {
+        $aws->stacks['arco-shop-production'] = ['status' => 'UPDATE_COMPLETE', 'tags' => self::OURS, 'template' => null];
+    }
+
+    /** checkOwnership, prepare, assets, release, as the pipeline runs them (with public/ files). */
+    private function deployEvent(AwsDeployer $deployer, AppConfig $config): array
+    {
+        $console = $this->consoleWithPublic();
+        $deployer->checkOwnership($config, $this->step());
+        $prepared = $deployer->prepare($config, $this->package(), $console, ['APP_ENV' => 'production'], $this->step());
+        $deployer->uploadAssets($config, $console, $this->step());
+        return [$prepared, $deployer->release($config, $prepared, $this->step())];
+    }
+
+    /** The position of the first call of $operation (on $bucket when given), after $after. */
+    private static function at(FakeEventAws $aws, string $operation, ?string $bucket = null, int $after = -1): int
+    {
+        foreach ($aws->calls as $i => $call) {
+            if ($i > $after && $call === $operation && ($bucket === null || ($aws->params[$i]['Bucket'] ?? null) === $bucket)) {
+                return $i;
+            }
+        }
+        self::fail("no $operation" . ($bucket === null ? '' : " on $bucket") . " after $after in " . implode(', ', $aws->calls));
     }
 
     private function step(): \Closure
@@ -579,5 +644,278 @@ final class AwsDeployerEventWebTest extends TestCase
             self::assertSame(['function' => self::WEB], $e->params);
         }
         self::assertSame([], $aws->writes());
+    }
+
+    public function test_event_with_domain_uploads_assets_then_stack_then_bucket_policy(): void
+    {
+        $aws = new FakeEventAws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true);
+
+        [$prepared, $result] = $this->deployEvent($deployer, $config);
+        self::assertNotContains('CreateStack', $aws->calls, 'no CloudFront before the deploy is verified');
+        // The Laravel preset's /build/* is ignored: the S3 route serves it.
+        $result = $deployer->attachDomains($config, $result, ['/build/*'], $this->step(), '/up');
+        $deployer->prune($config, $prepared, $this->step());
+
+        $lastUpload = self::at($aws, 'PutObject', self::BUCKET);
+        foreach (array_keys($aws->calls) as $i) {
+            if ($aws->calls[$i] === 'PutObject' && ($aws->params[$i]['Bucket'] ?? null) === self::BUCKET && ! str_starts_with((string) $aws->params[$i]['Key'], '.arco/')) {
+                $lastUpload = $i;
+            }
+        }
+        self::assertLessThan($lastUpload, self::at($aws, 'CreateBucket', self::BUCKET));
+        self::assertLessThan(self::at($aws, 'CreateAlias'), $lastUpload, 'the files are there before live moves');
+        self::assertLessThan(self::at($aws, 'PutBucketPolicy', self::BUCKET), self::at($aws, 'CreateStack'), 'the bucket policy names the distribution the stack made');
+        self::assertSame(['build/app.js', 'build/app.css', 'favicon.ico', 'robots.txt', '.arco/manifest.json'], array_keys($aws->buckets[self::BUCKET]['objects']), 'no index.php, no artisan');
+        self::assertSame(['build/app.js', 'build/app.css', 'favicon.ico', 'robots.txt'], json_decode($aws->buckets[self::BUCKET]['objects']['.arco/manifest.json'], true)['current']);
+        self::assertSame(['arco:app' => 'shop', 'arco:environment' => 'production', 'arco:managed' => 'web-assets'], $aws->buckets[self::BUCKET]['tags']);
+        self::assertContains(['deploy.step_web_assets', ['count' => 4]], $this->steps);
+
+        $policy = json_decode((string) $aws->buckets[self::BUCKET]['policy'], true);
+        self::assertSame(['StringEquals' => ['AWS:SourceArn' => 'arn:aws:cloudfront::111111111111:distribution/E123']], $policy['Statement'][1]['Condition']);
+
+        $secret = (string) $result->originSecret;
+        self::assertSame(64, strlen($secret));
+        $template = json_decode((string) $aws->stacks['arco-shop-production']['template'], true);
+        $distribution = $template['Resources']['Distribution']['Properties']['DistributionConfig'];
+        [$api, $assets] = $distribution['Origins'];
+        self::assertSame('arco-web', $api['Id']);
+        self::assertSame('api1.execute-api.us-east-1.amazonaws.com', $api['DomainName']);
+        self::assertSame([['HeaderName' => 'x-arco-origin', 'HeaderValue' => $secret]], $api['OriginCustomHeaders']);
+        self::assertArrayNotHasKey('OriginAccessControlId', $api, 'API Gateway takes no origin access control');
+        self::assertSame(30, $api['CustomOriginConfig']['OriginReadTimeout'], 'timeout 28 + 2');
+        self::assertSame(self::BUCKET . '.s3.us-east-1.amazonaws.com', $assets['DomainName']);
+        self::assertSame(['Fn::GetAtt' => ['OriginAccessS3', 'Id']], $assets['OriginAccessControlId']);
+        self::assertArrayNotHasKey('OriginAccess', $template['Resources'], 'no Web Function access control');
+        self::assertSame('arco-web', $distribution['DefaultCacheBehavior']['TargetOriginId']);
+        $patterns = array_column($distribution['CacheBehaviors'], 'PathPattern');
+        self::assertSame(['/build/*', '/favicon.ico', '/robots.txt'], $patterns);
+        self::assertSame($patterns, array_values(array_unique($patterns)), 'CloudFront refuses two behaviors with one path pattern');
+        self::assertSame(['arco-assets'], array_values(array_unique(array_column($distribution['CacheBehaviors'], 'TargetOriginId'))));
+        self::assertSame(['shop.example.com'], $result->domains);
+
+        self::assertStringNotContainsString($secret, json_encode($this->steps, JSON_THROW_ON_ERROR), 'the secret is never a step parameter');
+        self::assertNotContains('GetDistribution', $aws->calls, 'no switch, no wait');
+        self::assertSame([], array_values(array_intersect($aws->calls, ['DeleteWebFunction', 'DeleteBucket', 'DeleteApi'])));
+    }
+
+    public function test_event_without_domain_has_no_bucket(): void
+    {
+        $aws = new FakeEventAws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config();
+
+        [$prepared, $result] = $this->deployEvent($deployer, $config);
+        $deployer->switchWeb($config, $result, $this->step());
+        $deployer->prune($config, $prepared, $this->step());
+
+        foreach ($aws->params as $params) {
+            self::assertStringNotContainsString('-assets-', (string) ($params['Bucket'] ?? ''), 'no assets bucket: the loop serves public/');
+        }
+        self::assertSame([], $aws->buckets);
+        self::assertNotContains('deploy.step_web_assets', array_column($this->steps, 0));
+        self::assertNotContains('deploy.step_web_switch', array_column($this->steps, 0));
+    }
+
+    public function test_event_a_foreign_assets_bucket_is_refused_before_any_change(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->buckets[self::BUCKET] = ['tags' => ['arco:app' => 'shop', 'arco:environment' => 'staging', 'arco:managed' => 'web-assets'], 'objects' => [], 'policy' => null];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep(), force: true);
+
+        try {
+            $deployer->checkOwnership($this->config(domain: true), $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_not_owned', $e->key);
+            self::assertSame(['bucket' => self::BUCKET], $e->params);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_switch_function_to_event_with_domain_revokes_after_deployed(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWebFunction($aws);
+        self::domainStack($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true);
+
+        [, $result] = $this->deployEvent($deployer, $config);
+        $result = $deployer->attachDomains($config, $result, [], $this->step(), '/up');
+        self::assertNotContains('DeleteWebFunction', $aws->calls, 'the Web Function serves until the switch is safe');
+        $deployer->switchWeb($config, $result, $this->step());
+
+        $update = self::at($aws, 'UpdateStack');
+        $deployed = self::at($aws, 'GetDistribution', after: $update);
+        $revoked = self::at($aws, 'PutResourcePolicy', after: $deployed);
+        self::at($aws, 'DeleteWebFunction', after: $revoked);
+        self::assertSame('PartnerReads', json_decode((string) $aws->paramsOf('PutResourcePolicy')[0]['policy'], true)['Statement'][0]['Sid'], 'only Arco\'s statement goes');
+        self::assertArrayNotHasKey('shop-production', $aws->webFunctions);
+        self::assertContains(['deploy.step_web_switch', ['from' => 'function', 'to' => 'event']], $this->steps);
+        self::assertNotContains('deploy.web_url_changed', array_column($this->steps, 0), 'the domain keeps its address');
+    }
+
+    public function test_switch_waits_for_the_distribution_and_deletes_nothing_while_it_deploys(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWebFunction($aws);
+        self::domainStack($aws);
+        $aws->distributionStatus = 'InProgress';
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true);
+
+        [, $result] = $this->deployEvent($deployer, $config);
+        $result = $deployer->attachDomains($config, $result, [], $this->step(), '/up');
+        try {
+            $deployer->switchWeb($config, $result, $this->step());
+            self::fail('a distribution that never deploys must stop the switch');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.timeout', $e->key);
+        }
+
+        self::assertArrayHasKey('shop-production', $aws->webFunctions);
+        self::assertSame([], array_values(array_intersect($aws->calls, ['PutResourcePolicy', 'DeleteResourcePolicy', 'DeleteWebFunction'])));
+    }
+
+    public function test_switch_failure_before_origin_switch_deletes_nothing(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWebFunction($aws);
+        self::domainStack($aws);
+        $aws->failures['UpdateStack'] = AwsMocks::error(\Aws\CloudFormation\Exception\CloudFormationException::class, 'UpdateStack', 'AccessDenied', 403, 'not authorized');
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true);
+
+        [, $result] = $this->deployEvent($deployer, $config);
+        try {
+            $deployer->attachDomains($config, $result, [], $this->step(), '/up');
+            self::fail('the stack failure must stop the deploy');
+        } catch (\Aws\CloudFormation\Exception\CloudFormationException) {
+        }
+
+        self::assertArrayHasKey('shop-production', $aws->webFunctions);
+        self::assertCount(2, $aws->webFunctions['shop-production']['policy'] ?? [], 'CloudFront keeps its access to the Web Function');
+        self::assertSame([], array_values(array_intersect($aws->calls, ['PutResourcePolicy', 'DeleteResourcePolicy', 'DeleteWebFunction'])));
+        self::assertNull($aws->buckets[self::BUCKET]['policy'], 'no distribution was made to read the files');
+    }
+
+    public function test_switch_without_domain_warns_url_changed(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions['shop-production'] = ['tags' => self::OURS];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config();
+
+        [, $result] = $this->deployEvent($deployer, $config);
+        self::assertNotContains('DeleteWebFunction', $aws->calls);
+        $deployer->switchWeb($config, $result, $this->step());
+
+        self::assertArrayNotHasKey('shop-production', $aws->webFunctions);
+        self::assertNotContains('GetDistribution', $aws->calls);
+        self::assertContains(['deploy.step_web_switch', ['from' => 'function', 'to' => 'event']], $this->steps);
+        self::assertContains(['deploy.web_url_changed', ['from' => 'https://abc.lambda-web.us-east-1.on.aws', 'to' => 'https://api1.execute-api.us-east-1.amazonaws.com']], $this->steps);
+        self::assertContains('deploy.web_url_changed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_switch_function_to_event_is_refused_when_domain_left_with_its_stack(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWebFunction($aws);
+        self::domainStack($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $deployer->checkOwnership($this->config(), $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_switch_domain_left', $e->key);
+            self::assertSame(['stack' => 'arco-shop-production', 'from' => 'function', 'to' => 'event'], $e->params);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_switch_never_takes_over_a_foreign_web_function_even_with_force(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions['shop-production'] = ['tags' => ['arco:app' => 'shop', 'arco:environment' => 'staging']];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep(), force: true);
+
+        try {
+            $deployer->checkOwnership($this->config(), $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.not_owned', $e->key);
+            self::assertSame('shop-production', $e->params['resource']);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    /** What event mode left in shop/production: the web function, the API, the warm-up rule and the assets bucket. */
+    private static function eventLeftovers(FakeEventAws $aws, array $tags = self::OURS): void
+    {
+        $aws->functions[self::WEB] = ['tags' => $tags, 'description' => 'Arco web function (Arco 1.0.0)', 'versions' => 3, 'alias' => '3', 'environment' => [], 'concurrency' => null];
+        $aws->apis['shop-production'] = ['id' => 'api9', 'tags' => $tags];
+        $aws->rules['arco-shop-production-web-warm'] = ['description' => WarmRule::MARKER, 'tags' => $tags];
+        $aws->buckets[self::BUCKET] = ['tags' => $tags + ['arco:managed' => 'web-assets'], 'objects' => ['build/app.js' => 'js'], 'policy' => null];
+    }
+
+    public function test_switch_event_to_function_cleans_up_after_verify(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        self::domainStack($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->switchWeb(self::functionConfig(domain: true), new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', null, 'b', 'k', ['shop.example.com']), $this->step());
+
+        $deployed = self::at($aws, 'GetDistribution');
+        $rule = self::at($aws, 'DeleteRule', after: $deployed);
+        $api = self::at($aws, 'DeleteApi', after: $rule);
+        $bucket = self::at($aws, 'DeleteBucket', self::BUCKET, after: $api);
+        self::at($aws, 'DeleteFunction', after: $bucket);
+        self::assertSame([], [...$aws->functions, ...$aws->apis, ...$aws->rules, ...$aws->buckets]);
+        self::assertContains(['deploy.step_web_switch', ['from' => 'event', 'to' => 'function']], $this->steps);
+        self::assertNotContains('deploy.web_url_changed', array_column($this->steps, 0));
+    }
+
+    public function test_switch_event_to_function_without_domain_warns_url_changed(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->switchWeb(self::functionConfig(domain: false), new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', null, 'b', 'k'), $this->step());
+
+        self::assertSame([], [...$aws->functions, ...$aws->apis, ...$aws->rules, ...$aws->buckets]);
+        self::assertNotContains('GetDistribution', $aws->calls);
+        self::assertContains(['deploy.web_url_changed', ['from' => 'https://api9.execute-api.us-east-1.amazonaws.com', 'to' => 'https://abc.lambda-web.us-east-1.on.aws']], $this->steps);
+    }
+
+    public function test_switch_event_to_function_leaves_what_is_not_this_environments(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws, ['arco:app' => 'shop', 'arco:environment' => 'staging']);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->switchWeb(self::functionConfig(domain: false), new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', null, 'b', 'k'), $this->step());
+
+        self::assertSame([], $aws->writes(), 'not ours: nothing is deleted');
+        self::assertSame([], $this->steps);
+    }
+
+    public function test_switch_event_to_function_keeps_the_event_resources_while_a_left_domain_stack_serves_them(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        self::domainStack($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->switchWeb(self::functionConfig(domain: false), new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', null, 'b', 'k'), $this->step());
+
+        self::assertSame([], $aws->writes());
+        self::assertContains(['deploy.web_switch_kept', ['from' => 'event', 'to' => 'function', 'stack' => 'arco-shop-production']], $this->steps);
+        self::assertContains('deploy.web_switch_kept', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
     }
 }
