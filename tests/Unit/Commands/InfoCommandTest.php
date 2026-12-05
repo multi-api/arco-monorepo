@@ -526,8 +526,8 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true);
         self::assertSame([
-            'reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'routes' => ['/api/usage', '/hooks/*'], 'memory' => 512, 'timeout' => 60, 'maxInstances' => 5],
-            'late' => ['function' => 'shop-production-http-late', 'url' => null, 'routes' => ['/late'], 'memory' => 1024, 'timeout' => 30, 'maxInstances' => null],
+            'reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'routes' => ['/api/usage', '/hooks/*'], 'memory' => 512, 'timeout' => 60, 'maxInstances' => 5, 'via' => 'url', 'served' => []],
+            'late' => ['function' => 'shop-production-http-late', 'url' => null, 'routes' => ['/late'], 'memory' => 1024, 'timeout' => 30, 'maxInstances' => null, 'via' => 'url', 'served' => []],
         ], $json['http']);
         putenv('AWS_PROFILE');
         $project->restore();
@@ -536,6 +536,48 @@ final class InfoCommandTest extends TestCase
         $tester = $project->tester(new InfoCommand(deployerFactory: fn () => throw new \LogicException('no AWS expected')));
         $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
         self::assertStringContainsString('"http": {}', $tester->getDisplay());
+        $project->restore();
+    }
+
+    public function test_a_via_domain_http_function_shows_where_it_is_served_and_its_function_url_as_iam_only(): void
+    {
+        $config = str_replace('->concurrency(48)', "->concurrency(48)->domain('shop.example.com')->http('status', routes: ['/_status', '/p/*'], via: 'domain')", ProjectFixture::standardConfig());
+        $project = new ProjectFixture($config);
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1', http: [
+            'status' => ['url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'error' => null],
+        ]);
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        $display = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('HTTP status https://shop.example.com/_status, https://shop.example.com/p/* (via domain; Function URL https://abc.lambda-url.us-east-1.on.aws/ is IAM-only) · /_status, /p/*', $display);
+
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        $json = json_decode($tester->getDisplay(), true);
+        self::assertSame('domain', $json['http']['status']['via']);
+        self::assertSame(['https://shop.example.com/_status', 'https://shop.example.com/p/*'], $json['http']['status']['served']);
+        self::assertSame('https://abc.lambda-url.us-east-1.on.aws/', $json['http']['status']['url']);
+        putenv('AWS_PROFILE');
+        $project->restore();
+    }
+
+    public function test_a_via_domain_http_function_shows_where_it_is_served_even_when_its_function_url_cannot_be_read(): void
+    {
+        $config = str_replace('->concurrency(48)', "->concurrency(48)->domain('shop.example.com')->http('status', routes: ['/_status'], via: 'domain')->http('other', routes: ['/o'], via: 'domain')", ProjectFixture::standardConfig());
+        $project = new ProjectFixture($config);
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1', http: [
+            'status' => ['url' => null, 'error' => 'AccessDeniedException'],
+            'other' => ['url' => null, 'error' => 'TooManyRequestsException'],
+        ]);
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        $display = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('HTTP status https://shop.example.com/_status (via domain; Function URL unknown: permission denied, lambda:GetFunctionUrlConfig) · /_status', $display);
+        self::assertStringContainsString('HTTP other https://shop.example.com/o (via domain; Function URL unknown: TooManyRequestsException) · /o', $display);
+        putenv('AWS_PROFILE');
         $project->restore();
     }
 
@@ -583,9 +625,9 @@ final class InfoCommandTest extends TestCase
         $tester->assertCommandIsSuccessful();
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         self::assertSame([
-            'reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'routes' => ['/api/usage', '/hooks/*'], 'memory' => 512, 'timeout' => 60, 'maxInstances' => 5],
-            'late' => ['function' => 'shop-production-http-late', 'url' => null, 'routes' => ['/late'], 'memory' => 1024, 'timeout' => 30, 'maxInstances' => null],
-            'locked' => ['function' => 'shop-production-http-locked', 'url' => null, 'routes' => ['/k'], 'memory' => 1024, 'timeout' => 30, 'maxInstances' => null, 'error' => 'AccessDeniedException'],
+            'reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/', 'routes' => ['/api/usage', '/hooks/*'], 'memory' => 512, 'timeout' => 60, 'maxInstances' => 5, 'via' => 'url', 'served' => []],
+            'late' => ['function' => 'shop-production-http-late', 'url' => null, 'routes' => ['/late'], 'memory' => 1024, 'timeout' => 30, 'maxInstances' => null, 'via' => 'url', 'served' => []],
+            'locked' => ['function' => 'shop-production-http-locked', 'url' => null, 'routes' => ['/k'], 'memory' => 1024, 'timeout' => 30, 'maxInstances' => null, 'via' => 'url', 'served' => [], 'error' => 'AccessDeniedException'],
         ], $json['http']);
         self::assertNotContains('describe', $deployer->calls);
         self::assertSame(['http reports', 'http late', 'http locked'], array_map(fn (array $i) => "{$i['kind']} {$i['name']}", array_values(array_filter($json['config'], fn (array $i) => $i['kind'] === 'http'))));

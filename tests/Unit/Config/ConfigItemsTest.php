@@ -101,7 +101,7 @@ final class ConfigItemsTest extends TestCase
     {
         $config = self::config(
             fn (Environment $e) => $e->vpc(['subnet-1'], ['sg-1'])->http('hooks', routes: ['/h/*'], timeout: 10, memory: 256, maxInstances: 2),
-            ['http' => ['reports' => ['routes' => ['/a', '/b/*'], 'adopt' => true], 'wide' => ['routes' => ['/w'], 'timeout' => 60, 'memory' => 2048, 'maxInstances' => 5]]],
+            ['http' => ['reports' => ['routes' => ['/a', '/b/*'], 'adopt' => true], 'wide' => ['routes' => ['/w'], 'timeout' => 60, 'memory' => 2048, 'maxInstances' => 5, 'via' => 'domain']]],
         );
 
         $items = ConfigItems::list($config);
@@ -109,9 +109,9 @@ final class ConfigItemsTest extends TestCase
         self::assertSame(['vpc', 'http', 'http', 'http'], array_column($items, 'kind'), 'after the existing kinds');
         self::assertSame(['hooks', 'reports', 'wide'], array_column(array_slice($items, 1), 'name'));
         $byKey = self::byKey($items);
-        self::assertSame(['source' => 'arco.php', 'options' => ['routes' => ['/h/*'], 'timeout' => 10, 'memory' => 256, 'maxInstances' => 2]], $byKey['http hooks']);
-        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/a', '/b/*'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => null]], $byKey['http reports']);
-        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/w'], 'timeout' => 60, 'memory' => 2048, 'maxInstances' => 5]], $byKey['http wide']);
+        self::assertSame(['source' => 'arco.php', 'options' => ['routes' => ['/h/*'], 'timeout' => 10, 'memory' => 256, 'maxInstances' => 2, 'via' => 'url']], $byKey['http hooks']);
+        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/a', '/b/*'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => null, 'via' => 'url']], $byKey['http reports']);
+        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/w'], 'timeout' => 60, 'memory' => 2048, 'maxInstances' => 5, 'via' => 'domain']], $byKey['http wide']);
     }
 
     public function test_an_http_function_resource_carries_its_entrys_source_and_options(): void
@@ -121,8 +121,8 @@ final class ConfigItemsTest extends TestCase
             ['http' => ['reports' => ['routes' => ['/a']]]],
         );
 
-        self::assertSame(['source' => 'arco.php', 'options' => ['routes' => ['/h/*'], 'timeout' => 10, 'memory' => 256, 'maxInstances' => 2]], self::forResource($config, 'lambda:function', 'shop-production-http-hooks', []));
-        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/a'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => null]], self::forResource($config, 'lambda:function', 'shop-production-http-reports', []));
+        self::assertSame(['source' => 'arco.php', 'options' => ['routes' => ['/h/*'], 'timeout' => 10, 'memory' => 256, 'maxInstances' => 2, 'via' => 'url']], self::forResource($config, 'lambda:function', 'shop-production-http-hooks', []));
+        self::assertSame(['source' => 'cloud', 'options' => ['routes' => ['/a'], 'timeout' => 30, 'memory' => 1024, 'maxInstances' => null, 'via' => 'url']], self::forResource($config, 'lambda:function', 'shop-production-http-reports', []));
         self::assertSame(['source' => null, 'options' => null], self::forResource($config, 'lambda:function', 'shop-production-http-gone', []), 'an entry that left the config');
     }
 

@@ -677,7 +677,7 @@ final class DeployPipelineTest extends TestCase
         $zip->addFromString('bin/frankenphp', 'ELF');
         $zip->addFromString('app/index.php', '<?php');
         foreach (array_diff(self::VENDOR_FILES, $without) as $file) {
-            $zip->addFromString("app/$file", $file === self::PROVIDER ? $provider : '<?php');
+            $zip->addFromString("app/$file", $file === self::PROVIDER ? $provider : ($file === self::HTTP_FILE ? '<?php // trustedProxy' : '<?php'));
         }
         $zip->close();
         $hash = str_repeat('e', 64);
@@ -1636,6 +1636,56 @@ final class DeployPipelineTest extends TestCase
         self::assertSame([], $deployer->calls, 'before checkOwnership and any AWS change');
     }
 
+    /** @param list<string> $routes */
+    private function viaDomainConfig(array $routes): AppConfig
+    {
+        return ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->http('usage', routes: $routes, via: 'domain')
+                ->environment('production', fn (Environment $e) => $e->domain('arco.acmeapp.io'))
+                ->toArray(),
+            'production',
+        );
+    }
+
+    public function test_a_via_domain_route_on_a_cached_path_is_refused_before_any_change(): void
+    {
+        $preset = new class extends PlainPhpPreset {
+            public function cachedPaths(): array { return ['/build/*']; }
+        };
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->pipeline()->deployPackage($this->viaDomainConfig(['/build/*']), $preset, self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected config.http_route_cached');
+        } catch (DeployException $e) {
+            self::assertSame('config.http_route_cached', $e->key);
+            self::assertSame(['route' => '/build/*', 'name' => 'usage', 'path' => '/build/*'], $e->params);
+        }
+        self::assertSame([], $deployer->calls, 'before checkOwnership and any AWS change');
+    }
+
+    public function test_via_domain_patterns_and_cached_paths_must_fit_the_distribution_before_any_change(): void
+    {
+        $preset = new class extends PlainPhpPreset {
+            public function cachedPaths(): array { return ['/build/*', '/img/*']; }
+        };
+        $routes = array_map(static fn (int $i): string => "/r$i", range(1, 37)); // 74 patterns + 2 cached paths
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->pipeline()->deployPackage($this->viaDomainConfig($routes), $preset, self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected config.http_via_domain_too_many_routes');
+        } catch (DeployException $e) {
+            self::assertSame('config.http_via_domain_too_many_routes', $e->key);
+            self::assertSame(['count' => 76, 'max' => 75], $e->params);
+        }
+        self::assertSame([], $deployer->calls);
+
+        $deployer = new FakeDeployer('rev-1');
+        $this->pipeline()->deployPackage($this->viaDomainConfig(array_slice($routes, 0, 36)), $preset, self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+        self::assertNotSame([], $deployer->calls, '72 + 2 fit');
+    }
+
     public function test_http_functions_need_the_loop_class_before_any_change(): void
     {
         $deployer = new FakeDeployer('rev-1');
@@ -1664,9 +1714,9 @@ final class DeployPipelineTest extends TestCase
     public function test_queues_need_a_package_with_arco_laravel_and_the_aws_sdk_before_any_change(): void
     {
         foreach ([
-            [[self::QUEUE_FILES[0]], 'multiapi/arco-laravel:^0.28'],
+            [[self::QUEUE_FILES[0]], 'multiapi/arco-laravel:^0.29'],
             [[self::QUEUE_FILES[1]], 'aws/aws-sdk-php'],
-            [self::QUEUE_FILES, 'multiapi/arco-laravel:^0.28 aws/aws-sdk-php'],
+            [self::QUEUE_FILES, 'multiapi/arco-laravel:^0.29 aws/aws-sdk-php'],
         ] as [$without, $packages]) {
             $deployer = new FakeDeployer('rev-1');
             try {
@@ -1706,17 +1756,17 @@ final class DeployPipelineTest extends TestCase
         foreach ([
             [$storage, [self::FLYSYSTEM_S3], self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0', '- league/flysystem-aws-s3-v3:^3.0 (storage())'],
             [$storage, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (storage())'],
-            [$storage, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.28', '- multiapi/arco-laravel:^0.28 (storage())'],
+            [$storage, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.29', '- multiapi/arco-laravel:^0.29 (storage())'],
             [$cache, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (cache())'],
             [fn (App $app) => $app->cache(existing: 'Legacy'), [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (cache())'],
             [$failed, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (failedJobsTable())'],
-            [$failed, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.28', '- multiapi/arco-laravel:^0.28 (failedJobsTable())'],
-            [$failed, [self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.28', '- multiapi/arco-laravel:^0.28 (failedJobsTable())'],
-            [$all, self::VENDOR_FILES, self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.28',
-                "- league/flysystem-aws-s3-v3:^3.0 (storage())\n- aws/aws-sdk-php (storage(), cache(), failedJobsTable())\n- multiapi/arco-laravel:^0.28 (storage(), failedJobsTable())"],
+            [$failed, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.29', '- multiapi/arco-laravel:^0.29 (failedJobsTable())'],
+            [$failed, [self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.29', '- multiapi/arco-laravel:^0.29 (failedJobsTable())'],
+            [$all, self::VENDOR_FILES, self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.29',
+                "- league/flysystem-aws-s3-v3:^3.0 (storage())\n- aws/aws-sdk-php (storage(), cache(), failedJobsTable())\n- multiapi/arco-laravel:^0.29 (storage(), failedJobsTable())"],
             // one arco-laravel requirement for every feature that needs it.
-            [fn (App $app) => $app->queue('emails')->storage('uploads'), [self::QUEUE_FILES[0], self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.28', '- multiapi/arco-laravel:^0.28 (queue(), storage())'],
-            [fn (App $app) => $app->queue('emails')->storage('uploads'), [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.28', '- multiapi/arco-laravel:^0.28 (storage())'],
+            [fn (App $app) => $app->queue('emails')->storage('uploads'), [self::QUEUE_FILES[0], self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.29', '- multiapi/arco-laravel:^0.29 (queue(), storage())'],
+            [fn (App $app) => $app->queue('emails')->storage('uploads'), [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.29', '- multiapi/arco-laravel:^0.29 (storage())'],
         ] as $i => [$build, $without, $provider, $packages, $list]) {
             $deployer = new FakeDeployer('rev-1');
             try {

@@ -15,7 +15,8 @@ use Throwable;
 /**
  * The loop of an HTTP function: Laravel boots once per execution environment (in web mode, as public/index.php
  * does, not through artisan) and every invocation, a Lambda Function URL event, runs through the app's HTTP kernel.
- * Only the listed routes reach the app. Arco's http runtime starts it (runtime/http-loop.php).
+ * Only the listed routes reach the app, except behind CloudFront, where its behaviors decide what arrives. `$trustedProxy` (a function only CloudFront reaches) reads the viewer's host
+ * and address from the headers CloudFront sets, see FunctionUrlEvent. Arco's http runtime starts it (runtime/http-loop.php).
  */
 final class LambdaHttpLoop
 {
@@ -33,6 +34,7 @@ final class LambdaHttpLoop
         private readonly RuntimeApiClient $api,
         private readonly array $routes,
         private readonly ?Telemetry $telemetry = null,
+        private readonly bool $trustedProxy = false,
     ) {
         $locale = $app->getLocale();
         $this->locale = $locale !== '' ? $locale : null;
@@ -74,7 +76,8 @@ final class LambdaHttpLoop
     {
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
         $path = rawurldecode(FunctionUrlEvent::path($event));
-        if (RouteMatcher::matches([self::CHECK_PATH], $path) || ! RouteMatcher::matches($this->routes, $path)) {
+        // Behind CloudFront (`$trustedProxy`) its behaviors are the route gate: whatever arrives through the domain goes to the app.
+        if (RouteMatcher::matches([self::CHECK_PATH], $path) || (! $this->trustedProxy && ! RouteMatcher::matches($this->routes, $path))) {
             return ['statusCode' => 404, 'headers' => ['x-arco-http' => 'not-served'], 'body' => '', 'isBase64Encoded' => false];
         }
 
@@ -82,7 +85,7 @@ final class LambdaHttpLoop
         $request = null;
         try {
             try {
-                $request = FunctionUrlEvent::toRequest($event);
+                $request = FunctionUrlEvent::toRequest($event, $this->trustedProxy);
                 $response = $kernel->handle($request);
                 $payload = FunctionUrlResponse::fromResponse($response);
             } catch (Throwable $e) {

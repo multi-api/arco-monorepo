@@ -10,11 +10,18 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
  * public/index.php. The caller's X-Forwarded-* and Forwarded headers are dropped: a Function URL is public, so
  * the client address, scheme, port and host come from what Lambda saw (the event: `requestContext.domainName`, the
  * `host` header only when that is absent), never from what the caller claims.
+ *
+ * With `$trustedProxy` (a function only CloudFront can reach, `ARCO_HTTP_BEHIND_CLOUDFRONT=1`) the host comes from
+ * `X-Forwarded-Host` (Arco's viewer-request function overwrites it with the viewer host) and the client address from
+ * `CloudFront-Viewer-Address` (`ip:port`), each falling back to the event's value when absent or invalid. The
+ * caller's `X-Forwarded-For`, `-Proto`, `-Port` and `Forwarded` are still dropped; the `CloudFront-*` headers stay
+ * in the request, as CloudFront set them. Without a trusted proxy every `CloudFront-*` header is dropped as well:
+ * with nothing of CloudFront in front, a caller could forge them.
  */
 final class FunctionUrlEvent
 {
     /** @param array<array-key, mixed> $event */
-    public static function toRequest(array $event): Request
+    public static function toRequest(array $event, bool $trustedProxy = false): Request
     {
         $context = self::array($event['requestContext'] ?? null);
         $http = self::array($context['http'] ?? null);
@@ -30,6 +37,14 @@ final class FunctionUrlEvent
         // The domain Lambda received the request on, not the caller's Host header (which it could set to anything).
         $host = self::string($context['domainName'] ?? null, $headers['host'] ?? 'localhost');
         $sourceIp = self::string($http['sourceIp'] ?? null, '127.0.0.1');
+        if ($trustedProxy) {
+            $forwardedHost = $headers['x-forwarded-host'] ?? '';
+            // A host is a name with an optional port: nothing that could break the URL the app builds from it.
+            if ($forwardedHost !== '' && preg_match('/^[A-Za-z0-9.\-]+(:[0-9]{1,5})?$/D', $forwardedHost) === 1) {
+                $host = $forwardedHost;
+            }
+            $sourceIp = self::viewerIp($headers['cloudfront-viewer-address'] ?? '') ?? $sourceIp;
+        }
 
         $body = self::string($event['body'] ?? null, '');
         if (($event['isBase64Encoded'] ?? false) === true) {
@@ -49,7 +64,7 @@ final class FunctionUrlEvent
             'HTTP_X_FORWARDED_HOST' => $host,
         ];
         foreach ($headers as $name => $value) {
-            if ($name === 'host' || $name === 'forwarded' || str_starts_with($name, 'x-forwarded-') || $name === 'content-length' || preg_match('/^[a-z0-9-]+$/D', $name) !== 1) {
+            if ($name === 'host' || $name === 'forwarded' || str_starts_with($name, 'x-forwarded-') || (! $trustedProxy && str_starts_with($name, 'cloudfront-')) || $name === 'content-length' || preg_match('/^[a-z0-9-]+$/D', $name) !== 1) {
                 continue;
             }
             $key = strtoupper(str_replace('-', '_', $name));
@@ -98,6 +113,27 @@ final class FunctionUrlEvent
         }
 
         return new Request($get, $post, [], $cookies, $files, $server, $body);
+    }
+
+    /**
+     * The IP of a `CloudFront-Viewer-Address` value: `203.0.113.7:443`, `2001:db8::1:443` (what CloudFront sends for
+     * IPv6: unbracketed, port after the last colon) or `[2001:db8::1]:443`. Null when it is not an IP and a port.
+     */
+    private static function viewerIp(string $value): ?string
+    {
+        $value = trim($value);
+        $colon = strrpos($value, ':');
+        if ($colon === false) {
+            return null;
+        }
+        $ip = substr($value, 0, $colon);
+        if (str_starts_with($ip, '[') && str_ends_with($ip, ']')) {
+            $ip = substr($ip, 1, -1);
+        }
+        if (preg_match('/^[0-9]{1,5}$/D', substr($value, $colon + 1)) !== 1) {
+            return null;
+        }
+        return filter_var($ip, FILTER_VALIDATE_IP) === false ? null : $ip;
     }
 
     /**
