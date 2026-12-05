@@ -133,9 +133,21 @@ final class HttpFunctions
         try {
             $error = $this->precheck($name, $version);
             if ($error === null) {
-                $this->function->point($name, $version);
-                $moved = true;
-                $url = $this->ensureUrl($name, $created, $viaDomain ? 'AWS_IAM' : 'NONE');
+                if ($viaDomain) {
+                    // A version that trusts CloudFront (ARCO_HTTP_BEHIND_CLOUDFRONT) must never serve a public URL: an existing
+                    // URL is made AWS_IAM before the alias moves; a new one can only be made once the alias exists, and is IAM.
+                    $current = $this->readUrl($name);
+                    if ($current !== null) {
+                        $url = $this->ensureUrl($name, $created, 'AWS_IAM', $current);
+                    }
+                    $this->function->point($name, $version);
+                    $moved = true;
+                    $url ??= $this->ensureUrl($name, $created, 'AWS_IAM', null);
+                } else {
+                    $this->function->point($name, $version);
+                    $moved = true;
+                    $url = $this->ensureUrl($name, $created, 'NONE', $this->readUrl($name));
+                }
                 if (! $viaDomain && $created['flipped'] === 'AWS_IAM') {
                     $this->wasIam[$name] = true;
                 }
@@ -156,23 +168,26 @@ final class HttpFunctions
         if ($error !== null || $url === null) {
             $cleanup = null;
             try {
+                // A URL this call flipped from NONE to AWS_IAM goes back to NONE in undo(): the alias must be back on the
+                // version that was public before that, never the new one (it trusts CloudFront) on a public URL.
+                $rollbackFirst = $created['flipped'] === 'NONE';
+                $rollback = $rollbackFirst ? $this->rollBack($name, $moved, $previous) : null;
                 $cleanup = $this->undo($name, $created);
-                if ($moved && $previous !== null) {
-                    try {
-                        $this->function->point($name, $previous);
-                    } catch (Throwable $rollback) {
-                        if ($cleanup === null) {
-                            throw $rollback;
-                        }
-                        // Both failed: neither may be lost, the URL may still be public and the alias is on the new version.
-                        throw DeployException::make('deploy.http_cleanup_and_rollback_failed', [
-                            'name' => $http->name,
-                            'function' => $name,
-                            'previous' => $previous,
-                            'cleanup' => Aws::string($cleanup->getAwsErrorMessage()) ?? $cleanup->getMessage(),
-                            'rollback' => $rollback instanceof AwsException ? (Aws::string($rollback->getAwsErrorMessage()) ?? $rollback->getMessage()) : $rollback->getMessage(),
-                        ], $rollback);
+                if (! $rollbackFirst) {
+                    $rollback = $this->rollBack($name, $moved, $previous);
+                }
+                if ($rollback !== null) {
+                    if ($cleanup === null) {
+                        throw $rollback;
                     }
+                    // Both failed: neither may be lost, the URL may still be public and the alias is on the new version.
+                    throw DeployException::make('deploy.http_cleanup_and_rollback_failed', [
+                        'name' => $http->name,
+                        'function' => $name,
+                        'previous' => $previous ?? '',
+                        'cleanup' => Aws::string($cleanup->getAwsErrorMessage()) ?? $cleanup->getMessage(),
+                        'rollback' => $rollback instanceof AwsException ? (Aws::string($rollback->getAwsErrorMessage()) ?? $rollback->getMessage()) : $rollback->getMessage(),
+                    ], $rollback);
                 }
             } finally {
                 $onStep('deploy.http_failed', ['name' => $http->name, 'function' => $name, 'error' => $error ?? '']);
@@ -195,6 +210,20 @@ final class HttpFunctions
         }
         $onStep('deploy.http_ready', ['name' => $http->name, 'function' => $name, 'version' => $version, 'url' => $url]);
         return $url;
+    }
+
+    /** Puts the alias back on $previous when this call moved it; returns the failure instead of throwing. */
+    private function rollBack(string $function, bool $moved, ?string $previous): ?Throwable
+    {
+        if (! $moved || $previous === null) {
+            return null;
+        }
+        try {
+            $this->function->point($function, $previous);
+        } catch (Throwable $e) {
+            return $e;
+        }
+        return null;
     }
 
     /**
@@ -263,21 +292,32 @@ final class HttpFunctions
     }
 
     /**
-     * Creates the URL on the live alias, or corrects its auth type; a URL that is right is not written.
+     * The live alias's URL configuration, or null when it does not exist.
      *
-     * @param Created $created
+     * @return array<array-key, mixed>|null
      */
-    private function ensureUrl(string $function, array &$created, string $auth): string
+    private function readUrl(string $function): ?array
     {
-        $args = ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS];
         try {
-            $current = Aws::call($this->lambda, 'GetFunctionUrlConfig', $args);
+            $current = Aws::call($this->lambda, 'GetFunctionUrlConfig', ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS]);
         } catch (LambdaException $e) {
             if ($e->getAwsErrorCode() !== 'ResourceNotFoundException') {
                 throw $e;
             }
-            $current = null;
+            return null;
         }
+        return $current;
+    }
+
+    /**
+     * Creates the URL on the live alias, or corrects its auth type; a URL that is right is not written.
+     *
+     * @param Created $created
+     * @param array<array-key, mixed>|null $current what readUrl() found
+     */
+    private function ensureUrl(string $function, array &$created, string $auth, ?array $current): string
+    {
+        $args = ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS];
         if ($current === null) {
             $made = Aws::call($this->lambda, 'CreateFunctionUrlConfig', $args + ['AuthType' => $auth]);
             $created['url'] = true;

@@ -56,6 +56,16 @@ final class PackageRequirementsTest extends TestCase
         self::assertArrayNotHasKey("http(via: 'domain')", PackageRequirements::forConfig($url));
     }
 
+    public function test_the_via_domain_marker_is_in_the_real_loop_file(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->domain('shop.example.com')->http('status', routes: ['/s'], via: 'domain')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        [, , $marker] = PackageRequirements::forConfig($config)["http(via: 'domain')"][0];
+        self::assertNotNull($marker);
+        $file = dirname(__DIR__, 3) . '/packages/arco-laravel/src/Http/LambdaHttpLoop.php';
+        self::assertFileExists($file);
+        self::assertStringContainsString($marker, (string) file_get_contents($file));
+    }
+
     public function test_paths_are_relative_to_the_app_root(): void
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->queue('jobs')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');

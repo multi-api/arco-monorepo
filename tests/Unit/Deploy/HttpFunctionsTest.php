@@ -508,8 +508,8 @@ final class HttpFunctionsTest extends TestCase
     {
         $this->aws->handler->append(
             self::pass(),
-            new Result(), // UpdateAlias
             AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(), // UpdateAlias: a new URL needs the alias first
             new Result(['FunctionUrl' => self::URL]),
             AwsMocks::error(LambdaException::class, 'GetPolicy', 'ResourceNotFoundException', 404),
             new Result(), new Result(), new Result(), new Result(), // AddPermission x4
@@ -520,7 +520,7 @@ final class HttpFunctionsTest extends TestCase
 
         self::assertSame(self::URL, $this->activate(self::domain(), '8', null, [self::ARN_A, self::ARN_B]));
 
-        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'AddPermission', 'AddPermission', 'GetPolicy', 'GetFunctionConcurrency'], $this->aws->calls);
+        self::assertSame(['Invoke', 'GetFunctionUrlConfig', 'UpdateAlias', 'CreateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'AddPermission', 'AddPermission', 'GetPolicy', 'GetFunctionConcurrency'], $this->aws->calls);
         self::assertSame('AWS_IAM', $this->params(3)['AuthType']);
         $base = ['FunctionName' => self::FUNCTION, 'Qualifier' => 'live', 'Principal' => 'cloudfront.amazonaws.com', 'SourceArn' => self::ARN_A];
         self::assertSame($base + ['StatementId' => 'ArcoHttpCloudFrontUrl-EDFDVBD6EXAMPLE', 'Action' => 'lambda:InvokeFunctionUrl', 'FunctionUrlAuthType' => 'AWS_IAM'], $this->params(5));
@@ -538,9 +538,9 @@ final class HttpFunctionsTest extends TestCase
     {
         $this->aws->handler->append(
             self::pass(),
-            new Result(),
             new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
-            new Result(['FunctionUrl' => self::URL]), // UpdateFunctionUrlConfig
+            new Result(['FunctionUrl' => self::URL]), // UpdateFunctionUrlConfig: before the alias moves
+            new Result(), // UpdateAlias
             new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
             new Result(), new Result(), // AddPermission x2
             new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"},{"Sid":"Foreign"}]}']),
@@ -551,8 +551,8 @@ final class HttpFunctionsTest extends TestCase
 
         $this->activate(self::domain(), '8', '7', [self::ARN_A]);
 
-        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'GetPolicy', 'RemovePermission', 'RemovePermission', 'GetFunctionConcurrency'], $this->aws->calls);
-        self::assertSame('AWS_IAM', $this->params(3)['AuthType']);
+        self::assertSame(['Invoke', 'GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'UpdateAlias', 'GetPolicy', 'AddPermission', 'AddPermission', 'GetPolicy', 'RemovePermission', 'RemovePermission', 'GetFunctionConcurrency'], $this->aws->calls);
+        self::assertSame('AWS_IAM', $this->params(2)['AuthType']);
         self::assertSame('ArcoHttpUrl', $this->params(8)['StatementId']);
         self::assertSame('ArcoHttpInvoke', $this->params(9)['StatementId']);
     }
@@ -561,8 +561,8 @@ final class HttpFunctionsTest extends TestCase
     {
         $this->aws->handler->append(
             self::pass(),
-            new Result(),
             AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(),
             new Result(['FunctionUrl' => self::URL]),
             AwsMocks::error(LambdaException::class, 'GetPolicy', 'ResourceNotFoundException', 404),
             new Result(),
@@ -571,7 +571,7 @@ final class HttpFunctionsTest extends TestCase
 
         $this->activate(self::domain(), '8', null);
 
-        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'GetFunctionConcurrency'], $this->aws->calls);
+        self::assertSame(['Invoke', 'GetFunctionUrlConfig', 'UpdateAlias', 'CreateFunctionUrlConfig', 'GetPolicy', 'GetFunctionConcurrency'], $this->aws->calls);
         self::assertSame('deploy.http_ready', $this->steps[0][0]);
     }
 
@@ -579,13 +579,13 @@ final class HttpFunctionsTest extends TestCase
     {
         $this->aws->handler->append(
             self::pass(),
-            new Result(),
             new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
             new Result(['FunctionUrl' => self::URL]),
+            new Result(), // UpdateAlias
             new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
             new Result(), new Result(), // AddPermission x2
-            new Result(), new Result(), new Result(), // undo: RemovePermission x2, UpdateFunctionUrlConfig
-            new Result(), // rollback UpdateAlias
+            new Result(), // rollback UpdateAlias: before the URL goes back to NONE
+            new Result(), new Result(), new Result(), // undo: UpdateFunctionUrlConfig, RemovePermission x2
         );
         for ($i = 0; $i < 10; $i++) {
             $this->http->append(new Response(403));
@@ -594,8 +594,11 @@ final class HttpFunctionsTest extends TestCase
         self::assertNull($this->activate(self::domain(), '8', '7', [self::ARN_A]));
 
         $calls = $this->aws->calls;
-        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'UpdateFunctionUrlConfig', 'RemovePermission', 'RemovePermission', 'UpdateAlias'], [$calls[0], $calls[1], $calls[2], $calls[3], $calls[4], $calls[5], $calls[6], $calls[7], $calls[8], $calls[9], $calls[10]]);
-        self::assertSame('NONE', $this->params(7)['AuthType']);
+        self::assertSame(['Invoke', 'GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'UpdateAlias', 'GetPolicy', 'AddPermission', 'AddPermission', 'UpdateAlias', 'UpdateFunctionUrlConfig', 'RemovePermission', 'RemovePermission'], $calls);
+        self::assertSame('AWS_IAM', $this->params(2)['AuthType']);
+        self::assertSame('8', $this->params(3)['FunctionVersion']);
+        self::assertSame('7', $this->params(7)['FunctionVersion']);
+        self::assertSame('NONE', $this->params(8)['AuthType']);
         self::assertSame('deploy.http_failed', $this->steps[0][0]);
         self::assertCount(1, $this->steps);
     }
@@ -604,8 +607,8 @@ final class HttpFunctionsTest extends TestCase
     {
         $this->aws->handler->append(
             self::pass(),
-            new Result(),
             new Result(['FunctionUrl' => self::URL, 'AuthType' => 'AWS_IAM']),
+            new Result(),
             new Result(['Policy' => '{"Statement":[]}']),
             new Result(), new Result(), // AddPermission x2
             new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),

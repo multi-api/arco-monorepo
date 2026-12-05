@@ -103,6 +103,25 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame([], $this->test->hits);
     }
 
+    public function test_behind_cloudfront_an_unlisted_path_reaches_the_app(): void
+    {
+        // The routes only shape the CloudFront behaviors; the function serves whatever arrives through the domain.
+        $response = $this->handleBehindCloudFront(self::event('GET', '/other'));
+
+        self::assertSame(200, $response['statusCode']);
+        self::assertArrayNotHasKey('x-arco-http', $response['headers']);
+        self::assertSame(['/other'], $this->test->hits);
+    }
+
+    public function test_behind_cloudfront_the_check_path_is_still_not_served(): void
+    {
+        $response = $this->handleBehindCloudFront(self::event('GET', '/.arco-http-check'));
+
+        self::assertSame(404, $response['statusCode']);
+        self::assertSame('not-served', $response['headers']['x-arco-http']);
+        self::assertSame([], $this->test->hits);
+    }
+
     public function test_the_check_path_is_not_served(): void
     {
         $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/*']);
