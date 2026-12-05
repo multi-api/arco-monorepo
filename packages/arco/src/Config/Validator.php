@@ -45,7 +45,7 @@ final class Validator
     public const MAX_DOMAINS = 10;
 
     /** CloudFront's default quota of cache behaviors per distribution. */
-    private const MAX_HTTP_VIA_DOMAIN_PATTERNS = 25;
+    public const MAX_HTTP_VIA_DOMAIN_PATTERNS = 25;
     /** The worker keeps 3 s to answer for its batch and skips a job with less than 4 s left: below 10 s jobs barely run. */
     public const MIN_QUEUE_TIMEOUT = 10;
     /** Minutes between schedule:run invocations: the divisors of an hour that an EventBridge rate or cron expresses. */

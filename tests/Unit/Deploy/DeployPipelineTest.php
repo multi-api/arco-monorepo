@@ -677,7 +677,7 @@ final class DeployPipelineTest extends TestCase
         $zip->addFromString('bin/frankenphp', 'ELF');
         $zip->addFromString('app/index.php', '<?php');
         foreach (array_diff(self::VENDOR_FILES, $without) as $file) {
-            $zip->addFromString("app/$file", $file === self::PROVIDER ? $provider : '<?php');
+            $zip->addFromString("app/$file", $file === self::PROVIDER ? $provider : ($file === self::HTTP_FILE ? '<?php // trustedProxy' : '<?php'));
         }
         $zip->close();
         $hash = str_repeat('e', 64);
@@ -1634,6 +1634,56 @@ final class DeployPipelineTest extends TestCase
             self::assertSame(['max' => (int) round(ConsoleFunction::MAX_UNZIPPED_BYTES / 1048576)], $e->params);
         }
         self::assertSame([], $deployer->calls, 'before checkOwnership and any AWS change');
+    }
+
+    /** @param list<string> $routes */
+    private function viaDomainConfig(array $routes): AppConfig
+    {
+        return ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->http('usage', routes: $routes, via: 'domain')
+                ->environment('production', fn (Environment $e) => $e->domain('arco.acmeapp.io'))
+                ->toArray(),
+            'production',
+        );
+    }
+
+    public function test_a_via_domain_route_on_a_cached_path_is_refused_before_any_change(): void
+    {
+        $preset = new class extends PlainPhpPreset {
+            public function cachedPaths(): array { return ['/build/*']; }
+        };
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->pipeline()->deployPackage($this->viaDomainConfig(['/build/*']), $preset, self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected config.http_route_cached');
+        } catch (DeployException $e) {
+            self::assertSame('config.http_route_cached', $e->key);
+            self::assertSame(['route' => '/build/*', 'name' => 'usage', 'path' => '/build/*'], $e->params);
+        }
+        self::assertSame([], $deployer->calls, 'before checkOwnership and any AWS change');
+    }
+
+    public function test_via_domain_patterns_and_cached_paths_must_fit_the_distribution_before_any_change(): void
+    {
+        $preset = new class extends PlainPhpPreset {
+            public function cachedPaths(): array { return ['/build/*', '/img/*']; }
+        };
+        $routes = array_map(static fn (int $i): string => "/r$i", range(1, 12)); // 24 patterns + 2 cached paths
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->pipeline()->deployPackage($this->viaDomainConfig($routes), $preset, self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected config.http_via_domain_too_many_routes');
+        } catch (DeployException $e) {
+            self::assertSame('config.http_via_domain_too_many_routes', $e->key);
+            self::assertSame(['count' => 26, 'max' => 25], $e->params);
+        }
+        self::assertSame([], $deployer->calls);
+
+        $deployer = new FakeDeployer('rev-1');
+        $this->pipeline()->deployPackage($this->viaDomainConfig(array_slice($routes, 0, 11)), $preset, self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+        self::assertNotSame([], $deployer->calls, '22 + 2 fit');
     }
 
     public function test_http_functions_need_the_loop_class_before_any_change(): void

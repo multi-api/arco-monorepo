@@ -131,7 +131,7 @@ final class DomainStack
      * The origins and routes of the HTTP functions served through the domain (`via: 'domain'`): one origin
      * `http-<name>` per function (its Function URL host), and a behavior per path pattern of its routes.
      *
-     * @param array<string, string> $urls function name => Function URL host
+     * @param array<string, string> $urls function name => Function URL host; a via-domain function without an entry gets no origin
      * @return array{list<StackOrigin>, list<StackRoute>}
      */
     public static function httpOrigins(AppConfig $config, array $urls): array
@@ -139,7 +139,11 @@ final class DomainStack
         $origins = [];
         $routes = [];
         foreach ($config->httpViaDomain() as $http) {
-            $host = $urls[$http->name] ?? throw new \LogicException("No Function URL for the HTTP function {$http->name}");
+            $host = $urls[$http->name] ?? null;
+            if ($host === null) {
+                // No working URL (a function that failed its check, or does not exist): never routed to.
+                continue;
+            }
             $id = 'http-' . $http->name;
             $origins[] = new StackOrigin($id, $host, StackOrigin::LAMBDA_URL, min($http->timeout + 2, 60));
             foreach (HttpRoutes::pathPatterns($http->routes) as $pattern) {

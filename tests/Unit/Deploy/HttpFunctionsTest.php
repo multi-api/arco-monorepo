@@ -649,6 +649,54 @@ final class HttpFunctionsTest extends TestCase
         self::assertSame('ArcoHttpCloudFrontInvoke-E1', $this->params(2)['StatementId']);
     }
 
+    public function test_reconcile_drops_the_statements_of_a_distribution_that_is_gone_and_keeps_the_rest(): void
+    {
+        $this->aws->handler->append(
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpCloudFrontUrl-EOLD"},{"Sid":"ArcoHttpCloudFrontInvoke-EOLD"},{"Sid":"ArcoHttpCloudFrontUrl-EDFDVBD6EXAMPLE"},{"Sid":"ArcoHttpCloudFrontInvoke-EDFDVBD6EXAMPLE"},{"Sid":"Foreign"},{"Sid":"ArcoHttpUrl"}]}']),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpCloudFrontUrl-EOLD"},{"Sid":"ArcoHttpCloudFrontInvoke-EOLD"},{"Sid":"ArcoHttpCloudFrontUrl-EDFDVBD6EXAMPLE"},{"Sid":"ArcoHttpCloudFrontInvoke-EDFDVBD6EXAMPLE"},{"Sid":"Foreign"},{"Sid":"ArcoHttpUrl"}]}']),
+            new Result(), new Result(),
+        );
+
+        $this->functions()->reconcileCloudFront($this->config(), self::domain(), [self::ARN_A]);
+
+        self::assertSame(['GetPolicy', 'GetPolicy', 'RemovePermission', 'RemovePermission'], $this->aws->calls, 'nothing missing to add; only the old distribution goes');
+        self::assertSame(['ArcoHttpCloudFrontUrl-EOLD', 'ArcoHttpCloudFrontInvoke-EOLD'], [$this->params(2)['StatementId'], $this->params(3)['StatementId']]);
+    }
+
+    public function test_reconcile_adds_what_is_missing_for_the_current_distributions(): void
+    {
+        $this->aws->handler->append(
+            new Result(['Policy' => '{"Statement":[]}']), new Result(), new Result(),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpCloudFrontUrl-EDFDVBD6EXAMPLE"},{"Sid":"ArcoHttpCloudFrontInvoke-EDFDVBD6EXAMPLE"}]}']),
+        );
+
+        $this->functions()->reconcileCloudFront($this->config(), self::domain(), [self::ARN_A]);
+
+        self::assertSame(['GetPolicy', 'AddPermission', 'AddPermission', 'GetPolicy'], $this->aws->calls);
+    }
+
+    public function test_a_malformed_distribution_arn_is_refused_before_any_change(): void
+    {
+        try {
+            $this->functions()->reconcileCloudFront($this->config(), self::domain(), [self::ARN_A, 'arn:aws:cloudfront::1:distribution']);
+            self::fail('expected a LogicException');
+        } catch (\LogicException $e) {
+            self::assertSame('Not a CloudFront distribution ARN: arn:aws:cloudfront::1:distribution', $e->getMessage());
+        }
+        self::assertSame([], $this->aws->calls, 'no read, no permission added or removed');
+    }
+
+    public function test_url_auth_reads_the_url_and_its_auth_type(): void
+    {
+        $this->aws->handler->append(
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'AWS_IAM']),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+        );
+
+        self::assertSame(['url' => self::URL, 'auth' => 'AWS_IAM'], $this->functions()->urlAuth(self::FUNCTION));
+        self::assertNull($this->functions()->urlAuth(self::FUNCTION));
+    }
+
     public function test_make_public_sets_the_url_to_none_and_adds_the_public_statements(): void
     {
         $this->aws->handler->append(

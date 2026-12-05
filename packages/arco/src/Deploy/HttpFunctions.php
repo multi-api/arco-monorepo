@@ -314,9 +314,10 @@ final class HttpFunctions
         if ($distributionArns === []) {
             return;
         }
+        $ids = array_map(self::distributionId(...), $distributionArns);
         $have = $this->statementIds($function);
-        foreach ($distributionArns as $arn) {
-            $id = substr($arn, (int) strrpos($arn, '/') + 1);
+        foreach ($distributionArns as $index => $arn) {
+            $id = $ids[$index];
             $base = ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'Principal' => 'cloudfront.amazonaws.com', 'SourceArn' => $arn];
             $url = self::SID_CLOUDFRONT_URL . '-' . $id;
             if (! in_array($url, $have, true)) {
@@ -356,6 +357,57 @@ final class HttpFunctions
     {
         $created = ['url' => false, 'flipped' => null, 'sids' => [], 'restore' => []];
         $this->linkStatements($config->httpFunctionName($http->name), $distributionArns, $created);
+    }
+
+    /**
+     * Makes the CloudFront statements match $distributionArns: the missing ones are added, and the ones of a
+     * distribution that is not among them any more (a replaced or removed stack) are removed. Only Arco's own
+     * ArcoHttpCloudFront* ids are ever removed.
+     *
+     * @param list<string> $distributionArns
+     */
+    public function reconcileCloudFront(AppConfig $config, HttpConfig $http, array $distributionArns): void
+    {
+        $keep = array_map(self::distributionId(...), $distributionArns);
+        $this->linkCloudFront($config, $http, $distributionArns);
+        $function = $config->httpFunctionName($http->name);
+        foreach ($this->statementIds($function) as $sid) {
+            if (! str_starts_with($sid, self::SID_CLOUDFRONT_PREFIX)) {
+                continue;
+            }
+            $id = preg_match('/^' . self::SID_CLOUDFRONT_PREFIX . '(?:Url|Invoke)-(.+)$/D', $sid, $match) === 1 ? $match[1] : null;
+            if ($id === null || ! in_array($id, $keep, true)) {
+                $this->tolerateMissing(fn () => $this->lambda->removePermission(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => $sid]));
+            }
+        }
+    }
+
+    /** The id of the distribution an ARN names; anything else is a bug in the caller, never guessed at. */
+    private static function distributionId(string $arn): string
+    {
+        if (preg_match('/^arn:[^:]+:cloudfront::\d{12}:distribution\/([A-Z0-9]+)$/D', $arn, $match) !== 1) {
+            throw new \LogicException("Not a CloudFront distribution ARN: $arn");
+        }
+        return $match[1];
+    }
+
+    /**
+     * The Function URL and auth type of the live alias, or null when the function or its URL does not exist.
+     *
+     * @return array{url: string, auth: string}|null
+     */
+    public function urlAuth(string $function): ?array
+    {
+        try {
+            $current = Aws::call($this->lambda, 'GetFunctionUrlConfig', ['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS]);
+        } catch (LambdaException $e) {
+            if ($e->getAwsErrorCode() === 'ResourceNotFoundException') {
+                return null;
+            }
+            throw $e;
+        }
+        $url = Aws::string($current['FunctionUrl'] ?? null);
+        return $url === null ? null : ['url' => $url, 'auth' => Aws::string($current['AuthType'] ?? null) ?? 'NONE'];
     }
 
     /** Removes the CloudFront statements (every ArcoHttpCloudFront* id); a missing one or a missing function is fine. */
