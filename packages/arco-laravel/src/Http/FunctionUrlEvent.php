@@ -14,7 +14,7 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
 final class FunctionUrlEvent
 {
     /** @param array<array-key, mixed> $event */
-    public static function toRequest(array $event): Request
+    public static function toRequest(array $event, bool $trustedProxy = false): Request
     {
         $context = self::array($event['requestContext'] ?? null);
         $http = self::array($context['http'] ?? null);
@@ -30,6 +30,15 @@ final class FunctionUrlEvent
         // The domain Lambda received the request on, not the caller's Host header (which it could set to anything).
         $host = self::string($context['domainName'] ?? null, $headers['host'] ?? 'localhost');
         $sourceIp = self::string($http['sourceIp'] ?? null, '127.0.0.1');
+        if ($trustedProxy) {
+            // Behind CloudFront (the origin check already proved it): the viewer's host and address, not the caller's claims.
+            $forwardedHost = trim(explode(',', $headers['x-forwarded-host'] ?? '')[0]);
+            $host = $forwardedHost !== '' ? $forwardedHost : $host;
+            $viewer = $headers['cloudfront-viewer-address'] ?? '';
+            $colon = strrpos($viewer, ':');
+            $viewerIp = $colon === false ? '' : trim(substr($viewer, 0, $colon));
+            $sourceIp = $viewerIp !== '' ? $viewerIp : $sourceIp;
+        }
 
         $body = self::string($event['body'] ?? null, '');
         if (($event['isBase64Encoded'] ?? false) === true) {
@@ -97,7 +106,10 @@ final class FunctionUrlEvent
             [$post, $files] = self::multipart($body, $headers['content-type'] ?? '');
         }
 
-        return new Request($get, $post, [], $cookies, $files, $server, $body);
+        $request = new Request($get, $post, [], $cookies, $files, $server, $body);
+        $request->attributes->set('arco.request_context', $context);
+
+        return $request;
     }
 
     /**
