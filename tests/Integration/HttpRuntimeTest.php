@@ -68,6 +68,39 @@ final class HttpRuntimeTest extends TestCase
         self::assertNull($this->api?->initError());
     }
 
+    public function test_event_mode_serves_any_path_and_warm(): void
+    {
+        $this->start($this->task(), ['ARCO_WEB_MODE' => 'event', 'ARCO_HTTP_FUNCTION' => null, 'ARCO_HTTP_ROUTES' => null]);
+
+        $warm = $this->invoke(['arco' => 'warm']);
+        self::assertSame(['arco' => 'warm'], $warm, $this->logs());
+
+        $mode = $this->invoke(self::event('/arco-mode'));
+        self::assertSame(200, $mode['statusCode'], $this->logs());
+        $body = json_decode($mode['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertFalse($body['console']);
+        self::assertNull($this->api?->initError());
+    }
+
+    public function test_event_mode_without_arco_laravel_0_29_is_init_error(): void
+    {
+        $task = $this->task();
+        unlink("$task/app/vendor/multiapi/arco-laravel/src/Http/LoopOptions.php");
+        $this->start($task, ['ARCO_WEB_MODE' => 'event', 'ARCO_HTTP_FUNCTION' => null, 'ARCO_HTTP_ROUTES' => null]);
+
+        $api = $this->api ?? throw new \LogicException('No emulator.');
+        $error = null;
+        for ($i = 0; $i < 90 && $error === null; $i++) {
+            $error = $api->initError();
+            if ($error === null) {
+                sleep(1);
+            }
+        }
+        self::assertNotNull($error, $this->logs());
+        self::assertStringContainsString('Arco.HttpInit', json_encode($error, JSON_THROW_ON_ERROR));
+        self::assertStringContainsString('^0.29', json_encode($error, JSON_THROW_ON_ERROR));
+    }
+
     /** @return array<string, mixed> */
     private function invoke(array $event): array
     {
@@ -121,7 +154,8 @@ final class HttpRuntimeTest extends TestCase
         return $task;
     }
 
-    private function start(string $task): void
+    /** @param array<string, string|null> $override environment changes; null removes a variable */
+    private function start(string $task, array $override = []): void
     {
         $this->api = new RuntimeApiEmulator(SiblingContainers::BIND);
         $this->container = 'arco-http-it-' . bin2hex(random_bytes(3));
@@ -133,6 +167,13 @@ final class HttpRuntimeTest extends TestCase
             'ARCO' => '1', 'ARCO_HTTP_FUNCTION' => 'reports', 'ARCO_HTTP_ROUTES' => json_encode(['/up', '/arco-mode'], JSON_UNESCAPED_SLASHES),
             'APP_ENV' => 'production', 'APP_DEBUG' => 'false', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('a', 32)),
         ];
+        foreach ($override as $name => $value) {
+            if ($value === null) {
+                unset($env[$name]);
+            } else {
+                $env[$name] = $value;
+            }
+        }
         $command = ['docker', 'run', '-d', '--name', $this->container, '--platform', 'linux/arm64',
             '--read-only', '--tmpfs', '/tmp:size=1024m,exec', '--cpus', '2', '--memory', '2g',
             ...SiblingContainers::runOptions(),

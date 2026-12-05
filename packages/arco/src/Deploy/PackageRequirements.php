@@ -34,6 +34,9 @@ final class PackageRequirements
         if ($config->http !== []) {
             $features['http()'] = [[self::ARCO_LARAVEL, 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]];
         }
+        if ($config->web->isEvent()) {
+            $features["web('event')"] = [['multiapi/arco-laravel:^0.29', 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]];
+        }
         if ($config->storage !== []) {
             $features['storage()'] = [
                 ['league/flysystem-aws-s3-v3:^3.0', 'vendor/league/flysystem-aws-s3-v3/AwsS3V3Adapter.php', null],

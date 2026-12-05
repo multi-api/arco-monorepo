@@ -35,7 +35,7 @@ try {
     if (! chdir("$root/app")) {
         throw new \RuntimeException("Cannot enter $root/app.");
     }
-    $log(['arco' => 'http_ready', 'function' => $env['ARCO_HTTP_FUNCTION'] ?? null, 'secrets' => $secrets, 'variables' => $variables]);
+    $log(['arco' => 'http_ready', 'function' => $env['ARCO_HTTP_FUNCTION'] ?? null, 'mode' => ($env['ARCO_WEB_MODE'] ?? null) === 'event' ? 'event' : 'http', 'secrets' => $secrets, 'variables' => $variables]);
 } catch (\Throwable $e) {
     $log(['arco' => 'fatal', 'error' => $e->getMessage()]);
     $api->initError('Arco.HttpInit', $e->getMessage());

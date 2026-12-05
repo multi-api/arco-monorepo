@@ -41,6 +41,15 @@ final class PackageRequirementsTest extends TestCase
         );
     }
 
+    public function test_event_mode_requires_loop_options(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        self::assertSame(
+            ["web('event')" => [['multiapi/arco-laravel:^0.29', 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]]],
+            PackageRequirements::forConfig($config),
+        );
+    }
+
     public function test_paths_are_relative_to_the_app_root(): void
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->queue('jobs')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
