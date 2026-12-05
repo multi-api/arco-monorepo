@@ -229,49 +229,7 @@ final class WebGateway
             'Principal' => 'apigateway.amazonaws.com',
             'SourceArn' => $sourceArn,
         ];
-        try {
-            $this->lambda->addPermission($permission);
-            return;
-        } catch (LambdaException $e) {
-            if ($e->getAwsErrorCode() !== 'ResourceConflictException') {
-                throw $e;
-            }
-            // Either the statement exists (for this API or an older one with the same name) or Lambda is
-            // busy updating the function: only the policy tells which.
-            $current = $this->statementSourceArn($config);
-            if ($current === null) {
-                throw $e;
-            }
-            if ($current === $sourceArn) {
-                return;
-            }
-        }
-        $this->lambda->removePermission(['FunctionName' => $permission['FunctionName'], 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => self::STATEMENT_ID]);
-        $this->lambda->addPermission($permission);
-    }
-
-    /** The SourceArn of the gateway statement on the alias, or null when there is none. */
-    private function statementSourceArn(AppConfig $config): ?string
-    {
-        try {
-            $policy = $this->lambda->getPolicy(['FunctionName' => $config->webFunctionName(), 'Qualifier' => LambdaFunction::ALIAS])['Policy'] ?? null;
-        } catch (LambdaException $e) {
-            if ($e->getAwsErrorCode() === 'ResourceNotFoundException') {
-                return null;
-            }
-            throw $e;
-        }
-        $document = is_string($policy) ? json_decode($policy, true) : null;
-        $statements = is_array($document) ? ($document['Statement'] ?? []) : [];
-        foreach (is_array($statements) ? $statements : [] as $statement) {
-            if (! is_array($statement) || ($statement['Sid'] ?? null) !== self::STATEMENT_ID) {
-                continue;
-            }
-            $condition = $statement['Condition'] ?? [];
-            $arn = is_array($condition) && is_array($condition['ArnLike'] ?? null) ? ($condition['ArnLike']['AWS:SourceArn'] ?? null) : null;
-            return is_string($arn) ? $arn : '';
-        }
-        return null;
+        LambdaPermission::ensure($this->lambda, $permission);
     }
 
     /** @return list<array<mixed>> */
