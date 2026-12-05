@@ -58,6 +58,16 @@ final class LambdaHttpLoopTest extends TestCase
         return $this->loop->handle($event, 'req-1', null);
     }
 
+    /**
+     * @param array<string, mixed> $event
+     * @return array<string, mixed>
+     */
+    private function handleBehindCloudFront(array $event): array
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage'], null, true);
+        return $loop->handle($event, 'req-1', null);
+    }
+
     /** @param array<string, mixed> $response @return array<string, mixed> */
     private static function json(array $response): array
     {
@@ -130,6 +140,69 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
         self::assertTrue($json['secure']);
         self::assertNull($json['forwarded']);
+    }
+
+    public function test_trusted_proxy_reads_the_host_and_the_client_ip_from_cloudfront(): void
+    {
+        $json = self::json($this->handleBehindCloudFront(self::event('GET', '/usage', '', ['headers' => [
+            'x-forwarded-host' => 'example.com',
+            'cloudfront-viewer-address' => '203.0.113.7:443',
+        ]])));
+
+        self::assertSame('example.com', $json['host']);
+        self::assertSame('203.0.113.7', $json['ip']);
+        self::assertTrue($json['secure']);
+    }
+
+    public function test_ipv6_viewer_address(): void
+    {
+        foreach (['2001:db8::1:443', '[2001:db8::1]:443'] as $address) {
+            $json = self::json($this->handleBehindCloudFront(self::event('GET', '/usage', '', ['headers' => [
+                'x-forwarded-host' => 'example.com',
+                'cloudfront-viewer-address' => $address,
+            ]])));
+            self::assertSame('2001:db8::1', $json['ip'], $address);
+        }
+    }
+
+    public function test_trusted_proxy_still_drops_the_callers_forwarded_for_and_forwarded(): void
+    {
+        $json = self::json($this->handleBehindCloudFront(self::event('GET', '/usage', '', ['headers' => [
+            'x-forwarded-for' => '1.2.3.4',
+            'x-forwarded-proto' => 'http',
+            'x-forwarded-port' => '80',
+            'forwarded' => 'for=9.9.9.9',
+            'x-forwarded-host' => 'example.com',
+        ]])));
+
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('example.com', $json['host']);
+        self::assertTrue($json['secure']);
+        self::assertNull($json['forwarded']);
+    }
+
+    public function test_trusted_proxy_falls_back_to_the_event_without_or_with_invalid_headers(): void
+    {
+        $json = self::json($this->handleBehindCloudFront(self::event('GET', '/usage')));
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
+
+        foreach (['garbage', '999.1.1.1:443', ':443', '203.0.113.7'] as $address) {
+            $json = self::json($this->handleBehindCloudFront(self::event('GET', '/usage', '', ['headers' => ['cloudfront-viewer-address' => $address]])));
+            self::assertSame('5.6.7.8', $json['ip'], $address);
+        }
+    }
+
+    public function test_public_mode_never_trusts_cloudfront_headers(): void
+    {
+        $json = self::json($this->handle(self::event('GET', '/usage', '', ['headers' => [
+            'x-forwarded-host' => 'evil.test',
+            'x-forwarded-for' => '1.2.3.4',
+            'cloudfront-viewer-address' => '203.0.113.7:443',
+        ]])));
+
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
     }
 
     public function test_the_host_is_the_domain_lambda_received_not_the_callers_header(): void
