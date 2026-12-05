@@ -41,6 +41,21 @@ final class PackageRequirementsTest extends TestCase
         );
     }
 
+    public function test_via_domain_needs_a_loop_that_knows_trusted_proxy(): void
+    {
+        $app = App::make('shop')->region('us-east-1')->domain('shop.example.com')->http('status', routes: ['/s'], via: 'domain');
+        $config = ConfigResolver::resolve($app->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        $features = PackageRequirements::forConfig($config);
+        self::assertSame(
+            ['multiapi/arco-laravel:^0.28', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy'],
+            $features["http(via: 'domain')"][0],
+        );
+        self::assertArrayHasKey('http()', $features);
+
+        $url = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('status', routes: ['/s'])->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        self::assertArrayNotHasKey("http(via: 'domain')", PackageRequirements::forConfig($url));
+    }
+
     public function test_paths_are_relative_to_the_app_root(): void
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->queue('jobs')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');

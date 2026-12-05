@@ -14,8 +14,9 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
  * With `$trustedProxy` (a function only CloudFront can reach, `ARCO_HTTP_BEHIND_CLOUDFRONT=1`) the host comes from
  * `X-Forwarded-Host` (Arco's viewer-request function overwrites it with the viewer host) and the client address from
  * `CloudFront-Viewer-Address` (`ip:port`), each falling back to the event's value when absent or invalid. The
- * caller's `X-Forwarded-For`, `-Proto`, `-Port` and `Forwarded` are still dropped; the raw `CloudFront-Viewer-Address`
- * header stays in the request, as CloudFront set it.
+ * caller's `X-Forwarded-For`, `-Proto`, `-Port` and `Forwarded` are still dropped; the `CloudFront-*` headers stay
+ * in the request, as CloudFront set them. Without a trusted proxy every `CloudFront-*` header is dropped as well:
+ * with nothing of CloudFront in front, a caller could forge them.
  */
 final class FunctionUrlEvent
 {
@@ -37,7 +38,7 @@ final class FunctionUrlEvent
         $host = self::string($context['domainName'] ?? null, $headers['host'] ?? 'localhost');
         $sourceIp = self::string($http['sourceIp'] ?? null, '127.0.0.1');
         if ($trustedProxy) {
-            $forwardedHost = trim($headers['x-forwarded-host'] ?? '');
+            $forwardedHost = $headers['x-forwarded-host'] ?? '';
             // A host is a name with an optional port: nothing that could break the URL the app builds from it.
             if ($forwardedHost !== '' && preg_match('/^[A-Za-z0-9.\-]+(:[0-9]{1,5})?$/D', $forwardedHost) === 1) {
                 $host = $forwardedHost;
@@ -63,7 +64,7 @@ final class FunctionUrlEvent
             'HTTP_X_FORWARDED_HOST' => $host,
         ];
         foreach ($headers as $name => $value) {
-            if ($name === 'host' || $name === 'forwarded' || str_starts_with($name, 'x-forwarded-') || $name === 'content-length' || preg_match('/^[a-z0-9-]+$/D', $name) !== 1) {
+            if ($name === 'host' || $name === 'forwarded' || str_starts_with($name, 'x-forwarded-') || (! $trustedProxy && str_starts_with($name, 'cloudfront-')) || $name === 'content-length' || preg_match('/^[a-z0-9-]+$/D', $name) !== 1) {
                 continue;
             }
             $key = strtoupper(str_replace('-', '_', $name));

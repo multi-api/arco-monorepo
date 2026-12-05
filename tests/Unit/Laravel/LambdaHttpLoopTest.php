@@ -205,6 +205,29 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
     }
 
+    public function test_a_forged_cloudfront_header_does_not_reach_the_app_in_public_mode(): void
+    {
+        $headers = ['cloudfront-viewer-address' => '1.2.3.4:443', 'cloudfront-forwarded-proto' => 'http', 'x-other' => 'kept'];
+        $public = self::json($this->handle(self::event('GET', '/usage', '', ['headers' => $headers])));
+        self::assertIsArray($public['headers']);
+        self::assertContains('x-other', $public['headers']);
+        self::assertNotContains('cloudfront-viewer-address', $public['headers']);
+        self::assertNotContains('cloudfront-forwarded-proto', $public['headers']);
+
+        $trusted = self::json($this->handleBehindCloudFront(self::event('GET', '/usage', '', ['headers' => $headers])));
+        self::assertIsArray($trusted['headers']);
+        self::assertContains('cloudfront-viewer-address', $trusted['headers']);
+        self::assertContains('cloudfront-forwarded-proto', $trusted['headers']);
+    }
+
+    public function test_trusted_proxy_rejects_a_malformed_forwarded_host(): void
+    {
+        foreach (['example.com@evil.test', 'evil.test/x', 'a.test, b.test', 'a.test:abc', "a.test\n"] as $host) {
+            $json = self::json($this->handleBehindCloudFront(self::event('GET', '/usage', '', ['headers' => ['x-forwarded-host' => $host]])));
+            self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host'], $host);
+        }
+    }
+
     public function test_the_host_is_the_domain_lambda_received_not_the_callers_header(): void
     {
         $json = self::json($this->handle(self::event('GET', '/usage', '', ['headers' => ['host' => 'evil.test']])));

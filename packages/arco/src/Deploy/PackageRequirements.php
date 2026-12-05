@@ -34,6 +34,10 @@ final class PackageRequirements
         if ($config->http !== []) {
             $features['http()'] = [[self::ARCO_LARAVEL, 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]];
         }
+        if ($config->httpViaDomain() !== []) {
+            // An older arco-laravel ignores the trusted-proxy argument and would serve behind CloudFront as a public URL.
+            $features["http(via: 'domain')"] = [[self::ARCO_LARAVEL, 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy']];
+        }
         if ($config->storage !== []) {
             $features['storage()'] = [
                 ['league/flysystem-aws-s3-v3:^3.0', 'vendor/league/flysystem-aws-s3-v3/AwsS3V3Adapter.php', null],

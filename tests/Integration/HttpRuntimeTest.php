@@ -68,6 +68,28 @@ final class HttpRuntimeTest extends TestCase
         self::assertNull($this->api?->initError());
     }
 
+    public function test_behind_cloudfront_the_viewer_host_and_address_reach_the_app(): void
+    {
+        $this->start($this->task(), ['ARCO_HTTP_BEHIND_CLOUDFRONT' => '1']);
+        $event = self::event('/arco-mode');
+        $event['headers']['x-forwarded-host'] = 'shop.example.com';
+        $event['headers']['cloudfront-viewer-address'] = '2001:db8::1:443';
+        $body = json_decode($this->invoke($event)['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('shop.example.com', $body['host'], $this->logs());
+        self::assertSame('2001:db8::1', $body['ip']);
+    }
+
+    public function test_without_the_flag_the_viewer_headers_are_ignored(): void
+    {
+        $this->start($this->task());
+        $event = self::event('/arco-mode');
+        $event['headers']['x-forwarded-host'] = 'shop.example.com';
+        $event['headers']['cloudfront-viewer-address'] = '198.51.100.1:443';
+        $body = json_decode($this->invoke($event)['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $body['host']);
+        self::assertSame('203.0.113.9', $body['ip']);
+    }
+
     /** @return array<string, mixed> */
     private function invoke(array $event): array
     {
@@ -121,7 +143,8 @@ final class HttpRuntimeTest extends TestCase
         return $task;
     }
 
-    private function start(string $task): void
+    /** @param array<string, string> $extraEnv */
+    private function start(string $task, array $extraEnv = []): void
     {
         $this->api = new RuntimeApiEmulator(SiblingContainers::BIND);
         $this->container = 'arco-http-it-' . bin2hex(random_bytes(3));
@@ -132,6 +155,7 @@ final class HttpRuntimeTest extends TestCase
             'AWS_DEFAULT_REGION' => 'us-east-1', 'AWS_ACCESS_KEY_ID' => 'AKIDTEST', 'AWS_SECRET_ACCESS_KEY' => 'secret', 'AWS_SESSION_TOKEN' => 'token',
             'ARCO' => '1', 'ARCO_HTTP_FUNCTION' => 'reports', 'ARCO_HTTP_ROUTES' => json_encode(['/up', '/arco-mode'], JSON_UNESCAPED_SLASHES),
             'APP_ENV' => 'production', 'APP_DEBUG' => 'false', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('a', 32)),
+            ...$extraEnv,
         ];
         $command = ['docker', 'run', '-d', '--name', $this->container, '--platform', 'linux/arm64',
             '--read-only', '--tmpfs', '/tmp:size=1024m,exec', '--cpus', '2', '--memory', '2g',
