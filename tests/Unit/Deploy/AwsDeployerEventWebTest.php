@@ -264,6 +264,10 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertSame([], $aws->apis);
         self::assertArrayHasKey(self::WEB, $aws->functions, 'the function stays');
         self::assertNotContains('DeleteFunction', $aws->calls);
+        self::assertNull($aws->functions[self::WEB]['alias'], 'no live alias on the unverified version');
+
+        $next = $this->prepare(new AwsDeployer($aws->clients(), AwsMocks::noSleep()), $config);
+        self::assertNull($next->previousRevisionId, 'the next deploy is a first deploy again');
     }
 
     public function test_event_rollback_without_previous_keeps_an_api_this_deploy_did_not_create(): void
@@ -413,6 +417,7 @@ final class AwsDeployerEventWebTest extends TestCase
 
         self::assertContains('DeleteApi', $aws->calls);
         self::assertSame([], $aws->apis, 'no public API serves the unverified version');
+        self::assertNull($aws->functions[self::WEB]['alias'], 'and no live alias points at it');
         self::assertContains(['deploy.web_api_removed', ['function' => self::WEB]], $this->steps);
     }
 
@@ -540,5 +545,39 @@ final class AwsDeployerEventWebTest extends TestCase
             self::assertNotContains($webZip, array_column($aws->paramsOf($operation), 'Key'), 'the web function runs the console zip');
         }
         self::assertNotContains('deploy.step_upload', array_column($this->steps, 0));
+    }
+
+    public function test_event_a_failed_undo_is_a_warning_and_the_release_error_wins(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->failures['PutFunctionConcurrency'] = AwsMocks::error(\Aws\Lambda\Exception\LambdaException::class, 'PutFunctionConcurrency', 'InvalidParameterValueException', 400, 'concurrency');
+        $aws->failures['DeleteApi'] = AwsMocks::error(\Aws\ApiGatewayV2\Exception\ApiGatewayV2Exception::class, 'DeleteApi', 'AccessDeniedException', 403, 'no delete');
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(maxInstances: 20);
+        $prepared = $this->prepare($deployer, $config);
+
+        try {
+            $deployer->release($config, $prepared, $this->step());
+            self::fail('the release must fail');
+        } catch (\Aws\Lambda\Exception\LambdaException $e) {
+            self::assertSame('concurrency', $e->getAwsErrorMessage());
+        }
+        self::assertContains(['deploy.web_undo_failed', ['function' => self::WEB, 'error' => 'no delete']], $this->steps);
+    }
+
+    public function test_event_an_untagged_web_function_with_the_web_name_is_refused_even_with_force(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions[self::WEB] = ['tags' => []];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep(), force: true);
+
+        try {
+            $this->prepare($deployer, $this->config());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_name_taken', $e->key);
+            self::assertSame(['function' => self::WEB], $e->params);
+        }
+        self::assertSame([], $aws->writes());
     }
 }

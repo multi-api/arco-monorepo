@@ -242,6 +242,12 @@ final class AwsDeployer implements Deployer
         if ($api !== null) {
             Ownership::check($api['tags'], $config, self::apiResource($config), false, true);
         }
+        foreach ($resources as $resource) {
+            // Not another owner's (checked above), yet a Web Function: event mode's classic function can never take its name.
+            if ($resource !== null && $resource->type === NamedResource::WEB) {
+                throw DeployException::make('deploy.web_name_taken', ['function' => $resource->name]);
+            }
+        }
     }
 
     /** The HTTP API in ownership messages: it has the name the Web Function of function mode has. */
@@ -974,7 +980,9 @@ final class AwsDeployer implements Deployer
             // first deploy created goes. Best effort: the release's own error is the one reported.
             try {
                 $this->undoEventWeb($config, $prepared->previousRevisionId, $step);
-            } catch (\Throwable) {
+            } catch (\Throwable $undo) {
+                $error = self::errorText($undo);
+                $step('deploy.web_undo_failed', ['function' => $name, 'error' => $prepared->originSecret === null ? $error : self::redact($error, $prepared->originSecret)]);
             }
             throw $e;
         }
@@ -997,7 +1005,7 @@ final class AwsDeployer implements Deployer
 
     /**
      * Event mode: live back to $previous, or without one (a first deploy) the HTTP API this deployer created is
-     * deleted (step deploy.web_api_removed) and the function stays without traffic.
+     * deleted (step deploy.web_api_removed), then the live alias, and the function stays without traffic.
      *
      * @param callable(string, array<string, string|int>): void $step
      */
@@ -1006,10 +1014,21 @@ final class AwsDeployer implements Deployer
         $name = $config->webFunctionName();
         if ($previous !== null) {
             $this->eventWebFunction()->function()->point($name, $previous);
-        } elseif (isset($this->createdApis[$name])) {
+            return;
+        }
+        if (isset($this->createdApis[$name])) {
             $this->webGateway($config)->delete($config);
             unset($this->createdApis[$name]);
             $step('deploy.web_api_removed', ['function' => $name]);
+        }
+        // No live alias before this deploy: none after it either, so the next deploy is a first deploy again and never
+        // rolls back to this unverified version.
+        try {
+            $this->aws->lambda()->deleteAlias(['FunctionName' => $name, 'Name' => LambdaFunction::ALIAS]);
+        } catch (\Aws\Lambda\Exception\LambdaException $e) {
+            if ($e->getAwsErrorCode() !== 'ResourceNotFoundException') {
+                throw $e;
+            }
         }
     }
 

@@ -221,6 +221,12 @@ final class FakeEventAws
                 }
                 $function['alias'] = (string) $params['FunctionVersion'];
                 return new Result([]);
+            case 'DeleteAlias':
+                if ($function['alias'] === null) {
+                    throw AwsMocks::error(LambdaException::class, $op, 'ResourceNotFoundException', 404);
+                }
+                $function['alias'] = null;
+                return new Result([]);
             case 'CreateAlias':
                 $function['alias'] = (string) $params['FunctionVersion'];
                 return new Result([]);
