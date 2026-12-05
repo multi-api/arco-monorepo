@@ -145,7 +145,7 @@ final class DeployJsonTest extends TestCase
         }
         $results = array_keys(array_filter($lines, fn (array $l) => $l['type'] === 'result'));
         self::assertSame([count($lines) - 1], $results, 'exactly one result, the last line');
-        self::assertSame(['schema', 'type', 'outcome', 'app', 'environment', 'revision', 'url', 'domains', 'rolled_back', 'cold_start_ms', 'cold_start_deferred', 'error', 'http'], array_keys($lines[count($lines) - 1]));
+        self::assertSame(['schema', 'type', 'outcome', 'app', 'environment', 'revision', 'url', 'domains', 'rolled_back', 'cold_start_ms', 'cold_start_deferred', 'error', 'http', 'web'], array_keys($lines[count($lines) - 1]));
         return $lines;
     }
 
@@ -178,6 +178,7 @@ final class DeployJsonTest extends TestCase
         self::assertSame([
             'schema' => 1, 'type' => 'result', 'outcome' => 'deployed', 'app' => 'shop', 'environment' => 'production',
             'revision' => 'rev-2', 'url' => 'https://abc.on.aws', 'domains' => [], 'rolled_back' => false, 'cold_start_ms' => 800, 'cold_start_deferred' => null, 'error' => null, 'http' => [],
+            'web' => ['mode' => 'function', 'function' => 'shop-production', 'url' => 'https://abc.on.aws'],
         ], self::last($lines));
         $started = self::keys($lines, 'started');
         self::assertSame('build.staging', $started[0]);
@@ -212,6 +213,36 @@ final class DeployJsonTest extends TestCase
 
         self::assertStringContainsString('"http":{"reports":{"function":"shop-production-http-reports","url":"https://abc.lambda-url.us-east-1.on.aws/"}}', $tester->getDisplay());
         self::assertStringContainsString('"error":null,"http":{', $tester->getDisplay());
+    }
+
+    public function test_result_has_web_key(): void
+    {
+        // Function mode: the Web Function and its endpoint URL.
+        $this->aws->append(new Result(['Account' => '222222222222']));
+        $tester = $this->tester($this->existing());
+        $lines = $this->deploy($tester);
+        self::assertSame(0, $tester->getStatusCode());
+        $result = self::last($lines);
+        self::assertSame(['mode' => 'function', 'function' => 'shop-production', 'url' => 'https://abc.on.aws'], $result['web']);
+        self::assertSame(['error', 'http', 'web'], array_slice(array_keys($result), -3), 'web follows http');
+
+        // Event mode: the classic web function and the HTTP API's URL.
+        file_put_contents("$this->project/composer.json", '{"require": {"laravel/framework": "^12.0"}}');
+        file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->web('event')", (string) file_get_contents("$this->project/arco.php")));
+        $this->aws->append(new Result(['Account' => '222222222222']));
+        $deployer = $this->existing();
+        $tester = $this->tester($deployer);
+        $lines = $this->deploy($tester);
+        self::assertSame(0, $tester->getStatusCode(), $tester->getErrorOutput());
+        self::assertSame(['mode' => 'event', 'function' => 'shop-production-web', 'url' => 'https://a1b2c3.execute-api.us-east-1.amazonaws.com'], self::last($lines)['web']);
+        self::assertSame('https://a1b2c3.execute-api.us-east-1.amazonaws.com', self::last($lines)['url']);
+
+        // The human summary names the HTTP API.
+        $this->aws->append(new Result(['Account' => '222222222222']));
+        $tester = $this->tester($this->existing());
+        $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true], ['interactive' => false]);
+        self::assertSame(0, $tester->getStatusCode());
+        self::assertStringContainsString('Event web mode: requests reach the web function through the HTTP API https://a1b2c3.execute-api.us-east-1.amazonaws.com', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
     }
 
     public function test_the_telemetry_notice_goes_to_stderr_and_stdout_stays_the_json_stream(): void

@@ -18,6 +18,7 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\ArcoFileEditor;
 use Multiapi\Arco\Config\ConfigLayer;
 use Multiapi\Arco\Config\PermissionsBoundary;
+use Multiapi\Arco\Config\WebConfig;
 use Multiapi\Arco\Console\CommandResult;
 use Multiapi\Arco\Console\Console;
 use Multiapi\Arco\Console\LambdaConsole;
@@ -35,6 +36,7 @@ use Multiapi\Arco\Deploy\Deployer;
 use Multiapi\Arco\Deploy\Domains\CloudflareDns;
 use Multiapi\Arco\Deploy\Domains\DnsProvider;
 use Multiapi\Arco\Deploy\DeployPipeline;
+use Multiapi\Arco\Deploy\DeployResult;
 use Multiapi\Arco\Deploy\Sleeper;
 use Multiapi\Arco\Deploy\Verifier;
 use Multiapi\Arco\Package\PackageReader;
@@ -263,7 +265,7 @@ final class DeployCommand extends ArcoCommand
                 ]);
                 $io->error($failed);
                 $stream?->result('failed', $config->app, $config->environment, $outcome->result->revisionId, $outcome->result->url(),
-                    $outcome->result->domains, $outcome->rolledBack, $v->initDurationMs, 'deploy.verify_failed', $failed, http: $outcome->result->http);
+                    $outcome->result->domains, $outcome->rolledBack, $v->initDurationMs, 'deploy.verify_failed', $failed, http: $outcome->result->http, web: self::web($config, $outcome->result));
                 if ($v->reason !== null) {
                     $io->writeln($this->t($v->reason, $v->reasonParams));
                 }
@@ -292,11 +294,14 @@ final class DeployCommand extends ArcoCommand
                 $success .= "\n" . $this->t('deploy.success_domains', ['urls' => implode("\n", array_map(fn (string $d) => "https://$d", $outcome->result->domains))]);
             }
             $io->success($success);
+            if ($config->web->isEvent()) {
+                $io->writeln($this->t('deploy.success_web_event', ['url' => self::web($config, $outcome->result)['url']]));
+            }
             foreach ($outcome->result->http as $name => $http) {
                 $io->writeln($this->t('deploy.success_http', ['name' => $name, 'url' => $http['url']]));
             }
             $stream?->result('deployed', $config->app, $config->environment, $outcome->result->revisionId, $outcome->result->url(),
-                $outcome->result->domains, false, $outcome->verification->initDurationMs, coldStartDeferred: $outcome->coldStartLookup?->toArray(), http: $outcome->result->http);
+                $outcome->result->domains, false, $outcome->verification->initDurationMs, coldStartDeferred: $outcome->coldStartLookup?->toArray(), http: $outcome->result->http, web: self::web($config, $outcome->result));
             $this->telemetryNotice($config, $output);
 
             // Behind an endpoint override the account is the emulator's (Floci: 000000000000), not one to lock;
@@ -368,6 +373,21 @@ final class DeployCommand extends ArcoCommand
      * with --json (whose stdout stays the NDJSON stream). It is recorded only after it was printed, and a home that cannot
      * be written never fails the deploy: the notice then shows again next time.
      */
+    /**
+     * The `web` of the --json result: what the deploy filled in event mode (the web function and its HTTP API), else
+     * the Web Function and its endpoint URL.
+     *
+     * @return array{mode: string, function: string, url: string}
+     */
+    private static function web(AppConfig $config, DeployResult $result): array
+    {
+        return [
+            'mode' => $result->web['mode'] ?? WebConfig::FUNCTION,
+            'function' => $result->web['function'] ?? $config->functionName(),
+            'url' => $result->web['url'] ?? $result->url(),
+        ];
+    }
+
     private function telemetryNotice(AppConfig $config, OutputInterface $output): void
     {
         if (! $config->telemetry || GlobalConfig::telemetryNoticeShown()) {

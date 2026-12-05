@@ -115,4 +115,23 @@ final class ExistingResourcesTest extends TestCase
         self::assertSame([$queue, $distribution], $left);
         self::assertSame(['GetNetworkConnector'], $mocks->calls);
     }
+
+    public function test_gone_api_and_bucket(): void
+    {
+        $api = self::resource('apigateway:apis', 'a1b2c3', 'arn:aws:apigateway:us-east-1::/apis/a1b2c3');
+        self::assertTrue($this->gone($api, [AwsMocks::error(\Aws\ApiGatewayV2\Exception\ApiGatewayV2Exception::class, 'GetApi', 'NotFoundException', 404)], $mocks));
+        self::assertSame(['GetApi'], $mocks->calls);
+        self::assertSame('a1b2c3', $mocks->params[0]['ApiId']);
+        self::assertFalse($this->gone($api, [new Result(['ApiId' => 'a1b2c3'])]), 'still there');
+
+        $bucket = self::resource('s3', 'shop-production-assets-111111111111', 'arn:aws:s3:::shop-production-assets-111111111111');
+        self::assertTrue($this->gone($bucket, [AwsMocks::error(\Aws\S3\Exception\S3Exception::class, 'HeadBucket', 'NotFound', 404)], $mocks));
+        self::assertSame(['HeadBucket'], $mocks->calls);
+        self::assertSame('shop-production-assets-111111111111', $mocks->params[0]['Bucket']);
+        self::assertFalse($this->gone($bucket, [new Result([])]), 'still there');
+        self::assertFalse($this->gone($bucket, [AwsMocks::error(\Aws\S3\Exception\S3Exception::class, 'HeadBucket', 'Forbidden', 403)]), 'denied: not gone');
+
+        $warm = self::resource('events:rule', 'arco-shop-production-web-warm', 'arn:aws:events:us-east-1:111111111111:rule/arco-shop-production-web-warm');
+        self::assertTrue($this->gone($warm, [AwsMocks::error(EventBridgeException::class, 'DescribeRule', 'ResourceNotFoundException', 404)]));
+    }
 }

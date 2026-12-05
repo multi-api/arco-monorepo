@@ -141,8 +141,10 @@ final class RemoveCommand extends ArcoCommand
                 if ($resources instanceof Throwable) {
                     $this->resourcesUnlisted($resources, $io, $stream);
                 }
-                $io->note($this->t('remove.nothing', ['function' => $config->functionName()]));
-                $stream?->note('remove.nothing', ['function' => $config->functionName()]);
+                // Event web mode: the function that is missing is the web function <app>-<env>-web.
+                $function = $config->web->isEvent() ? $config->webFunctionName() : $config->functionName();
+                $io->note($this->t('remove.nothing', ['function' => $function]));
+                $stream?->note('remove.nothing', ['function' => $function]);
                 $stream?->result('removed', $config->app, $config->environment);
                 return self::SUCCESS;
             }

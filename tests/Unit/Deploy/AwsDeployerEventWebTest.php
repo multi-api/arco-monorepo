@@ -976,4 +976,102 @@ final class AwsDeployerEventWebTest extends TestCase
 
         self::assertSame([], array_values(array_filter($aws->calls, fn (string $call) => str_contains($call, 'NetworkConnector'))));
     }
+
+    public function test_remove_event_order(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $aws->functions['shop-production-console'] = ['tags' => self::OURS, 'description' => 'Arco console function (Arco 1.0.0)', 'versions' => 1, 'alias' => '1', 'environment' => [], 'concurrency' => null];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove($this->config(), $this->step());
+
+        $rule = self::at($aws, 'DeleteRule');
+        $api = self::at($aws, 'DeleteApi', after: $rule);
+        $web = self::at($aws, 'DeleteFunction', after: $api);
+        self::assertSame(self::WEB, $aws->params[$web]['FunctionName']);
+        $bucket = self::at($aws, 'DeleteBucket', self::BUCKET, after: $web);
+        $console = self::at($aws, 'DeleteFunction', after: $bucket);
+        self::assertSame('shop-production-console', $aws->params[$console]['FunctionName']);
+        self::assertSame([], [...$aws->functions, ...$aws->apis, ...$aws->rules, ...$aws->buckets], 'everything of event mode is gone');
+        self::assertSame([
+            ['remove.step_web', ['name' => 'arco-shop-production-web-warm']],
+            ['remove.step_web', ['name' => 'shop-production (HTTP API)']],
+            ['remove.step_web', ['name' => self::WEB]],
+            ['remove.step_web', ['name' => self::BUCKET]],
+        ], array_values(array_filter($this->steps, fn (array $step) => $step[0] === 'remove.step_web')));
+        self::assertNotContains('DeleteWebFunction', $aws->calls, 'no Web Function to delete in event mode');
+        self::assertNotContains('remove.step_function', array_column($this->steps, 0));
+        self::assertSame([], array_values(array_filter(array_column($this->steps, 0), fn (string $key) => str_contains($key, 'failed') || str_contains($key, 'unchecked'))), 'a clean remove');
+    }
+
+    public function test_remove_event_with_nothing_of_event_mode_left_deletes_none_of_it(): void
+    {
+        $aws = new FakeEventAws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove($this->config(), $this->step());
+
+        self::assertSame([], array_values(array_intersect($aws->calls, ['DeleteRule', 'DeleteApi', 'DeleteBucket'])));
+        self::assertNotContains('remove.step_web', array_column($this->steps, 0));
+    }
+
+    /** @return iterable<string, array{0: \Closure(FakeEventAws): void, 1: string, 2: string}> */
+    public static function foreignEventResources(): iterable
+    {
+        $staging = ['arco:app' => 'shop', 'arco:environment' => 'staging'];
+        yield 'api' => [fn (FakeEventAws $aws) => $aws->apis['shop-production']['tags'] = $staging, 'remove.not_owned', 'shop-production (HTTP API)'];
+        yield 'untagged api' => [fn (FakeEventAws $aws) => $aws->apis['shop-production']['tags'] = [], 'remove.untagged_resource', 'shop-production (HTTP API)'];
+        yield 'rule' => [fn (FakeEventAws $aws) => $aws->rules['arco-shop-production-web-warm']['tags'] = $staging, 'remove.not_owned', 'arco-shop-production-web-warm'];
+        yield 'function' => [fn (FakeEventAws $aws) => $aws->functions[self::WEB]['tags'] = $staging, 'remove.not_owned', self::WEB];
+        yield 'bucket' => [fn (FakeEventAws $aws) => $aws->buckets[self::BUCKET]['tags'] = $staging + ['arco:managed' => 'web-assets'], 'remove.not_owned', self::BUCKET];
+        yield 'web function at -web' => [fn (FakeEventAws $aws) => $aws->webFunctions[self::WEB] = ['tags' => ['arco:app' => 'shop', 'arco:environment' => 'production-web']], 'remove.not_owned', self::WEB];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('foreignEventResources')]
+    public function test_remove_event_refuses_a_foreign_resource_before_any_change(\Closure $foreign, string $key, string $resource): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $foreign($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $deployer->remove($this->config(), $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame($key, $e->key);
+            self::assertSame($resource, $e->params['resource']);
+        }
+        self::assertSame([], $aws->writes(), 'nothing deleted');
+    }
+
+    public function test_describe_event_reads_the_web_function_and_its_api(): void
+    {
+        $aws = new FakeEventAws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        self::assertNull($deployer->describe($this->config()), 'nothing deployed');
+
+        self::existingWeb($aws, live: 3);
+        $status = $deployer->describe($this->config());
+
+        self::assertNotNull($status);
+        self::assertSame(self::WEB, $status->functionName);
+        self::assertSame('Active', $status->state);
+        self::assertSame('api9.execute-api.us-east-1.amazonaws.com', $status->domainName);
+        self::assertSame('3', $status->activeRevisionId);
+        self::assertSame([], $aws->writes());
+        self::assertSame('https://api9.execute-api.us-east-1.amazonaws.com', $deployer->webUrl($this->config()));
+    }
+
+    public function test_web_url_in_function_mode_is_the_web_functions_endpoint(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions['shop-production'] = ['tags' => self::OURS];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        self::assertSame('https://abc.lambda-web.us-east-1.on.aws', $deployer->webUrl(self::functionConfig(false)));
+        unset($aws->webFunctions['shop-production']);
+        self::assertNull($deployer->webUrl(self::functionConfig(false)));
+    }
 }

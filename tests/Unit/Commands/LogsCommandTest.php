@@ -77,6 +77,20 @@ final class LogsCommandTest extends TestCase
         self::assertArrayNotHasKey('filterPattern', $this->mocks->params[1]);
     }
 
+    public function test_web_source_in_event_mode(): void
+    {
+        $this->project->restore();
+        $this->project = new ProjectFixture(str_replace('->concurrency(48)', "->concurrency(48)->web('event')", ProjectFixture::standardConfig()));
+        $this->mocks->handler->append(new Result(['events' => [['eventId' => 'w1', 'timestamp' => self::T, 'message' => 'served']]]));
+
+        $tester = $this->tester();
+        $tester->execute(['--env' => 'staging', '--profile' => 'p', '--source' => 'web'], ['interactive' => false]);
+
+        $tester->assertCommandIsSuccessful();
+        self::assertStringContainsString('served', $tester->getDisplay());
+        self::assertSame(['/aws/lambda/shop-staging-web'], array_column(array_slice($this->mocks->params, 1), 'logGroupName'), 'the classic function\'s group, no .local copy');
+    }
+
     /** Lambda writes every Web Function line to the group and again to "<group>.local", whose stream lacks the "-<account>-<region>" suffix. */
     public function test_a_web_line_is_printed_once_though_it_is_in_both_web_groups(): void
     {

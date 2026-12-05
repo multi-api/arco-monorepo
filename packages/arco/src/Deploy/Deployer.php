@@ -177,7 +177,19 @@ interface Deployer
      */
     public function tenantDomainsStatus(AppConfig $config): ?array;
 
+    /**
+     * Event web mode: the status of the classic web function <app>-<env>-web (state, live version) with its HTTP
+     * API's host as the domain; null when the function does not exist. Function mode: the Web Function's.
+     */
     public function describe(AppConfig $config): ?AppStatus;
+
+    /**
+     * The URL that serves the web: the HTTP API's in event web mode, the Web Function's endpoint otherwise; null when
+     * there is none (`arco info --resources --json` `web.url`, read without the rest of the status).
+     *
+     * @throws \Aws\Exception\AwsException a refused or failed lookup
+     */
+    public function webUrl(AppConfig $config): ?string;
 
     /** Whether the environment's console function exists in AWS. */
     public function consoleExists(AppConfig $config): bool;

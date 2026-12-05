@@ -200,4 +200,9 @@ final class ChangeTrackingDeployer implements Deployer
     {
         return $this->inner->httpStatus($config);
     }
+
+    public function webUrl(AppConfig $config): ?string
+    {
+        return $this->inner->webUrl($config);
+    }
 }

@@ -123,6 +123,37 @@ final class AssetsBucket
         }
     }
 
+    /**
+     * The bucket's tags ([] without any), read-only; null when there is no bucket by this name.
+     *
+     * @return array<string, string>|null
+     * @throws S3Exception a refused read (403: another account's bucket, or no s3:ListBucket / s3:GetBucketTagging)
+     */
+    public function tags(string $bucket): ?array
+    {
+        try {
+            $this->s3->headBucket(['Bucket' => $bucket]);
+        } catch (S3Exception $e) {
+            if ($e->getStatusCode() === 404) {
+                return null;
+            }
+            throw $e;
+        }
+        try {
+            $set = $this->s3->getBucketTagging(['Bucket' => $bucket])['TagSet'] ?? [];
+        } catch (S3Exception $e) {
+            if ($e->getAwsErrorCode() === 'NoSuchTagSet') {
+                return [];
+            }
+            throw $e;
+        }
+        $found = [];
+        foreach (self::maps($set) as $tag) {
+            $found[self::text($tag['Key'] ?? null)] = self::text($tag['Value'] ?? null);
+        }
+        return $found;
+    }
+
     /** Lets only this CloudFront distribution read the objects (origin access control), over HTTPS. */
     public function allow(string $bucket, string $distributionArn): void
     {

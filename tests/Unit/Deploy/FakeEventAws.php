@@ -126,6 +126,13 @@ final class FakeEventAws
                 return new Result(['Contents' => []]);
             case 'GetResources':
                 return new Result(['ResourceTagMappingList' => []]);
+            case 'DeleteRole':
+                unset($this->roles[(string) $params['RoleName']]);
+                return new Result([]);
+            case 'GetGroupQuery':
+                throw AwsMocks::error(\Aws\ResourceGroups\Exception\ResourceGroupsException::class, $op, 'NotFoundException', 404);
+            case 'DescribeVpcEndpoints':
+                return new Result(['VpcEndpoints' => []]);
             case 'GetRole':
                 $role = (string) $params['RoleName'];
                 if (! isset($this->roles[$role])) {
@@ -154,7 +161,7 @@ final class FakeEventAws
     /** Operations whose answer nothing reads: anything else is a call this fake does not know, and fails the test. */
     private const EMPTY_ANSWERS = [
         'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'CopyObject', 'DeleteObjects',
-        'CreateRole', 'PutRolePolicy', 'TagRole',
+        'CreateRole', 'PutRolePolicy', 'TagRole', 'DeleteRolePolicy',
         'UpdateFunctionCode', 'TagResource', 'AddPermission', 'PutFunctionEventInvokeConfig', 'DeleteFunctionConcurrency', 'DeleteFunction',
         'RemoveTargets', 'CreateRoute', 'UpdateRoute', 'UpdateIntegration', 'CreateStage', 'UpdateStage', 'DeleteStage',
     ];

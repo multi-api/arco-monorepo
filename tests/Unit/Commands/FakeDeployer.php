@@ -122,6 +122,11 @@ final class FakeDeployer implements Deployer
         if ($this->releaseError !== null) {
             throw $this->releaseError;
         }
+        if ($config->web->isEvent()) {
+            // Event mode: the HTTP API serves the classic web function.
+            return new DeployResult('a1b2c3.execute-api.us-east-1.amazonaws.com', $prepared->revisionId, $prepared->previousRevisionId, $prepared->bucket, $prepared->key, [], $prepared->consoleVersion, $prepared->previousConsoleVersion, $prepared->workerVersions, $prepared->httpVersions,
+                web: ['mode' => 'event', 'function' => $config->webFunctionName(), 'url' => 'https://a1b2c3.execute-api.us-east-1.amazonaws.com']);
+        }
         return new DeployResult('abc.on.aws', $prepared->revisionId, $prepared->previousRevisionId, $prepared->bucket, $prepared->key, [], $prepared->consoleVersion, $prepared->previousConsoleVersion, $prepared->workerVersions, $prepared->httpVersions);
     }
 
@@ -356,6 +361,15 @@ final class FakeDeployer implements Deployer
     {
         $this->resourcesConfirmed = $confirmed;
         return $this->taggedError !== null ? throw $this->taggedError : $this->tagged;
+    }
+    /** what webUrl() returns */
+    public ?string $webUrl = null;
+    /** thrown by webUrl() */
+    public ?\Throwable $webUrlError = null;
+    public function webUrl(AppConfig $config): ?string
+    {
+        $this->calls[] = 'webUrl';
+        return $this->webUrlError !== null ? throw $this->webUrlError : $this->webUrl;
     }
     public function describe(AppConfig $config): ?AppStatus { $this->calls[] = 'describe'; return $this->describeError !== null ? throw $this->describeError : $this->status; }
 }

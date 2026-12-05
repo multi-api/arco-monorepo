@@ -1286,7 +1286,9 @@ final class AwsDeployer implements Deployer
     {
         $function = new LambdaFunction($this->aws->lambda(), $this->sleeper);
         $found = [];
-        foreach ([$config->consoleFunctionName(), ...array_map(fn (string $queue) => $config->workerFunctionName($queue), $queues), ...array_map(fn (string $name) => $config->httpFunctionName($name), $http)] as $name) {
+        // Event web mode: the web function is a classic function that runs in the VPC like the console.
+        $web = $config->web->isEvent() ? [$config->webFunctionName()] : [];
+        foreach ([$config->consoleFunctionName(), ...array_map(fn (string $queue) => $config->workerFunctionName($queue), $queues), ...array_map(fn (string $name) => $config->httpFunctionName($name), $http), ...$web] as $name) {
             $versions = $function->vpcVersions($name);
             if ($versions !== []) {
                 $found[$name] = $versions;
@@ -1855,7 +1857,8 @@ final class AwsDeployer implements Deployer
         ['queues' => $queues, 'http' => $http] = $this->functionsToRemove($config, $step);
         // Before anything is deleted: a resource another app or environment owns stops the whole remove.
         $executionRole = null;
-        $web = $this->checkRemoval($config, $queues, $http, $executionRole);
+        $eventWeb = null;
+        $web = $this->checkRemoval($config, $queues, $http, $executionRole, $eventWeb);
         $webExists = $web !== null;
         // Read with the ownership check, while the Web Function still carries it; released once the functions are gone.
         // With the Web Function gone (a remove stopped half way), the endpoints carrying the environment's usage tag.
@@ -1886,6 +1889,9 @@ final class AwsDeployer implements Deployer
         if ($config->domains !== [] || $this->stackExists($config)) {
             $this->customDomains($config)->remove($config, $step);
         }
+        if ($eventWeb !== null) {
+            $this->removeEventWeb($config, $eventWeb, $step);
+        }
         // The rule goes first: it would otherwise keep invoking a function that no longer exists.
         if ($this->schedulerRuleExists($config, fn (string $error) => $step('remove.scheduler_unreadable', ['rule' => SchedulerRule::name($config), 'error' => $error]))) {
             $step('remove.step_scheduler', ['rule' => SchedulerRule::name($config)]);
@@ -1900,8 +1906,11 @@ final class AwsDeployer implements Deployer
         $this->removeResources($config, $step);
         $step('remove.step_console', ['function' => $config->consoleFunctionName()]);
         $this->consoleFunction()->delete($config->consoleFunctionName());
-        $step('remove.step_function', ['function' => $config->functionName()]);
-        (new WebFunctions($this->aws->lambdaWeb(), $this->sleeper))->delete($config->functionName());
+        // Event web mode has no Web Function, unless a switch from function mode was left unfinished.
+        if (! $config->web->isEvent() || $webExists) {
+            $step('remove.step_function', ['function' => $config->functionName()]);
+            (new WebFunctions($this->aws->lambdaWeb(), $this->sleeper))->delete($config->functionName());
+        }
         // After the functions that use it; the execution role after it, like every deploy keeps them.
         if ($connector) {
             $this->removeConnector($config, 'remove.', $step);
@@ -2246,12 +2255,16 @@ final class AwsDeployer implements Deployer
      * @param list<string> $queues
      * @param list<string> $http
      * @param NamedResource|null $executionRole set to the execution role Arco manages, null when there is none
+     * @param array{webFunction: ?NamedResource, function: ?NamedResource, rule: ?NamedResource, api: array{id: string, endpoint: string, tags: array<string, string>}|null, bucket: ?string}|null $eventWeb
+     *        set in event web mode to what of it exists (eventWebToRemove()), null in function mode
      * @return NamedResource|null the web function, null when it does not exist
      * @throws DeployException remove.not_owned, remove.untagged_resource, remove.tags_unreadable
      */
-    private function checkRemoval(AppConfig $config, array $queues, array $http, ?NamedResource &$executionRole = null): ?NamedResource
+    private function checkRemoval(AppConfig $config, array $queues, array $http, ?NamedResource &$executionRole = null, ?array &$eventWeb = null): ?NamedResource
     {
         $guard = new OwnershipGuard($this->aws);
+        // Event web mode first: its HTTP API and assets bucket are checked here, the rest with the other resources below.
+        $eventWeb = $config->web->isEvent() ? $this->eventWebToRemove($config, $guard) : null;
         $rule = $guard->schedulerRule(SchedulerRule::name($config));
         // A rule EventBridge refuses to describe is not deleted either (remove.scheduler_unreadable).
         $resources = [$rule !== null && OwnershipGuard::isUndescribed($rule) ? null : $rule];
@@ -2263,6 +2276,10 @@ final class AwsDeployer implements Deployer
         }
         $resources[] = $guard->lambdaFunction($config->consoleFunctionName(), OwnershipGuard::CONSOLE_MARKER);
         $resources[] = $web = $guard->webFunction($config->functionName(), self::prefix($config));
+        if ($eventWeb !== null) {
+            // A Web Function by the web function's name (environment "<env>-web"'s) is never this environment's: refused.
+            $resources = [...$resources, $eventWeb['webFunction'], $eventWeb['function'], $eventWeb['rule']];
+        }
         if ($config->role === null) {
             $role = $executionRole = $guard->role(ExecutionRole::roleName($config));
             // The role (and CloudFront) serve the function in the role's region: a region() change followed by
@@ -2274,6 +2291,74 @@ final class AwsDeployer implements Deployer
         }
         $guard->checkRemoval($config, array_values(array_filter($resources)));
         return $web;
+    }
+
+    /**
+     * Event web mode, read-only before anything is deleted: the classic web function, the warm-up rule, the HTTP API
+     * and the assets bucket that exist. The API and the bucket are refused here when another app or environment owns
+     * them (or nothing shows they are Arco's); the functions and the rule with the other resources (checkRemoval()).
+     * A bucket by the assets bucket's name without arco:managed=web-assets is not the assets bucket (a storage()
+     * bucket named "assets", say): it is kept, like every user bucket.
+     *
+     * @return array{webFunction: ?NamedResource, function: ?NamedResource, rule: ?NamedResource, api: array{id: string, endpoint: string, tags: array<string, string>}|null, bucket: ?string}
+     * @throws DeployException remove.not_owned, remove.untagged_resource, remove.tags_unreadable
+     */
+    private function eventWebToRemove(AppConfig $config, OwnershipGuard $guard): array
+    {
+        $name = $config->webFunctionName();
+        $api = $this->webGateway($config)->find($config);
+        if ($api !== null) {
+            Ownership::check($api['tags'], $config, self::apiResource($config), false, false, 'remove');
+        }
+        $bucket = AssetsBucket::name($config, $this->aws->accountId());
+        try {
+            $tags = (new AssetsBucket($this->aws->s3()))->tags($bucket);
+        } catch (AwsException $e) {
+            if ($e->getStatusCode() !== 403 && ! self::isAccessDenied($e)) {
+                throw $e;
+            }
+            throw DeployException::make('remove.tags_unreadable', ['resource' => $bucket, 'action' => 's3:GetBucketTagging', 'error' => self::awsError($e)]);
+        }
+        if ($tags !== null && ($tags['arco:managed'] ?? null) === AssetsBucket::MANAGED) {
+            Ownership::check($tags, $config, $bucket, false, false, 'remove');
+        } else {
+            $bucket = null;
+        }
+        return [
+            'webFunction' => $guard->webFunction($name, self::prefix($config)),
+            'function' => $guard->lambdaFunction($name, OwnershipGuard::WEB_MARKER),
+            'rule' => $guard->schedulerRule(WarmRule::name($config), WarmRule::MARKER),
+            'api' => $api,
+            'bucket' => $bucket,
+        ];
+    }
+
+    /**
+     * Event web mode, after the distribution: the warm-up rule (it would otherwise keep invoking the function), the HTTP
+     * API, the web function, then the assets bucket, emptied first (Arco's build output, not user data). Only what
+     * eventWebToRemove() found, after checkRemoval().
+     *
+     * @param array{webFunction: ?NamedResource, function: ?NamedResource, rule: ?NamedResource, api: array{id: string, endpoint: string, tags: array<string, string>}|null, bucket: ?string} $eventWeb
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function removeEventWeb(AppConfig $config, array $eventWeb, callable $step): void
+    {
+        if ($eventWeb['rule'] !== null) {
+            $step('remove.step_web', ['name' => WarmRule::name($config)]);
+            $this->warmRule()->delete($config);
+        }
+        if ($eventWeb['api'] !== null) {
+            $step('remove.step_web', ['name' => self::apiResource($config)]);
+            $this->webGateway($config)->delete($config);
+        }
+        if ($eventWeb['function'] !== null) {
+            $step('remove.step_web', ['name' => $config->webFunctionName()]);
+            $this->eventWebFunction()->remove($config);
+        }
+        if ($eventWeb['bucket'] !== null) {
+            $step('remove.step_web', ['name' => $eventWeb['bucket']]);
+            (new AssetsBucket($this->aws->s3()))->remove($eventWeb['bucket'], self::tags($config));
+        }
     }
 
     /**
@@ -2489,14 +2574,67 @@ final class AwsDeployer implements Deployer
         };
     }
 
-    public function describe(AppConfig $config): ?AppStatus
+    public function webUrl(AppConfig $config): ?string
     {
+        if ($config->web->isEvent()) {
+            $api = $this->webGateway($config)->find($config);
+            return $api === null || $api['endpoint'] === '' ? null : WebGateway::url($api['endpoint']);
+        }
+        $endpoint = (new WebFunctions($this->aws->lambdaWeb(), $this->sleeper))->endpoint($config->functionName());
+        $domain = $endpoint === null ? '' : WebFunctions::text($endpoint['domainName'] ?? null);
+        return $domain === '' ? null : Endpoint::scheme() . '://' . $domain;
+    }
+
+    /**
+     * What describe() reports of the web: its function's name and state, the domain that serves it and the live
+     * revision (Web Function) or version (event mode); null when the function does not exist.
+     *
+     * @return array{0: string, 1: string, 2: ?string, 3: ?string}|null
+     */
+    private function webStatus(AppConfig $config): ?array
+    {
+        if ($config->web->isEvent()) {
+            $name = $config->webFunctionName();
+            $functions = $this->eventWebFunction()->function();
+            $function = $functions->get($name);
+            if ($function === null) {
+                return null;
+            }
+            $version = null;
+            $domain = null;
+            try {
+                $version = $functions->liveVersion($name);
+            } catch (AwsException) {
+                // Unknown without lambda:GetAlias; the rest of the status still shows.
+            }
+            try {
+                $url = $this->webUrl($config);
+                $domain = $url === null ? null : (string) parse_url($url, PHP_URL_HOST);
+            } catch (AwsException) {
+                // Unknown without apigateway:GET; the rest of the status still shows.
+            }
+            return [$name, WebFunctions::text($function['State'] ?? null), $domain, $version];
+        }
         $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
         $function = $web->get($config->functionName());
         if ($function === null) {
             return null;
         }
         $endpoint = $web->endpoint($config->functionName());
+        return [
+            $config->functionName(),
+            WebFunctions::text($function['state'] ?? null),
+            $endpoint === null ? null : WebFunctions::text($endpoint['domainName'] ?? null),
+            $endpoint === null ? null : WebFunctions::activeRevision($endpoint),
+        ];
+    }
+
+    public function describe(AppConfig $config): ?AppStatus
+    {
+        $web = $this->webStatus($config);
+        if ($web === null) {
+            return null;
+        }
         $consoleVersion = null;
         $consoleVersionError = null;
         try {
@@ -2550,10 +2688,10 @@ final class AwsDeployer implements Deployer
         $http = $this->httpStatus($config);
         $located = $this->located($config);
         return new AppStatus(
-            $config->functionName(),
-            WebFunctions::text($function['state'] ?? null),
-            $endpoint === null ? null : WebFunctions::text($endpoint['domainName'] ?? null),
-            $endpoint === null ? null : WebFunctions::activeRevision($endpoint),
+            $web[0],
+            $web[1],
+            $web[2],
+            $web[3],
             $distribution['domain'] ?? null,
             $distribution['status'] ?? null,
             $config->consoleEnabled() ? $config->consoleFunctionName() : null,
