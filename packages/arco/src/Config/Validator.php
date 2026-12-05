@@ -560,7 +560,7 @@ final class Validator
                 $result->error('config.http_routes_missing', ['name' => $name]);
             }
             foreach ([...$http->routes, ...$http->invalidRoutes] as $route) {
-                if (in_array($route, $http->invalidRoutes, true) || ! HttpRoutes::valid($route)) {
+                if (in_array($route, $http->invalidRoutes, true) || ! HttpRoutes::valid($route) || ($http->viaDomain() && ! HttpRoutes::validForDomain($route))) {
                     $result->error('config.http_route_invalid', ['name' => $name, 'route' => $route]);
                 }
             }
@@ -589,27 +589,29 @@ final class Validator
      */
     private static function validateHttpViaDomain(AppConfig $config, ValidationResult $result): void
     {
-        $taken = [];
+        /** @var list<array{string, string}> $seen route and function name */
+        $seen = [];
+        $patterns = [];
         foreach ($config->httpViaDomain() as $http) {
+            $own = [];
             foreach ($http->routes as $route) {
-                if (! HttpRoutes::valid($route)) {
+                if (! HttpRoutes::validForDomain($route)) {
                     continue;
                 }
-                $other = null;
-                foreach (HttpRoutes::pathPatterns([$route]) as $pattern) {
-                    if (isset($taken[$pattern]) && $taken[$pattern] !== $http->name) {
-                        $other = $taken[$pattern];
+                foreach ($seen as [$other, $otherName]) {
+                    if ($otherName !== $http->name && HttpRoutes::overlap($route, $other)) {
+                        $result->error('config.http_route_taken', ['route' => $route, 'name' => $http->name, 'other' => $otherName]);
+                        break;
                     }
                 }
-                if ($other !== null) {
-                    $result->error('config.http_route_taken', ['route' => $route, 'name' => $http->name, 'other' => $other]);
-                    continue;
-                }
+                $own[] = [$route, $http->name];
                 foreach (HttpRoutes::pathPatterns([$route]) as $pattern) {
-                    $taken[$pattern] = $http->name;
+                    $patterns[$pattern] = true;
                 }
             }
+            $seen = [...$seen, ...$own];
         }
+        $taken = $patterns;
         if (count($taken) > self::MAX_HTTP_VIA_DOMAIN_PATTERNS) {
             $result->error('config.http_via_domain_too_many_routes', ['count' => count($taken), 'max' => self::MAX_HTTP_VIA_DOMAIN_PATTERNS]);
         }
