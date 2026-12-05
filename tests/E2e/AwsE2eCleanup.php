@@ -28,6 +28,10 @@ use Multiapi\Arco\Logs\LogGroups;
  *   carries both arco:app=<app> and arco:environment=e2e (groups Arco created, or tagged), or neither
  *   (Lambda creates a group untagged on the first invoke, and a profile without logs:TagResource leaves
  *   it so). A group tagged for another app or environment is skipped and reported.
+ * - Event web mode (->web('event')): `arco remove` deletes its HTTP API, warm-up rule and assets bucket; if it
+ *   failed, the API (named exactly <app>-e2e, planned by its id) and the rule (exactly arco-<app>-e2e-web-warm)
+ *   are planned only with both run tags read from their own service. The assets bucket
+ *   (<app>-e2e-assets-<account>) falls under the bucket rule above.
  * - The APP_KEY parameter is the one exception to tags: it is deleted by its exact name,
  *   /<app>/e2e/app-key, which only this run's random app name produces.
  * - apply() deletes only items of the plan of the same instance's app and checks name and tags
@@ -43,8 +47,10 @@ final class AwsE2eCleanup
     private const QUEUE = 'sqs-queue';
     private const LOG_GROUP = 'logs-log-group';
     private const PARAMETER = 'ssm-parameter';
-    /** apply() order: nothing depends on a queue being gone, but the bucket takes longest. */
-    private const ORDER = [self::QUEUE, self::TABLE, self::BUCKET, self::LOG_GROUP, self::PARAMETER];
+    private const API = 'apigateway-api';
+    private const RULE = 'events-rule';
+    /** apply() order: the warm-up rule and the API (which reach the web function) first; the bucket takes longest. */
+    private const ORDER = [self::RULE, self::API, self::QUEUE, self::TABLE, self::BUCKET, self::LOG_GROUP, self::PARAMETER];
 
     /** The app of the last plan(); apply() works for it only. */
     private ?string $app = null;
@@ -132,6 +138,12 @@ final class AwsE2eCleanup
         foreach ($this->taggedResources($app) as $resource) {
             $add($resource['type'], $resource['name']);
         }
+        foreach ($this->apisNamed($this->apiName()) as $id) {
+            $add(self::API, $id);
+        }
+        if ($this->ruleTags($this->ruleName()) !== null) {
+            $add(self::RULE, $this->ruleName());
+        }
 
         $plan = [];
         foreach ($candidates as $candidate) {
@@ -175,6 +187,8 @@ final class AwsE2eCleanup
                     self::BUCKET => $this->deleteBucket($name),
                     self::LOG_GROUP => Aws::call($this->aws->logs(), 'DeleteLogGroup', ['logGroupName' => $name]),
                     self::PARAMETER => Aws::call($this->aws->ssm(), 'DeleteParameter', ['Name' => $name]),
+                    self::API => Aws::call($this->aws->apiGatewayV2(), 'DeleteApi', ['ApiId' => $name]),
+                    self::RULE => $this->deleteRule($name),
                     default => throw new \LogicException("problem() let an unknown type through: $type"),
                 };
                 ($this->say)("[cleanup] deleted $type $name");
@@ -198,6 +212,18 @@ final class AwsE2eCleanup
         return $this->app . '-' . self::ENVIRONMENT . '-';
     }
 
+    /** The HTTP API of event web mode is named like the web function's <app>-<env>. */
+    private function apiName(): string
+    {
+        return $this->app . '-' . self::ENVIRONMENT;
+    }
+
+    /** WarmRule::name(): arco-<app>-<env>-web-warm (a run app name keeps it far below 64 characters). */
+    private function ruleName(): string
+    {
+        return 'arco-' . $this->app . '-' . self::ENVIRONMENT . '-web-warm';
+    }
+
     private function parameterName(): string
     {
         return '/' . $this->app . '/' . self::ENVIRONMENT . '/app-key';
@@ -212,6 +238,27 @@ final class AwsE2eCleanup
         if ($type === self::LOG_GROUP) {
             return $this->logGroupProblem($name);
         }
+        if ($type === self::API || $type === self::RULE) {
+            if ($type === self::RULE && $name !== $this->ruleName()) {
+                return 'not the run\'s warm-up rule ' . $this->ruleName();
+            }
+            if ($type === self::API) {
+                $api = $this->api($name);
+                if ($api === null) {
+                    return 'no longer exists';
+                }
+                if ($api['name'] !== $this->apiName()) {
+                    return 'not named ' . $this->apiName() . ' (is ' . $api['name'] . ')';
+                }
+                $tags = $api['tags'];
+            } else {
+                $tags = $this->ruleTags($name);
+                if ($tags === null) {
+                    return 'no longer exists';
+                }
+            }
+            return $this->tagProblem($tags);
+        }
         if (! in_array($type, [self::BUCKET, self::TABLE, self::QUEUE], true)) {
             return 'not a resource type the cleanup deletes';
         }
@@ -222,11 +269,86 @@ final class AwsE2eCleanup
         if ($tags === null) {
             return 'no longer exists';
         }
+        return $this->tagProblem($tags);
+    }
+
+    /** @param array<string, string> $tags */
+    private function tagProblem(array $tags): ?string
+    {
         if (($tags['arco:app'] ?? null) !== $this->app || ($tags['arco:environment'] ?? null) !== self::ENVIRONMENT) {
             $found = $tags === [] ? 'none' : implode(', ', array_map(static fn (string $k, string $v): string => "$k=$v", array_keys($tags), array_values($tags)));
             return 'not tagged arco:app=' . $this->app . ' and arco:environment=' . self::ENVIRONMENT . " (tags: $found)";
         }
         return null;
+    }
+
+    /** @return list<string> the ids of the HTTP APIs named exactly $name */
+    private function apisNamed(string $name): array
+    {
+        $ids = [];
+        $token = null;
+        do {
+            $page = Aws::call($this->aws->apiGatewayV2(), 'GetApis', $token === null ? [] : ['NextToken' => $token]);
+            foreach (Aws::maps($page['Items'] ?? []) as $api) {
+                $id = Aws::string($api['ApiId'] ?? null);
+                if ($id !== null && ($api['Name'] ?? null) === $name) {
+                    $ids[] = $id;
+                }
+            }
+            $token = Aws::string($page['NextToken'] ?? null);
+        } while ($token !== null);
+        return $ids;
+    }
+
+    /** @return array{name: string, tags: array<string, string>}|null the API's name and tags as API Gateway reports them; null when it does not exist */
+    private function api(string $id): ?array
+    {
+        try {
+            $api = Aws::call($this->aws->apiGatewayV2(), 'GetApi', ['ApiId' => $id]);
+        } catch (AwsException $e) {
+            if ($e->getAwsErrorCode() === 'NotFoundException') {
+                return null;
+            }
+            throw $e;
+        }
+        return ['name' => Aws::string($api['Name'] ?? null) ?? '', 'tags' => array_filter(Aws::map($api['Tags'] ?? []), 'is_string')];
+    }
+
+    /** @return array<string, string>|null the rule's tags as EventBridge reports them; null when there is no such rule */
+    private function ruleTags(string $name): ?array
+    {
+        try {
+            $rule = Aws::call($this->aws->eventBridge(), 'DescribeRule', ['Name' => $name]);
+        } catch (AwsException $e) {
+            if ($e->getAwsErrorCode() === 'ResourceNotFoundException') {
+                return null;
+            }
+            throw $e;
+        }
+        $tags = [];
+        foreach (Aws::maps(Aws::call($this->aws->eventBridge(), 'ListTagsForResource', ['ResourceARN' => Aws::string($rule['Arn'] ?? null) ?? ''])['Tags'] ?? []) as $tag) {
+            $key = Aws::string($tag['Key'] ?? null);
+            if ($key !== null) {
+                $tags[$key] = Aws::string($tag['Value'] ?? null) ?? '';
+            }
+        }
+        return $tags;
+    }
+
+    /** EventBridge deletes a rule only without targets: they go first. */
+    private function deleteRule(string $name): void
+    {
+        $ids = [];
+        foreach (Aws::maps(Aws::call($this->aws->eventBridge(), 'ListTargetsByRule', ['Rule' => $name])['Targets'] ?? []) as $target) {
+            $id = Aws::string($target['Id'] ?? null);
+            if ($id !== null) {
+                $ids[] = $id;
+            }
+        }
+        if ($ids !== []) {
+            Aws::call($this->aws->eventBridge(), 'RemoveTargets', ['Rule' => $name, 'Ids' => $ids]);
+        }
+        Aws::call($this->aws->eventBridge(), 'DeleteRule', ['Name' => $name]);
     }
 
     /** @return list<string> the groups of the run's functions: web (and its .local), console and queue workers */

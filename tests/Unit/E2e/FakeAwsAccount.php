@@ -13,7 +13,7 @@ use Multiapi\Arco\Aws\AwsClients;
 
 /**
  * An in-memory AWS account for AwsE2eCleanup: S3 buckets (with object versions), DynamoDB tables, SQS
- * queues and SSM parameters with their tags, answered through the SDK's handler, so nothing leaves
+ * queues, SSM parameters, HTTP APIs and EventBridge rules with their tags, answered through the SDK's handler, so nothing leaves
  * the process. Every call is recorded by operation name.
  */
 final class FakeAwsAccount
@@ -32,6 +32,10 @@ final class FakeAwsAccount
     public array $logGroups = [];
     /** @var array<string, array<string, string>> parameter name => tags */
     public array $parameters = [];
+    /** @var array<string, array{name: string, tags: array<string, string>}> HTTP API id => name and tags */
+    public array $apis = [];
+    /** @var array<string, array{tags: array<string, string>, targets: list<string>}> EventBridge rule name => tags and target ids */
+    public array $rules = [];
     /** @var list<array{0: string, 1: ?string}> S3 bucket operation => the ExpectedBucketOwner it sent */
     public array $bucketOwners = [];
     /** @var list<string> operations this account's profile may not call (AccessDeniedException) */
@@ -169,6 +173,11 @@ final class FakeAwsAccount
                 $page = array_slice(array_values($names), $offset, 2);
                 return ['logGroups' => array_map(static fn (string $g): array => ['logGroupName' => $g], $page), ...($offset + 2 < count($names) ? ['nextToken' => (string) ($offset + 2)] : [])];
             case 'ListTagsForResource':
+                if (isset($args['ResourceARN'])) {
+                    // EventBridge (CloudWatch Logs names it resourceArn).
+                    $rule = substr($string('ResourceARN'), (int) strrpos($string('ResourceARN'), '/') + 1);
+                    return ['Tags' => self::tagList(($this->rules[$rule] ?? throw self::error($operation, 'ResourceNotFoundException', 400))['tags'])];
+                }
                 $arn = $string('resourceArn');
                 $group = substr($arn, (int) strpos($arn, ':log-group:') + 11);
                 return ['tags' => $this->logGroups[$group] ?? throw self::error($operation, 'ResourceNotFoundException', 400)];
@@ -176,6 +185,36 @@ final class FakeAwsAccount
                 $group = $string('logGroupName');
                 isset($this->logGroups[$group]) || throw self::error($operation, 'ResourceNotFoundException', 400);
                 unset($this->logGroups[$group]);
+                return [];
+
+            case 'GetApis':
+                return ['Items' => array_map(static fn (string $id, array $api): array => ['ApiId' => $id, 'Name' => $api['name'], 'Tags' => $api['tags']], array_keys($this->apis), array_values($this->apis))];
+            case 'GetApi':
+                $api = $this->apis[$string('ApiId')] ?? throw self::error($operation, 'NotFoundException', 404);
+                return ['ApiId' => $string('ApiId'), 'Name' => $api['name'], 'Tags' => $api['tags']];
+            case 'DeleteApi':
+                isset($this->apis[$string('ApiId')]) || throw self::error($operation, 'NotFoundException', 404);
+                unset($this->apis[$string('ApiId')]);
+                return [];
+
+            case 'DescribeRule':
+                isset($this->rules[$string('Name')]) || throw self::error($operation, 'ResourceNotFoundException', 400);
+                return ['Name' => $string('Name'), 'Arn' => 'arn:aws:events:' . self::REGION . ":{$this->account}:rule/" . $string('Name')];
+            case 'ListTargetsByRule':
+                $rule = $this->rules[$string('Rule')] ?? throw self::error($operation, 'ResourceNotFoundException', 400);
+                return ['Targets' => array_map(static fn (string $id): array => ['Id' => $id, 'Arn' => 'arn:aws:lambda:x'], $rule['targets'])];
+            case 'RemoveTargets':
+                $name = $string('Rule');
+                $ids = is_array($args['Ids'] ?? null) ? $args['Ids'] : [];
+                $this->rules[$name]['targets'] = array_values(array_diff($this->rules[$name]['targets'] ?? [], $ids));
+                return ['FailedEntryCount' => 0];
+            case 'DeleteRule':
+                $name = $string('Name');
+                // As EventBridge does: a rule with targets cannot be deleted.
+                if (($this->rules[$name]['targets'] ?? []) !== []) {
+                    throw self::error($operation, 'ValidationException', 400);
+                }
+                unset($this->rules[$name]);
                 return [];
 
             case 'DescribeParameters':

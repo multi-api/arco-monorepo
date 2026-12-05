@@ -30,7 +30,7 @@ trait E2eChecks
     /** The IAM client of the account the suite deploys to. */
     abstract protected static function iam(): IamClient;
 
-    /** @return array<string, string> extra environment for every arco process */
+    /** @return array<string, string|false> extra environment for every arco process (false unsets a variable) */
     protected static function processEnv(): array
     {
         return [];

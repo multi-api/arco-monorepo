@@ -17,6 +17,8 @@ final class ExampleE2eEnvironmentTest extends TestCase
     {
         AwsE2eTest::setEnv('ARCO_E2E_APP', null);
         AwsE2eTest::setEnv('ARCO_E2E_ACCOUNT', null);
+        AwsE2eTest::setEnv('ARCO_E2E_WEB', null);
+        AwsE2eTest::setEnv('ARCO_E2E_DOMAIN', null);
     }
 
     private static function load(): AppConfig
@@ -44,6 +46,23 @@ final class ExampleE2eEnvironmentTest extends TestCase
         self::assertNull($config->role);
     }
 
+    public function test_the_event_web_check_sets_event_mode_and_its_domain(): void
+    {
+        AwsE2eTest::setEnv('ARCO_E2E_APP', 'arco-e2e-0123abcd');
+        AwsE2eTest::setEnv('ARCO_E2E_WEB', 'event');
+        AwsE2eTest::setEnv('ARCO_E2E_DOMAIN', 'event.e2e.example.com');
+
+        $config = self::load();
+
+        self::assertTrue($config->web->isEvent());
+        self::assertSame(['event.e2e.example.com'], $config->domains);
+        self::assertSame('arco-e2e-0123abcd-e2e-web', $config->webFunctionName());
+
+        // Without ARCO_E2E_WEB the same domain is served in function mode (the check's switch).
+        AwsE2eTest::setEnv('ARCO_E2E_WEB', null);
+        self::assertFalse(self::load()->web->isEvent());
+    }
+
     public function test_defaults_without_a_run(): void
     {
         $config = self::load();
@@ -51,6 +70,8 @@ final class ExampleE2eEnvironmentTest extends TestCase
         self::assertSame('arco-example', $config->app);
         self::assertNull($config->account);
         self::assertSame('arco-ssm:/arco-example/e2e/app-key', $config->variables['APP_KEY']);
+        self::assertFalse($config->web->isEvent());
+        self::assertSame([], $config->domains);
     }
 
     public function test_dry_run_lists_what_the_run_creates_and_the_cleanup_deletes(): void
