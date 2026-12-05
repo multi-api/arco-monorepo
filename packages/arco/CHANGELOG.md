@@ -5,11 +5,31 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 ## Unreleased
 
-- **Added:** `http(..., via: 'domain')` (and `"via": "domain"` in the config layer): the HTTP function is reached only
-  through the environment's `domain()` instead of its own public Function URL. This release adds the option and its
-  validation; new keys `config.http_via_invalid`, `config.http_via_domain_needs_domain`,
-  `config.http_via_domain_too_many_routes` and `config.http_route_taken`. `arco info --resources --json` options of an
-  `http` item gain `via`.
+- **Added:** `http(..., via: 'domain')` (and `"via": "domain"` in the config layer): the HTTP function is served through
+  the environment's `domain()` instead of its own public Function URL. CloudFront routes the function's paths to it
+  (an exact route as `/x` and `/x/`, a prefix `/p/*` as `/p/?*`), its Function URL becomes `AWS_IAM` and only the
+  distribution may invoke it (Lambda statements `ArcoHttpCloudFrontUrl-<distributionId>` and
+  `ArcoHttpCloudFrontInvoke-<distributionId>`); with `tenantDomains()` the tenant distribution gets the same routes.
+  The deploy checks the new version, then the IAM URL with a SigV4-signed request, and only then moves CloudFront; a
+  failed check leaves CloudFront as it was. POST and PUT through the domain need the `x-amz-content-sha256` header
+  (Lambda's rule for origin access control), so webhook receivers keep `via: 'url'`; a shared session store is needed
+  to share sessions with the Web Function. Needs `domain()` and `multiapi/arco-laravel` `^0.29`, and the deploy profile
+  needs `lambda:InvokeFunctionUrl` on `*-http-*` (see
+  [Serving through the domain](docs/configuration.md#serving-through-the-domain)). New keys:
+  `config.http_via_invalid`, `config.http_via_domain_needs_domain`, `config.http_via_domain_too_many_routes`,
+  `config.http_route_taken`, `config.http_route_cached`, `deploy.http_linked`, `deploy.http_unlinked`,
+  `deploy.http_link_failed`, `deploy.http_url_unreadable`, `deploy.success_http_domain`, `info.http_status_domain`,
+  `info.http_served_domain_denied` and `info.http_served_domain_unknown`. `arco info --json` and
+  `arco info --resources --json` `http` entries gain `via` and `served`, the `deploy --json` result `http` entries gain
+  `via`, and `arco info --resources --json` options of an `http` item gain `via`.
+- **Added:** `multiapi/arco-laravel` `^0.29`: a function behind CloudFront (Arco sets `ARCO_HTTP_BEHIND_CLOUDFRONT=1`)
+  takes the host from `X-Forwarded-Host` and the client IP from `CloudFront-Viewer-Address`.
+- **Changed:** `PackageRequirements` asks for `multiapi/arco-laravel` `^0.29` (it was `^0.28`) for the features that
+  need the package, and `http(via: 'domain')` is refused with an older one.
+- **Changed:** a public Function URL (`via: 'url'`) now drops any `CloudFront-*` header a caller sends, so
+  `CloudFront-Viewer-Address` cannot be forged where no CloudFront is in front.
+- **Fixed:** the `telemetryNotice()` docblock sat on the wrong method of `DeployCommand` (no behaviour change), and
+  `arco info` shows where a `via: 'domain'` function is served also when its Function URL could not be read.
 
 ## 0.28.2
 
