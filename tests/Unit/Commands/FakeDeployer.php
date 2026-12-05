@@ -141,9 +141,16 @@ final class FakeDeployer implements Deployer
         }
     }
 
-    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
+    /** event mode: whether rollback() without a previous version finds an API this deploy created (and deletes it) */
+    public bool $apiCreated = true;
+
+    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = [], ?callable $onStep = null): void
     {
         $this->calls[] = 'rollback:' . ($revisionId ?? 'none') . ($consoleVersion === null ? '' : ":console=$consoleVersion");
+        // Like AwsDeployer: the step only when the API was deleted.
+        if ($revisionId === null && $config->web->isEvent() && $this->apiCreated && $onStep !== null) {
+            $onStep('deploy.web_api_removed', ['function' => $config->webFunctionName()]);
+        }
     }
 
     public function syncWorkers(AppConfig $config, array $workerVersions, \Closure $onStep): void

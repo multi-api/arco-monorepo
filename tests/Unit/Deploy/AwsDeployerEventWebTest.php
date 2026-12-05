@@ -205,6 +205,7 @@ final class AwsDeployerEventWebTest extends TestCase
             $this->prepare($deployer, $this->config());
             self::fail('the precheck must stop the deploy');
         } catch (DeployException $e) {
+            self::assertSame('deploy.web_check_failed_first', $e->key, 'nothing served before');
             self::assertSame(['function' => self::WEB, 'version' => '1', 'error' => 'HTTP 500'], $e->params);
         }
         self::assertNull($aws->functions[self::WEB]['alias']);
@@ -393,5 +394,151 @@ final class AwsDeployerEventWebTest extends TestCase
         }
 
         self::assertSame('3', $aws->functions[self::WEB]['alias'], 'live is back on the version that served');
+    }
+
+    public function test_event_first_deploy_release_failure_deletes_the_api(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->failures['PutFunctionConcurrency'] = AwsMocks::error(\Aws\Lambda\Exception\LambdaException::class, 'PutFunctionConcurrency', 'InvalidParameterValueException', 400, 'below the unreserved minimum');
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(maxInstances: 20);
+        $prepared = $this->prepare($deployer, $config);
+
+        try {
+            $deployer->release($config, $prepared, $this->step());
+            self::fail('the concurrency failure must stop the deploy');
+        } catch (\Aws\Lambda\Exception\LambdaException $e) {
+            self::assertSame('below the unreserved minimum', $e->getAwsErrorMessage());
+        }
+
+        self::assertContains('DeleteApi', $aws->calls);
+        self::assertSame([], $aws->apis, 'no public API serves the unverified version');
+        self::assertContains(['deploy.web_api_removed', ['function' => self::WEB]], $this->steps);
+    }
+
+    public function test_event_later_release_failure_puts_live_back(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWeb($aws, live: 3);
+        $aws->failures['PutFunctionConcurrency'] = AwsMocks::error(\Aws\Lambda\Exception\LambdaException::class, 'PutFunctionConcurrency', 'InvalidParameterValueException', 400);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(maxInstances: 20);
+        $prepared = $this->prepare($deployer, $config);
+
+        try {
+            $deployer->release($config, $prepared, $this->step());
+            self::fail('the concurrency failure must stop the deploy');
+        } catch (\Aws\Lambda\Exception\LambdaException) {
+        }
+
+        self::assertSame('3', $aws->functions[self::WEB]['alias']);
+        self::assertNotContains('DeleteApi', $aws->calls, 'the API serves the previous version again');
+    }
+
+    /** @return iterable<string, array{\Closure(FakeEventAws): void, string}> */
+    public static function foreignWebNames(): iterable
+    {
+        yield 'Web Function of environment production-web' => [fn (FakeEventAws $aws) => $aws->webFunctions[self::WEB] = ['tags' => ['arco:app' => 'shop', 'arco:environment' => 'production-web']], self::WEB];
+        yield 'classic function of app shop-production' => [fn (FakeEventAws $aws) => $aws->functions[self::WEB] = ['tags' => ['arco:app' => 'shop-production', 'arco:environment' => 'web'], 'description' => 'Arco web function', 'versions' => 1, 'alias' => '1', 'environment' => [], 'concurrency' => null], self::WEB];
+        yield 'HTTP API of staging' => [fn (FakeEventAws $aws) => $aws->apis['shop-production'] = ['id' => 'api9', 'tags' => ['arco:app' => 'shop', 'arco:environment' => 'staging']], 'shop-production (HTTP API)'];
+        yield 'warm rule of another app' => [fn (FakeEventAws $aws) => $aws->rules['arco-shop-production-web-warm'] = ['description' => WarmRule::MARKER, 'tags' => ['arco:app' => 'shop-production', 'arco:environment' => 'web']], 'arco-shop-production-web-warm'];
+    }
+
+    /** @param \Closure(FakeEventAws): void $setUp */
+    #[\PHPUnit\Framework\Attributes\DataProvider('foreignWebNames')]
+    public function test_event_force_still_refuses_foreign_web_names(\Closure $setUp, string $resource): void
+    {
+        $aws = new FakeEventAws();
+        $setUp($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep(), force: true);
+
+        try {
+            $this->prepare($deployer, $this->config());
+            self::fail('expected a refusal even with --force');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.not_owned', $e->key);
+            self::assertSame($resource, $e->params['resource']);
+        }
+        self::assertSame([], $aws->writes(), 'nothing tagged or changed');
+    }
+
+    public function test_event_force_takes_over_an_untagged_api(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->apis['shop-production'] = ['id' => 'api9', 'tags' => []];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep(), force: true);
+
+        $deployer->checkOwnership($this->config(), $this->step());
+
+        self::assertSame('arn:aws:apigateway:us-east-1::/apis/api9', $aws->paramsOf('TagResource')[0]['ResourceArn']);
+        self::assertContains(['deploy.ownership_forced', ['resource' => 'shop-production (HTTP API)', 'app' => 'shop', 'environment' => 'production']], $this->steps);
+    }
+
+    public function test_event_an_unreadable_warm_rule_is_refused(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->failures['DescribeRule'] = AwsMocks::error(\Aws\EventBridge\Exception\EventBridgeException::class, 'DescribeRule', 'AccessDeniedException', 403);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $this->prepare($deployer, $this->config());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.tags_unreadable', $e->key);
+            self::assertSame('arco-shop-production-web-warm', $e->params['resource']);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_event_prepare_without_check_ownership_still_refuses_a_foreign_web_function(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions[self::WEB] = ['tags' => ['arco:app' => 'shop', 'arco:environment' => 'production-web']];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $deployer->prepare($this->config(), $this->package(), $this->console(), ['APP_ENV' => 'production'], $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.not_owned', $e->key);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_event_the_secret_is_redacted_from_a_failed_update(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWeb($aws, live: 3, environment: ['ARCO_ORIGIN_SECRET' => 'kept-secret']);
+        $message = 'Lambda was unable to configure your environment variables because the environment variables you have provided exceeded the 4KB limit. String measured: {"ARCO_ORIGIN_SECRET":"kept-secret"}';
+        $aws->failures['UpdateFunctionConfiguration'] = AwsMocks::error(\Aws\Lambda\Exception\LambdaException::class, 'UpdateFunctionConfiguration', 'InvalidParameterValueException', 400, $message);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $this->prepare($deployer, $this->config(domain: true));
+            self::fail('the update failure must stop the deploy');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_update_failed', $e->key);
+            self::assertSame(self::WEB, $e->params['function']);
+            self::assertStringContainsString('exceeded the 4KB limit', (string) $e->params['reason']);
+            self::assertStringNotContainsString('kept-secret', $e->getMessage() . json_encode($e->params));
+            self::assertNull($e->getPrevious(), 'the AWS error with the secret is not chained');
+        }
+    }
+
+    public function test_event_the_secret_is_hidden_from_dumps_and_the_web_zip_is_not_uploaded(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWeb($aws, live: 3, environment: ['ARCO_ORIGIN_SECRET' => 'kept-secret']);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true);
+        $prepared = $this->prepare($deployer, $config);
+        $result = $deployer->release($config, $prepared, $this->step());
+
+        self::assertStringNotContainsString('kept-secret', print_r($prepared, true) . print_r($result, true));
+        $webZip = 'shop/production/' . str_repeat('a', 64) . '.zip';
+        foreach (['HeadObject', 'PutObject'] as $operation) {
+            self::assertNotContains($webZip, array_column($aws->paramsOf($operation), 'Key'), 'the web function runs the console zip');
+        }
+        self::assertNotContains('deploy.step_upload', array_column($this->steps, 0));
     }
 }

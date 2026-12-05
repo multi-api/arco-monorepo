@@ -651,8 +651,8 @@ final class DeployPipeline
      */
     private function removeFirstApi(AppConfig $config, Deployer $deployer, callable $onStep): void
     {
-        $deployer->rollback($config, null);
-        $onStep('deploy.web_api_removed', ['function' => $config->webFunctionName()]);
+        // The deployer reports deploy.web_api_removed when it deleted one.
+        $deployer->rollback($config, null, onStep: $onStep);
     }
 
     /**

@@ -73,11 +73,13 @@ interface Deployer
      * and each worker's live alias back to its version in $workerVersions (queue name => version), so an
      * event source mapping never feeds a version that is not live. In event web mode $revisionId is the web
      * function's version; null (its first deploy: no version to go back to) deletes the HTTP API this deploy
-     * created and leaves the function. In function mode null changes nothing.
+     * created (step deploy.web_api_removed, only when it was deleted) and leaves the function. In function mode null
+     * changes nothing.
      *
      * @param array<string, string> $workerVersions
+     * @param (callable(string, array<string, string|int>): void)|null $onStep
      */
-    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void;
+    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = [], ?callable $onStep = null): void;
 
     /**
      * Once the deploy is verified: points each queue worker's live alias at the version this deploy

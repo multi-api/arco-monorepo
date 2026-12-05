@@ -55,7 +55,7 @@ final class DeployPipelineTest extends TestCase
             if (($command[1] ?? '') !== 'install') {
                 return;
             }
-            foreach ([...array_diff(self::VENDOR_FILES, $this->withoutVendor), self::LOOP_OPTIONS] as $file) {
+            foreach ([...array_diff(self::VENDOR_FILES, $this->withoutVendor), ...($this->eventVendor ? [self::LOOP_OPTIONS] : [])] as $file) {
                 @mkdir(dirname("$cwd/$file"), 0777, true);
                 file_put_contents("$cwd/$file", $file === self::PROVIDER ? self::PROVIDER_06 : '<?php');
             }
@@ -64,6 +64,9 @@ final class DeployPipelineTest extends TestCase
 
     /** @var list<string> */
     private array $withoutVendor = [];
+
+    /** event-mode tests: the fake vendor also has what web('event') needs */
+    private bool $eventVendor = false;
 
     private const QUEUE_FILES = ['vendor/multiapi/arco-laravel/src/Console/WorkCommand.php', 'vendor/aws/aws-sdk-php/src/Sdk.php'];
 
@@ -1792,6 +1795,7 @@ final class DeployPipelineTest extends TestCase
 
     private function eventConfig(bool $domains = true, int|false $warm = 5): AppConfig
     {
+        $this->eventVendor = true;
         return ConfigResolver::resolve(
             App::make('shop')->console()->region('us-east-1')
                 ->web('event', warm: $warm)
@@ -1826,6 +1830,7 @@ final class DeployPipelineTest extends TestCase
                 ->environment('production')->toArray(),
             'production',
         );
+        $this->eventVendor = true;
         $deployer = new FakeDeployer('6');
 
         $this->pipeline()->deploy($config, new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
@@ -1870,5 +1875,17 @@ final class DeployPipelineTest extends TestCase
 
         self::assertTrue($outcome->rolledBack);
         self::assertSame(['resources', 'prepare', 'release', 'rollback:6'], $deployer->calls);
+    }
+
+    public function test_event_mode_a_failed_first_deploy_reports_no_removal_when_the_api_was_kept(): void
+    {
+        $deployer = new FakeDeployer(null, consoleVersion: '1');
+        $deployer->apiCreated = false;
+        $steps = [];
+
+        $this->pipeline()->deploy($this->eventConfig(domains: false), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(false), function (string $key) use (&$steps): void { $steps[] = $key; });
+
+        self::assertContains('rollback:none', $deployer->calls);
+        self::assertNotContains('deploy.web_api_removed', $steps);
     }
 }

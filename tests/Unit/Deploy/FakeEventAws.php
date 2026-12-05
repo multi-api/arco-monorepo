@@ -71,10 +71,10 @@ final class FakeEventAws
         ]);
     }
 
-    /** @return list<string> the calls that change something (not Get, List, Describe, Head, Invoke) */
+    /** @return list<string> the calls that change something or run code (not Get, List, Describe, Head) */
     public function writes(): array
     {
-        return array_values(array_filter($this->calls, fn (string $call) => ! preg_match('/^(Get|List|Describe|Head|Invoke$)/', $call)));
+        return array_values(array_filter($this->calls, fn (string $call) => ! preg_match('/^(Get|List|Describe|Head)/', $call)));
     }
 
     /** @return list<array<string, mixed>> the parameters of every call of $operation */
@@ -128,6 +128,22 @@ final class FakeEventAws
         }
         if (str_starts_with($host, 'lambda.')) {
             return $this->lambda($op, $params);
+        }
+        return $this->empty($op);
+    }
+
+    /** Operations whose answer nothing reads: anything else is a call this fake does not know, and fails the test. */
+    private const EMPTY_ANSWERS = [
+        'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'CopyObject', 'DeleteObjects',
+        'CreateRole', 'PutRolePolicy', 'TagRole',
+        'UpdateFunctionCode', 'TagResource', 'AddPermission', 'PutFunctionEventInvokeConfig', 'DeleteFunctionConcurrency', 'DeleteFunction',
+        'RemoveTargets', 'CreateRoute', 'UpdateRoute', 'UpdateIntegration', 'CreateStage', 'UpdateStage', 'DeleteStage',
+    ];
+
+    private function empty(string $op): Result
+    {
+        if (! in_array($op, self::EMPTY_ANSWERS, true)) {
+            throw new \LogicException("FakeEventAws does not answer $op.");
         }
         return new Result([]);
     }
@@ -225,7 +241,7 @@ final class FakeEventAws
             case 'ListVersionsByFunction':
                 return new Result(['Versions' => [['Version' => '$LATEST']]]);
         }
-        return new Result([]);
+        return $this->empty($op);
     }
 
     /** @param array<string, mixed> $params */
@@ -255,7 +271,7 @@ final class FakeEventAws
                 unset($this->rules[$name]);
                 return new Result([]);
         }
-        return new Result([]);
+        return $this->empty($op);
     }
 
     /** @param array<string, mixed> $params */
@@ -287,6 +303,6 @@ final class FakeEventAws
                 }
                 return new Result([]);
         }
-        return new Result([]);
+        return $this->empty($op);
     }
 }
