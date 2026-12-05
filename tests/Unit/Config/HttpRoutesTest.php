@@ -53,4 +53,24 @@ final class HttpRoutesTest extends TestCase
     {
         self::assertSame($expected, HttpRoutes::valid($route));
     }
+
+    /** @return iterable<string, array{list<string>, list<string>}> */
+    public static function patterns(): iterable
+    {
+        yield 'exact' => [['/x'], ['/x', '/x/']];
+        yield 'exact with trailing slash' => [['/x/'], ['/x', '/x/']];
+        yield 'root' => [['/'], ['/']];
+        yield 'prefix' => [['/p/*'], ['/p/*']];
+        yield 'mixed, deduplicated' => [['/x', '/p/*', '/x/', '/'], ['/x', '/x/', '/p/*', '/']];
+    }
+
+    /**
+     * @param list<string> $routes
+     * @param list<string> $expected
+     */
+    #[DataProvider('patterns')]
+    public function test_path_patterns(array $routes, array $expected): void
+    {
+        self::assertSame($expected, HttpRoutes::pathPatterns($routes));
+    }
 }

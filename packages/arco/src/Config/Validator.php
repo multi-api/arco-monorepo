@@ -43,6 +43,9 @@ final class Validator
     private const HOSTNAME = '/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/';
     private const CERTIFICATE = '/^arn:aws[a-z-]*:acm:us-east-1:\d{12}:certificate\/[A-Za-z0-9-]+$/';
     public const MAX_DOMAINS = 10;
+
+    /** CloudFront's default quota of cache behaviors per distribution. */
+    private const MAX_HTTP_VIA_DOMAIN_PATTERNS = 25;
     /** The worker keeps 3 s to answer for its batch and skips a job with less than 4 s left: below 10 s jobs barely run. */
     public const MIN_QUEUE_TIMEOUT = 10;
     /** Minutes between schedule:run invocations: the divisors of an hour that an EventBridge rate or cron expresses. */
@@ -570,6 +573,45 @@ final class Validator
             if ($http->maxInstances !== null && $http->maxInstances < 1) {
                 $result->error('config.http_max_instances_invalid', ['name' => $name, 'value' => $http->maxInstances]);
             }
+            if ($http->via !== 'url' && $http->via !== 'domain') {
+                $result->error('config.http_via_invalid', ['name' => $name]);
+            } elseif ($http->viaDomain() && $config->domains === []) {
+                $result->error('config.http_via_domain_needs_domain', ['name' => $name]);
+            }
+        }
+        self::validateHttpViaDomain($config, $result);
+    }
+
+    /**
+     * Two via-domain functions cannot share a CloudFront path pattern, and the patterns must fit the distribution's
+     * behavior quota. Only the http patterns are counted here: the framework preset's cached paths take more slots
+     * and are added by the deploy-time guard, which sees them.
+     */
+    private static function validateHttpViaDomain(AppConfig $config, ValidationResult $result): void
+    {
+        $taken = [];
+        foreach ($config->httpViaDomain() as $http) {
+            foreach ($http->routes as $route) {
+                if (! HttpRoutes::valid($route)) {
+                    continue;
+                }
+                $other = null;
+                foreach (HttpRoutes::pathPatterns([$route]) as $pattern) {
+                    if (isset($taken[$pattern]) && $taken[$pattern] !== $http->name) {
+                        $other = $taken[$pattern];
+                    }
+                }
+                if ($other !== null) {
+                    $result->error('config.http_route_taken', ['route' => $route, 'name' => $http->name, 'other' => $other]);
+                    continue;
+                }
+                foreach (HttpRoutes::pathPatterns([$route]) as $pattern) {
+                    $taken[$pattern] = $http->name;
+                }
+            }
+        }
+        if (count($taken) > self::MAX_HTTP_VIA_DOMAIN_PATTERNS) {
+            $result->error('config.http_via_domain_too_many_routes', ['count' => count($taken), 'max' => self::MAX_HTTP_VIA_DOMAIN_PATTERNS]);
         }
     }
 

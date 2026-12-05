@@ -3,6 +3,14 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Added:** `http(..., via: 'domain')` (and `"via": "domain"` in the config layer): the HTTP function is reached only
+  through the environment's `domain()` instead of its own public Function URL. This release adds the option and its
+  validation; new keys `config.http_via_invalid`, `config.http_via_domain_needs_domain`,
+  `config.http_via_domain_too_many_routes` and `config.http_route_taken`. `arco info --resources --json` options of an
+  `http` item gain `via`.
+
 ## 0.28.2
 
 Released 2026-12-05. Public suffix list `VERSION: 2026-12-05_07-17-00_UTC`. The real-AWS end-to-end run was not done for

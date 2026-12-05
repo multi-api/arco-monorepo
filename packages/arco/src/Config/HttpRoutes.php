@@ -26,6 +26,27 @@ final class HttpRoutes
         return false;
     }
 
+    /**
+     * The CloudFront path patterns of routes: an exact route `/x` takes `/x` and `/x/`, a prefix `/p/*` takes
+     * `/p/*`, the root `/` takes `/`. Deduplicated, in order.
+     *
+     * @param list<string> $routes
+     * @return list<string>
+     */
+    public static function pathPatterns(array $routes): array
+    {
+        $patterns = [];
+        foreach ($routes as $route) {
+            if (str_ends_with($route, '/*') || $route === '/') {
+                $patterns[] = $route;
+                continue;
+            }
+            $bare = self::withoutTrailingSlash($route);
+            array_push($patterns, $bare, $bare . '/');
+        }
+        return array_values(array_unique($patterns));
+    }
+
     private static function withoutTrailingSlash(string $path): string
     {
         return strlen($path) > 1 && str_ends_with($path, '/') ? substr($path, 0, -1) : $path;

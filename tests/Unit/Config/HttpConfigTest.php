@@ -197,4 +197,62 @@ final class HttpConfigTest extends TestCase
 
         self::assertContains('config.http_requires_laravel', $keys);
     }
+
+    // via
+
+    public function test_via_defaults_to_url_and_resolves_domain(): void
+    {
+        $http = ConfigResolver::resolve(self::app()->http('status', routes: ['/s/*'], via: 'domain')->environment('production')->toArray(), 'production')->http;
+        self::assertSame('url', $http[0]->via);
+        self::assertFalse($http[0]->viaDomain());
+        self::assertSame('domain', $http[1]->via);
+        self::assertTrue($http[1]->viaDomain());
+        $config = ConfigResolver::resolve(self::app()->http('status', routes: ['/s/*'], via: 'domain')->environment('production')->toArray(), 'production');
+        self::assertSame(['status'], array_map(fn (HttpConfig $h): string => $h->name, $config->httpViaDomain()));
+    }
+
+    public function test_via_is_not_in_the_array_unless_given(): void
+    {
+        self::assertSame(['routes' => ['/r']], self::app()->environment('production')->toArray()['http']['reports']);
+    }
+
+    public function test_via_resolves_from_the_layer(): void
+    {
+        $dir = self::projectDir();
+        file_put_contents("$dir/arco.cloud.json", json_encode(['schema' => 1, 'environments' => ['production' => ['http' => ['hooks' => ['routes' => ['/h/*'], 'via' => 'domain']]]]]));
+        $layer = ConfigLayer::load("$dir/arco.cloud.json");
+        $config = ConfigResolver::resolve(self::base()->toArray(), 'production', $layer);
+        self::assertSame('domain', $config->http[0]->via);
+    }
+
+    public function test_an_unknown_via_is_invalid(): void
+    {
+        self::assertContains(['key' => 'config.http_via_invalid', 'params' => ['name' => 'reports']], self::errors(self::base()->http('reports', routes: ['/r'], via: 'other')));
+    }
+
+    public function test_via_domain_needs_a_domain(): void
+    {
+        self::assertContains(['key' => 'config.http_via_domain_needs_domain', 'params' => ['name' => 'reports']], self::errors(self::base()->http('reports', routes: ['/r'], via: 'domain')));
+        self::assertNotContains('config.http_via_domain_needs_domain', self::keys(self::base()->domain('shop.example.com')->http('reports', routes: ['/r'], via: 'domain')));
+        self::assertNotContains('config.http_via_domain_needs_domain', self::keys(self::base()->http('reports', routes: ['/r'])));
+    }
+
+    public function test_two_via_domain_functions_cannot_serve_the_same_pattern(): void
+    {
+        $app = self::base()->domain('shop.example.com')->http('a', routes: ['/x', '/p/*'], via: 'domain')->http('b', routes: ['/x/', '/q'], via: 'domain');
+        self::assertContains(['key' => 'config.http_route_taken', 'params' => ['route' => '/x/', 'name' => 'b', 'other' => 'a']], self::errors($app));
+        $ok = self::base()->domain('shop.example.com')->http('a', routes: ['/x'], via: 'domain')->http('b', routes: ['/y'], via: 'domain')->http('c', routes: ['/x'], via: 'url');
+        self::assertNotContains('config.http_route_taken', self::keys($ok));
+    }
+
+    public function test_via_domain_routes_must_fit_the_behavior_quota(): void
+    {
+        $exact = array_map(fn (int $i): string => "/e$i", range(1, 12)); // 24 patterns
+        $fits = self::base()->domain('shop.example.com')->http('a', routes: [...$exact, '/p/*'], via: 'domain');
+        self::assertNotContains('config.http_via_domain_too_many_routes', self::keys($fits));
+        $over = self::base()->domain('shop.example.com')->http('a', routes: [...$exact, '/p/*', '/q/*'], via: 'domain');
+        self::assertContains(['key' => 'config.http_via_domain_too_many_routes', 'params' => ['count' => 26, 'max' => 25]], self::errors($over));
+        $urlOnly = self::base()->domain('shop.example.com')->http('a', routes: [...$exact, '/p/*', '/q/*']);
+        self::assertNotContains('config.http_via_domain_too_many_routes', self::keys($urlOnly));
+    }
 }

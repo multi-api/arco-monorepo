@@ -15,6 +15,13 @@ final readonly class HttpConfig
         public ?int $maxInstances = null,
         /** @var list<string> labels such as `(int)` of `routes` entries that were not strings; only the Validator reads them */
         public array $invalidRoutes = [],
+        /** `url`: the public Function URL (default); `domain`: reached only through the environment's CloudFront distribution. Any other value is kept for the Validator to refuse. */
+        public string $via = 'url',
     ) {
+    }
+
+    public function viaDomain(): bool
+    {
+        return $this->via === 'domain';
     }
 }
