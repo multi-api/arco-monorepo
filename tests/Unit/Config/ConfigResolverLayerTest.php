@@ -460,4 +460,31 @@ final class ConfigResolverLayerTest extends TestCase
         self::assertSame(['app', 'app', 'app'], [$config->sources['queues'], $config->sources['storage'], $config->sources['domains']]);
         self::assertFalse($config->queues[0]->adopt);
     }
+
+    public function test_layer_web_merges_per_key(): void
+    {
+        $raw = self::raw(null, fn (Environment $e) => $e->web('event', warm: 10));
+
+        $config = ConfigResolver::resolve($raw, 'production', self::layer(['settings' => ['web' => ['mode' => 'event']]]));
+
+        self::assertSame('event', $config->web->mode);
+        self::assertSame(10, $config->web->warm);
+        self::assertSame('environment', $config->sources['web']);
+
+        $fromLayer = ConfigResolver::resolve(self::raw(), 'production', self::layer(['settings' => ['web' => ['mode' => 'event', 'memory' => 256]]]));
+        self::assertSame('event', $fromLayer->web->mode);
+        self::assertSame(256, $fromLayer->web->memory);
+        self::assertSame('cloud', $fromLayer->sources['web']);
+    }
+
+    public function test_layer_web_conflict(): void
+    {
+        $raw = self::raw(null, fn (Environment $e) => $e->web('event', warm: 10));
+
+        $errors = self::conflicts($raw, self::layer(['settings' => ['web' => ['warm' => 3]]]));
+
+        self::assertSame('config.layer_conflict', $errors[0]['key']);
+        self::assertSame('setting', $errors[0]['params']['kind']);
+        self::assertSame('web.warm', $errors[0]['params']['name']);
+    }
 }

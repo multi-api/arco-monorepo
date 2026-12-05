@@ -294,4 +294,17 @@ final class ConfigLayerTest extends TestCase
             }
         }
     }
+
+    public function test_web_unknown_key_is_invalid(): void
+    {
+        $this->invalid($this->layer(['settings' => ['web' => ['mode' => 'event', 'gateway' => 'rest']]]), '/environments/production/settings/web/gateway');
+        $this->invalid($this->layer(['settings' => ['web' => ['mode' => 5]]]), '/environments/production/settings/web/mode');
+    }
+
+    public function test_web_warm_false_is_valid(): void
+    {
+        $layer = ConfigLayer::load($this->write($this->layer(['settings' => ['web' => ['mode' => 'event', 'warm' => false, 'requestsPerProcess' => 100]]])));
+
+        self::assertFalse($layer->entry['settings']['web']['warm']);
+    }
 }

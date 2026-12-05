@@ -198,4 +198,9 @@ final class ArcoJsonTest extends TestCase
             self::assertSame('', $e->params['pointer']);
         }
     }
+
+    public function test_web_is_not_an_arco_json_setting(): void
+    {
+        $this->invalid(['name' => 'orders', 'region' => 'us-east-1', 'runtime' => ['language' => 'go'], 'settings' => ['web' => ['mode' => 'event']], 'environments' => ['production' => []]], '/settings/web');
+    }
 }
