@@ -4,6 +4,7 @@ namespace Multiapi\Arco\Deploy\Domains;
 
 use Multiapi\Arco\Arco;
 use Multiapi\Arco\Config\AppConfig;
+use Multiapi\Arco\Config\HttpConfig;
 use Multiapi\Arco\Config\HttpRoutes;
 
 /** The CloudFormation template that puts an environment's endpoint behind CloudFront. */
@@ -132,13 +133,14 @@ final class DomainStack
      * `http-<name>` per function (its Function URL host), and a behavior per path pattern of its routes.
      *
      * @param array<string, string> $urls function name => Function URL host; a via-domain function without an entry gets no origin
+     * @param list<HttpConfig>|null $functions the functions to route (those with an entry in $urls); null: the config's via-domain ones
      * @return array{list<StackOrigin>, list<StackRoute>}
      */
-    public static function httpOrigins(AppConfig $config, array $urls): array
+    public static function httpOrigins(AppConfig $config, array $urls, ?array $functions = null): array
     {
         $origins = [];
         $routes = [];
-        foreach ($config->httpViaDomain() as $http) {
+        foreach ($functions ?? $config->httpViaDomain() as $http) {
             $host = $urls[$http->name] ?? null;
             if ($host === null) {
                 // No working URL (a function that failed its check, or does not exist): never routed to.

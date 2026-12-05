@@ -40,6 +40,9 @@ final class HttpFunctions
 
     private readonly LambdaFunction $function;
 
+    /** @var array<string, true> public functions whose URL activate() found AWS_IAM (they were served through the domain) */
+    private array $wasIam = [];
+
     public function __construct(private readonly LambdaClient $lambda, private readonly Sleeper $sleeper, private readonly ResourceGroupsTaggingAPIClient $tagging, private readonly ClientInterface $http, private readonly ?EndpointSigner $signer = null)
     {
         $this->function = new LambdaFunction($lambda, $sleeper, 'deploy.http_missing', 'deploy.http_update_failed');
@@ -119,6 +122,7 @@ final class HttpFunctions
     {
         $name = $config->httpFunctionName($http->name);
         $viaDomain = $http->viaDomain();
+        unset($this->wasIam[$name]);
         if ($viaDomain && $this->signer === null) {
             throw new \LogicException('A via: \'domain\' HTTP function is checked with a signed request: HttpFunctions needs an EndpointSigner.');
         }
@@ -132,6 +136,9 @@ final class HttpFunctions
                 $this->function->point($name, $version);
                 $moved = true;
                 $url = $this->ensureUrl($name, $created, $viaDomain ? 'AWS_IAM' : 'NONE');
+                if (! $viaDomain && $created['flipped'] === 'AWS_IAM') {
+                    $this->wasIam[$name] = true;
+                }
                 if ($viaDomain) {
                     $this->linkStatements($name, $distributionArns, $created);
                     $error = $this->check($url, true);
@@ -235,6 +242,12 @@ final class HttpFunctions
         }
     }
 
+    /** Whether the last activate() of this (via: 'url') function found its URL AWS_IAM, that is, it was served through the domain. */
+    public function wasViaDomain(string $function): bool
+    {
+        return isset($this->wasIam[$function]);
+    }
+
     /** The Function URL of the live alias, or null when the function or its URL does not exist. */
     public function url(string $function): ?string
     {
@@ -308,12 +321,14 @@ final class HttpFunctions
      *
      * @param list<string> $distributionArns
      * @param Created $created
+     * @return bool whether a statement was added
      */
-    private function linkStatements(string $function, array $distributionArns, array &$created): void
+    private function linkStatements(string $function, array $distributionArns, array &$created): bool
     {
         if ($distributionArns === []) {
-            return;
+            return false;
         }
+        $start = count($created['sids']);
         $ids = array_map(self::distributionId(...), $distributionArns);
         $have = $this->statementIds($function);
         foreach ($distributionArns as $index => $arn) {
@@ -330,6 +345,7 @@ final class HttpFunctions
                 $created['sids'][] = $invoke;
             }
         }
+        return count($created['sids']) > $start;
     }
 
     /**
@@ -352,11 +368,12 @@ final class HttpFunctions
      * Adds the CloudFront statements still missing for each distribution (idempotent); the URL itself is not touched.
      *
      * @param list<string> $distributionArns
+     * @return bool whether a statement was added
      */
-    public function linkCloudFront(AppConfig $config, HttpConfig $http, array $distributionArns): void
+    public function linkCloudFront(AppConfig $config, HttpConfig $http, array $distributionArns): bool
     {
         $created = ['url' => false, 'flipped' => null, 'sids' => [], 'restore' => []];
-        $this->linkStatements($config->httpFunctionName($http->name), $distributionArns, $created);
+        return $this->linkStatements($config->httpFunctionName($http->name), $distributionArns, $created);
     }
 
     /**
@@ -365,11 +382,12 @@ final class HttpFunctions
      * ArcoHttpCloudFront* ids are ever removed.
      *
      * @param list<string> $distributionArns
+     * @return bool whether a statement was added
      */
-    public function reconcileCloudFront(AppConfig $config, HttpConfig $http, array $distributionArns): void
+    public function reconcileCloudFront(AppConfig $config, HttpConfig $http, array $distributionArns): bool
     {
         $keep = array_map(self::distributionId(...), $distributionArns);
-        $this->linkCloudFront($config, $http, $distributionArns);
+        $added = $this->linkCloudFront($config, $http, $distributionArns);
         $function = $config->httpFunctionName($http->name);
         foreach ($this->statementIds($function) as $sid) {
             if (! str_starts_with($sid, self::SID_CLOUDFRONT_PREFIX)) {
@@ -380,6 +398,7 @@ final class HttpFunctions
                 $this->tolerateMissing(fn () => $this->lambda->removePermission(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => $sid]));
             }
         }
+        return $added;
     }
 
     /** The id of the distribution an ARN names; anything else is a bug in the caller, never guessed at. */
@@ -419,15 +438,6 @@ final class HttpFunctions
                 $this->tolerateMissing(fn () => $this->lambda->removePermission(['FunctionName' => $function, 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => $sid]));
             }
         }
-    }
-
-    /** Puts the URL back to NONE with the two public statements (a function going back to via: 'url'). */
-    public function makePublic(AppConfig $config, HttpConfig $http): void
-    {
-        $function = $config->httpFunctionName($http->name);
-        $created = ['url' => false, 'flipped' => null, 'sids' => [], 'restore' => []];
-        $this->ensureUrl($function, $created, 'NONE');
-        $this->ensureStatements($function, $created);
     }
 
     /** @return list<string> */

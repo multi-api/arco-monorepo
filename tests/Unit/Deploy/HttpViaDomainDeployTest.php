@@ -47,9 +47,18 @@ final class HttpViaDomainDeployTest extends TestCase
     /** @var list<string> function names the tag lookup returns */
     private array $tagged = [];
     private bool $checkPasses = true;
+    /** @var list<string> the steps reported, by key */
+    private array $steps = [];
+    private bool $failUrlRead = false;
+    private int $failDescribe = 0;
+    private bool $failUpdateStack = false;
 
     protected function setUp(): void
     {
+        $this->steps = [];
+        $this->failUrlRead = false;
+        $this->failDescribe = 0;
+        $this->failUpdateStack = false;
         $this->log = [];
         $this->functions = [];
         $this->stacks = [self::STACK => null, self::TENANT_STACK => null];
@@ -200,6 +209,144 @@ final class HttpViaDomainDeployTest extends TestCase
         self::assertLessThan(array_search('remove:ArcoHttpCloudFrontUrl-EOLD', $this->log, true), array_search('stack:UpdateStack', $this->log, true), 'after the stack');
     }
 
+    public function test_a_function_switched_back_to_url_whose_check_fails_keeps_its_routes(): void
+    {
+        $this->stacks[self::STACK] = ['tenant' => false];
+        $this->functions[self::STATUS] = ['auth' => 'AWS_IAM', 'sids' => [self::SID_URL, self::SID_INVOKE]];
+        $this->checkPasses = false;
+        $config = $this->config([['status', ['/_status'], 'url']]);
+
+        $this->deploy($config, ['status' => '6']);
+
+        self::assertStringContainsString('"http-status"', $this->templates[self::STACK], 'still IAM and still reachable only through CloudFront');
+        self::assertSame(['AWS_IAM', [self::SID_URL, self::SID_INVOKE]], [$this->functions[self::STATUS]['auth'], $this->functions[self::STATUS]['sids']]);
+        self::assertSame([], $this->only('remove:ArcoHttpCloudFront'), 'no CloudFront statement is removed');
+    }
+
+    public function test_an_early_failure_in_sync_http_keeps_the_routes_of_functions_already_behind_the_domain(): void
+    {
+        $this->stacks[self::STACK] = ['tenant' => false];
+        $this->functions[self::STATUS] = ['auth' => 'AWS_IAM', 'sids' => [self::SID_URL, self::SID_INVOKE]];
+        $config = $this->config([['status', ['/_status'], 'domain']]);
+        $this->failDescribe = 1; // the distribution lookup of syncHttp()
+        $saved = getenv('AWS_ENDPOINT_URL');
+        putenv('AWS_ENDPOINT_URL=http://localhost:4566');
+        try {
+            $deployer = $this->deployer();
+            try {
+                $deployer->syncHttp($config, self::httpVersions(['status' => '7']), $this->step(...));
+                self::fail('expected the lookup to fail');
+            } catch (CloudFormationException) {
+            }
+            $deployer->attachDomains($config, new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), [], $this->step(...));
+        } finally {
+            putenv($saved === false ? 'AWS_ENDPOINT_URL' : "AWS_ENDPOINT_URL=$saved");
+        }
+
+        self::assertStringContainsString('"http-status"', $this->templates[self::STACK]);
+    }
+
+    public function test_a_removed_public_function_goes_at_once_and_a_removed_iam_one_waits_for_the_stack(): void
+    {
+        $this->stacks[self::STACK] = ['tenant' => false];
+        $this->functions['shop-production-http-old'] = ['auth' => 'NONE', 'sids' => ['ArcoHttpUrl', 'ArcoHttpInvoke']];
+        $this->functions[self::STATUS] = ['auth' => 'AWS_IAM', 'sids' => [self::SID_URL, self::SID_INVOKE]];
+        $this->tagged = ['shop-production-http-old', self::STATUS];
+        $config = $this->config([]);
+
+        $this->syncHttp($config, []);
+
+        self::assertSame(['delete:shop-production-http-old'], $this->only('delete:'), 'the IAM one may still be routed to');
+        $this->attach($config, $this->deployer()); // a deployer that never saw syncHttp(): nothing replays
+        self::assertSame(['delete:shop-production-http-old'], $this->only('delete:'));
+    }
+
+    public function test_the_deferred_deletes_follow_the_stack_in_the_same_deployer(): void
+    {
+        $this->stacks[self::STACK] = ['tenant' => false];
+        $this->functions[self::STATUS] = ['auth' => 'AWS_IAM', 'sids' => [self::SID_URL, self::SID_INVOKE]];
+        $this->tagged = [self::STATUS];
+        $config = $this->config([]);
+
+        $this->deploy($config, []);
+
+        self::assertSame(['stack:UpdateStack', 'delete:' . self::STATUS], $this->only('stack:', 'delete:'));
+    }
+
+    public function test_a_public_only_environment_survives_an_unreadable_url(): void
+    {
+        $this->stacks[self::STACK] = ['tenant' => false];
+        $this->failUrlRead = true;
+        $config = $this->config([['pub', ['/pub'], 'url']]);
+
+        $this->attach($config);
+
+        self::assertContains('deploy.http_url_unreadable', $this->steps);
+        self::assertContains('stack:UpdateStack', $this->log, 'the domain step still ran');
+        self::assertStringNotContainsString('http-pub', $this->templates[self::STACK]);
+    }
+
+    public function test_an_unreadable_via_domain_function_is_not_routed(): void
+    {
+        $this->stacks[self::STACK] = ['tenant' => false];
+        $this->functions[self::STATUS] = ['auth' => 'AWS_IAM', 'sids' => [self::SID_URL, self::SID_INVOKE]];
+        $this->failUrlRead = true;
+
+        $this->attach($this->config([['status', ['/_status'], 'domain']]));
+
+        self::assertStringNotContainsString('http-status', $this->templates[self::STACK], 'never seen behind the domain by this deploy');
+    }
+
+    public function test_a_failed_deploy_leaves_no_state_for_the_next_attach(): void
+    {
+        $this->stacks[self::STACK] = ['tenant' => false];
+        $this->functions[self::STATUS] = ['auth' => 'AWS_IAM', 'sids' => [self::SID_URL, self::SID_INVOKE]];
+        $this->tagged = [self::STATUS];
+        $config = $this->config([]);
+        $saved = getenv('AWS_ENDPOINT_URL');
+        putenv('AWS_ENDPOINT_URL=http://localhost:4566');
+        try {
+            $deployer = $this->deployer();
+            $deployer->syncHttp($config, [], $this->step(...));
+            $this->failUpdateStack = true;
+            try {
+                $deployer->attachDomains($config, new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), [], $this->step(...));
+                self::fail('expected the stack update to fail');
+            } catch (\Throwable) {
+            }
+            self::assertSame([], $this->only('delete:'), 'the stack still routes to it');
+            $this->failUpdateStack = false;
+            $deployer->attachDomains($config, new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), [], $this->step(...));
+        } finally {
+            putenv($saved === false ? 'AWS_ENDPOINT_URL' : "AWS_ENDPOINT_URL=$saved");
+        }
+
+        self::assertSame([], $this->only('delete:'), 'the list of the failed deploy is not replayed');
+    }
+
+    public function test_without_domain_a_function_back_on_url_loses_its_cloudfront_statements_at_once(): void
+    {
+        $this->functions[self::STATUS] = ['auth' => 'AWS_IAM', 'sids' => [self::SID_URL, self::SID_INVOKE]];
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->console(false)->http('status', routes: ['/_status'])->environment('production', fn (Environment $e) => $e->account('111111111111'))->toArray(), 'production');
+
+        $this->syncHttp($config, ['status' => '8']);
+
+        self::assertSame(['NONE', ['ArcoHttpUrl', 'ArcoHttpInvoke']], [$this->functions[self::STATUS]['auth'], $this->functions[self::STATUS]['sids']]);
+    }
+
+    public function test_linking_inside_the_distribution_callback_and_the_reconcile_are_reported(): void
+    {
+        $config = $this->config([['status', ['/_status'], 'domain']]);
+        $this->deploy($config, ['status' => '1']);
+        self::assertSame(1, count(array_keys($this->steps, 'deploy.http_linked', true)), 'the new environment links once, inside the callback');
+
+        $this->steps = [];
+        $this->functions[self::STATUS]['sids'] = [];
+        $this->functions[self::STATUS]['auth'] = 'AWS_IAM';
+        $this->attach($config);
+        self::assertContains('deploy.http_linked', $this->steps, 'the callback re-adds what is missing');
+    }
+
     // --- harness -------------------------------------------------------------------------------------------
 
     /**
@@ -226,17 +373,37 @@ final class HttpViaDomainDeployTest extends TestCase
         putenv('AWS_ENDPOINT_URL=http://localhost:4566');
         try {
             $deployer = $this->deployer();
-            $http = $deployer->syncHttp($config, self::httpVersions($versions), function (string $key, array $params = []): void {});
-            $deployer->attachDomains($config, (new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'))->withHttp($http), ['/build/*'], null);
+            $http = $deployer->syncHttp($config, self::httpVersions($versions), $this->step(...));
+            $deployer->attachDomains($config, (new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'))->withHttp($http), ['/build/*'], $this->step(...));
         } finally {
             putenv($saved === false ? 'AWS_ENDPOINT_URL' : "AWS_ENDPOINT_URL=$saved");
         }
     }
 
+    /** attachDomains() alone, behind the emulator endpoint; returns the deployer. */
+    private function attach(AppConfig $config, ?AwsDeployer $deployer = null): AwsDeployer
+    {
+        $saved = getenv('AWS_ENDPOINT_URL');
+        putenv('AWS_ENDPOINT_URL=http://localhost:4566');
+        try {
+            $deployer ??= $this->deployer();
+            $deployer->attachDomains($config, new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), ['/build/*'], $this->step(...));
+        } finally {
+            putenv($saved === false ? 'AWS_ENDPOINT_URL' : "AWS_ENDPOINT_URL=$saved");
+        }
+        return $deployer;
+    }
+
+    /** @param array<string, mixed> $params */
+    private function step(string $key, array $params = []): void
+    {
+        $this->steps[] = $key;
+    }
+
     /** @param array<string, string> $versions */
     private function syncHttp(AppConfig $config, array $versions): void
     {
-        $this->deployer()->syncHttp($config, self::httpVersions($versions), function (string $key, array $params = []): void {});
+        $this->deployer()->syncHttp($config, self::httpVersions($versions), $this->step(...));
     }
 
     /**
@@ -300,6 +467,9 @@ final class HttpViaDomainDeployTest extends TestCase
         $function = is_string($command['FunctionName'] ?? null) ? $command['FunctionName'] : '';
         switch ($name) {
             case 'DescribeStacks':
+                if ($this->failDescribe > 0 && --$this->failDescribe === 0) {
+                    throw AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'Throttling', 400, 'Rate exceeded');
+                }
                 $stack = (string) $command['StackName'];
                 if (($this->stacks[$stack] ?? null) === null) {
                     throw AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'ValidationError', 400, "Stack with id $stack does not exist");
@@ -315,6 +485,9 @@ final class HttpViaDomainDeployTest extends TestCase
             case 'CreateStack':
             case 'UpdateStack':
                 $stack = (string) $command['StackName'];
+                if ($this->failUpdateStack) {
+                    throw AwsMocks::error(CloudFormationException::class, $name, 'AccessDenied', 403, 'denied');
+                }
                 $this->log[] = "stack:$name";
                 $this->templates[$stack] = (string) $command['TemplateBody'];
                 $this->stacks[$stack] = ['tenant' => $stack === self::TENANT_STACK];
@@ -327,6 +500,9 @@ final class HttpViaDomainDeployTest extends TestCase
             case 'GetFunctionConcurrency':
                 return new Result([]);
             case 'GetFunctionUrlConfig':
+                if ($this->failUrlRead) {
+                    throw AwsMocks::error(LambdaException::class, $name, 'AccessDeniedException', 403, 'denied');
+                }
                 if (! isset($this->functions[$function])) {
                     throw $this->missing($name);
                 }

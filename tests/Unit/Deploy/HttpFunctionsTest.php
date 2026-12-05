@@ -697,23 +697,6 @@ final class HttpFunctionsTest extends TestCase
         self::assertNull($this->functions()->urlAuth(self::FUNCTION));
     }
 
-    public function test_make_public_sets_the_url_to_none_and_adds_the_public_statements(): void
-    {
-        $this->aws->handler->append(
-            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'AWS_IAM']),
-            new Result(['FunctionUrl' => self::URL]),
-            new Result(['Policy' => '{"Statement":[]}']),
-            new Result(), new Result(),
-        );
-
-        $this->functions()->makePublic($this->config(), self::domain());
-
-        self::assertSame(['GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission'], $this->aws->calls);
-        self::assertSame('NONE', $this->params(1)['AuthType']);
-        self::assertSame('ArcoHttpUrl', $this->params(3)['StatementId']);
-        self::assertSame('ArcoHttpInvoke', $this->params(4)['StatementId']);
-    }
-
     /** What `lambda:Invoke` returns for the version's check event: the runtime's answer for GET /.arco-http-check. */
     private static function pass(): Result
     {
