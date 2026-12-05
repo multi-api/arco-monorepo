@@ -197,8 +197,10 @@ final class WorkCommandTest extends TestCase
         return [
             // worker.php's start, 3.5 s ago (its bundle and secrets): bucket 3, which this process alone would miss.
             'worker.php started 3.5 s ago' => [(string) (microtime(true) - 3.5), 'b=3'],
-            'not a number' => ['soon', 'b=[01]'],
-            'in the future' => [(string) (microtime(true) + 3600), 'b=[01]'],
+            // An unusable value falls back to this process's own start: Laravel's boot alone, which under load can take
+            // over 1 s (bucket 2). Only bucket 3 would be wrong (the value taken as a start long ago).
+            'not a number' => ['soon', 'b=[012]'],
+            'in the future' => [(string) (microtime(true) + 3600), 'b=[012]'],
         ];
     }
 
