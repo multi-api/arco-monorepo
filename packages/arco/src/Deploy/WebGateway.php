@@ -78,8 +78,7 @@ final class WebGateway
         }
         $id = $found['id'];
 
-        $integrationId = $this->ensureIntegration($config, $id, $aliasArn);
-        $this->ensureRoute($id, $integrationId);
+        $this->ensureIntegrationAndRoute($config, $id, $aliasArn);
         $this->ensureStage($config, $id);
         $this->allowInvoke($config, $id);
 
@@ -112,65 +111,68 @@ final class WebGateway
         }
     }
 
-    private function ensureIntegration(AppConfig $config, string $apiId, string $aliasArn): string
+    private function ensureIntegrationAndRoute(AppConfig $config, string $apiId, string $aliasArn): void
     {
-        $timeout = min($config->timeout + 1, 30) * 1000;
-        $existing = $this->api->getIntegrations(['ApiId' => $apiId])['Items'] ?? [];
-        foreach (is_array($existing) ? $existing : [] as $integration) {
-            if (! is_array($integration) || ! is_string($integration['IntegrationId'] ?? null)) {
+        $integrations = self::items($this->api->getIntegrations(['ApiId' => $apiId])['Items'] ?? []);
+        $routes = self::items($this->api->getRoutes(['ApiId' => $apiId])['Items'] ?? []);
+
+        $route = null;
+        foreach ($routes as $candidate) {
+            if (($candidate['RouteKey'] ?? null) === self::ROUTE) {
+                $route = $candidate;
+                break;
+            }
+        }
+        // The integration the $default route targets; the first one only when there is no route yet.
+        $integration = null;
+        $routeTarget = is_string($route['Target'] ?? null) ? $route['Target'] : null;
+        foreach ($integrations as $candidate) {
+            if (! is_string($candidate['IntegrationId'] ?? null)) {
                 continue;
             }
-            $integrationId = $integration['IntegrationId'];
-            if (($integration['IntegrationUri'] ?? null) !== $aliasArn
-                || ($integration['PayloadFormatVersion'] ?? null) !== '2.0'
-                || ! is_numeric($integration['TimeoutInMillis'] ?? null)
-                || (int) $integration['TimeoutInMillis'] !== $timeout) {
-                $this->api->updateIntegration([
-                    'ApiId' => $apiId,
-                    'IntegrationId' => $integrationId,
-                    'IntegrationType' => 'AWS_PROXY',
-                    'IntegrationUri' => $aliasArn,
-                    'PayloadFormatVersion' => '2.0',
-                    'TimeoutInMillis' => $timeout,
-                ]);
+            if ($route === null || 'integrations/' . $candidate['IntegrationId'] === $routeTarget) {
+                $integration = $candidate;
+                break;
             }
-            return $integrationId;
         }
 
-        $made = $this->api->createIntegration([
-            'ApiId' => $apiId,
+        $timeout = min($config->timeout + 1, 30) * 1000;
+        $settings = [
             'IntegrationType' => 'AWS_PROXY',
             'IntegrationUri' => $aliasArn,
             'PayloadFormatVersion' => '2.0',
             'TimeoutInMillis' => $timeout,
-        ]);
-        $integrationId = $made['IntegrationId'] ?? null;
-        if (! is_string($integrationId) || $integrationId === '') {
-            throw new \UnexpectedValueException('API Gateway returned no integration id.');
+        ];
+        if ($integration === null) {
+            $made = $this->api->createIntegration(['ApiId' => $apiId, ...$settings]);
+            $integrationId = $made['IntegrationId'] ?? null;
+            if (! is_string($integrationId) || $integrationId === '') {
+                throw new \UnexpectedValueException('API Gateway returned no integration id.');
+            }
+        } else {
+            $integrationId = (string) $integration['IntegrationId'];
+            if (($integration['IntegrationType'] ?? null) !== 'AWS_PROXY'
+                || ($integration['IntegrationUri'] ?? null) !== $aliasArn
+                || ($integration['PayloadFormatVersion'] ?? null) !== '2.0'
+                || ! is_numeric($integration['TimeoutInMillis'] ?? null)
+                || (int) $integration['TimeoutInMillis'] !== $timeout) {
+                $this->api->updateIntegration(['ApiId' => $apiId, 'IntegrationId' => $integrationId, ...$settings]);
+            }
         }
-        return $integrationId;
-    }
 
-    private function ensureRoute(string $apiId, string $integrationId): void
-    {
         $target = 'integrations/' . $integrationId;
-        $existing = $this->api->getRoutes(['ApiId' => $apiId])['Items'] ?? [];
-        foreach (is_array($existing) ? $existing : [] as $route) {
-            if (! is_array($route) || ($route['RouteKey'] ?? null) !== self::ROUTE) {
-                continue;
-            }
-            if (($route['Target'] ?? null) !== $target && is_string($route['RouteId'] ?? null)) {
-                $this->api->updateRoute(['ApiId' => $apiId, 'RouteId' => $route['RouteId'], 'Target' => $target]);
-            }
-            return;
+        if ($route === null) {
+            $this->api->createRoute(['ApiId' => $apiId, 'RouteKey' => self::ROUTE, 'Target' => $target]);
+        } elseif ($routeTarget !== $target && is_string($route['RouteId'] ?? null)) {
+            $this->api->updateRoute(['ApiId' => $apiId, 'RouteId' => $route['RouteId'], 'Target' => $target]);
         }
-        $this->api->createRoute(['ApiId' => $apiId, 'RouteKey' => self::ROUTE, 'Target' => $target]);
     }
 
     private function ensureStage(AppConfig $config, string $apiId): void
     {
         $limit = $config->rateLimit;
-        $settings = $limit === null ? [] : ['ThrottlingBurstLimit' => $limit, 'ThrottlingRateLimit' => $limit];
+        /** @var array{ThrottlingBurstLimit?: int, ThrottlingRateLimit?: int} $wanted */
+        $wanted = $limit === null ? [] : ['ThrottlingBurstLimit' => $limit, 'ThrottlingRateLimit' => $limit];
 
         try {
             $stage = $this->api->getStage(['ApiId' => $apiId, 'StageName' => self::ROUTE]);
@@ -178,44 +180,110 @@ final class WebGateway
             if ($e->getAwsErrorCode() !== 'NotFoundException' && $e->getStatusCode() !== 404) {
                 throw $e;
             }
-            $args = ['ApiId' => $apiId, 'StageName' => self::ROUTE, 'AutoDeploy' => true];
-            if ($settings !== []) {
-                $args['DefaultRouteSettings'] = $settings;
-            }
-            $this->api->createStage($args);
+            $this->createStage($apiId, $wanted);
             return;
         }
 
         $current = $stage['DefaultRouteSettings'] ?? [];
-        $current = is_array($current) ? $current : [];
         $currentLimits = [];
         foreach (['ThrottlingBurstLimit', 'ThrottlingRateLimit'] as $key) {
-            if (isset($current[$key]) && is_numeric($current[$key])) {
+            if (is_array($current) && isset($current[$key]) && is_numeric($current[$key])) {
                 $currentLimits[$key] = (int) $current[$key];
             }
         }
-        if (($stage['AutoDeploy'] ?? false) !== true || $currentLimits !== $settings) {
-            $this->api->updateStage(['ApiId' => $apiId, 'StageName' => self::ROUTE, 'AutoDeploy' => true, 'DefaultRouteSettings' => $settings]);
+        $autoDeploy = ($stage['AutoDeploy'] ?? false) === true;
+        if ($wanted === [] && $currentLimits !== []) {
+            // UpdateStage is a PATCH: it can change limits but not remove them. The only way back to no
+            // throttling is a new stage, a few seconds of 404 that happen only when rateLimit() is removed.
+            $this->api->deleteStage(['ApiId' => $apiId, 'StageName' => self::ROUTE]);
+            $this->createStage($apiId, []);
+            return;
         }
+        if (! $autoDeploy || ($wanted !== [] && $currentLimits !== $wanted)) {
+            $args = ['ApiId' => $apiId, 'StageName' => self::ROUTE, 'AutoDeploy' => true];
+            if ($wanted !== []) {
+                $args['DefaultRouteSettings'] = $wanted;
+            }
+            $this->api->updateStage($args);
+        }
+    }
+
+    /** @param array{ThrottlingBurstLimit?: int, ThrottlingRateLimit?: int} $limits */
+    private function createStage(string $apiId, array $limits): void
+    {
+        if ($limits === []) {
+            $this->api->createStage(['ApiId' => $apiId, 'StageName' => self::ROUTE, 'AutoDeploy' => true]);
+            return;
+        }
+        $this->api->createStage(['ApiId' => $apiId, 'StageName' => self::ROUTE, 'AutoDeploy' => true, 'DefaultRouteSettings' => $limits]);
     }
 
     private function allowInvoke(AppConfig $config, string $apiId): void
     {
+        $sourceArn = "arn:aws:execute-api:{$this->region}:{$this->account}:$apiId/*/*";
+        $permission = [
+            'FunctionName' => $config->webFunctionName(),
+            'Qualifier' => LambdaFunction::ALIAS,
+            'StatementId' => self::STATEMENT_ID,
+            'Action' => 'lambda:InvokeFunction',
+            'Principal' => 'apigateway.amazonaws.com',
+            'SourceArn' => $sourceArn,
+        ];
         try {
-            $this->lambda->addPermission([
-                'FunctionName' => $config->webFunctionName(),
-                'Qualifier' => LambdaFunction::ALIAS,
-                'StatementId' => self::STATEMENT_ID,
-                'Action' => 'lambda:InvokeFunction',
-                'Principal' => 'apigateway.amazonaws.com',
-                'SourceArn' => "arn:aws:execute-api:{$this->region}:{$this->account}:$apiId/*/*",
-            ]);
+            $this->lambda->addPermission($permission);
+            return;
         } catch (LambdaException $e) {
-            // The statement is already there: the API id, and so the statement, never changes.
             if ($e->getAwsErrorCode() !== 'ResourceConflictException') {
                 throw $e;
             }
+            // Either the statement exists (for this API or an older one with the same name) or Lambda is
+            // busy updating the function: only the policy tells which.
+            $current = $this->statementSourceArn($config);
+            if ($current === null) {
+                throw $e;
+            }
+            if ($current === $sourceArn) {
+                return;
+            }
         }
+        $this->lambda->removePermission(['FunctionName' => $permission['FunctionName'], 'Qualifier' => LambdaFunction::ALIAS, 'StatementId' => self::STATEMENT_ID]);
+        $this->lambda->addPermission($permission);
+    }
+
+    /** The SourceArn of the gateway statement on the alias, or null when there is none. */
+    private function statementSourceArn(AppConfig $config): ?string
+    {
+        try {
+            $policy = $this->lambda->getPolicy(['FunctionName' => $config->webFunctionName(), 'Qualifier' => LambdaFunction::ALIAS])['Policy'] ?? null;
+        } catch (LambdaException $e) {
+            if ($e->getAwsErrorCode() === 'ResourceNotFoundException') {
+                return null;
+            }
+            throw $e;
+        }
+        $document = is_string($policy) ? json_decode($policy, true) : null;
+        $statements = is_array($document) ? ($document['Statement'] ?? []) : [];
+        foreach (is_array($statements) ? $statements : [] as $statement) {
+            if (! is_array($statement) || ($statement['Sid'] ?? null) !== self::STATEMENT_ID) {
+                continue;
+            }
+            $condition = $statement['Condition'] ?? [];
+            $arn = is_array($condition) && is_array($condition['ArnLike'] ?? null) ? ($condition['ArnLike']['AWS:SourceArn'] ?? null) : null;
+            return is_string($arn) ? $arn : '';
+        }
+        return null;
+    }
+
+    /** @return list<array<mixed>> */
+    private static function items(mixed $value): array
+    {
+        $out = [];
+        foreach (is_array($value) ? $value : [] as $item) {
+            if (is_array($item)) {
+                $out[] = $item;
+            }
+        }
+        return $out;
     }
 
     /** @return array<string, string> */
