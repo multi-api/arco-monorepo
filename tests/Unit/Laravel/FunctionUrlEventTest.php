@@ -57,6 +57,15 @@ final class FunctionUrlEventTest extends TestCase
         self::assertSame('10.1.2.3', $request->ip());
     }
 
+    public function test_trusted_proxy_ignores_an_invalid_viewer_address(): void
+    {
+        foreach (['2001:db8::1', 'not-an-ip:443', 'garbage', '<script>:1'] as $viewer) {
+            $request = FunctionUrlEvent::toRequest(self::event(['cloudfront-viewer-address' => $viewer]), trustedProxy: true);
+
+            self::assertSame('10.1.2.3', $request->ip(), $viewer);
+        }
+    }
+
     public function test_untrusted_drops_forwarded_headers(): void
     {
         $request = FunctionUrlEvent::toRequest(self::event([

@@ -10,6 +10,10 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
  * public/index.php. The caller's X-Forwarded-* and Forwarded headers are dropped: a Function URL is public, so
  * the client address, scheme, port and host come from what Lambda saw (the event: `requestContext.domainName`, the
  * `host` header only when that is absent), never from what the caller claims.
+ *
+ * With $trustedProxy (event mode, after the loop proved the request came through CloudFront by its secret header)
+ * the host is the first `x-forwarded-host` value and the client address the one in `cloudfront-viewer-address`
+ * (`ip:port`, IPv6 included), each only when present and valid; otherwise the event's own values stand.
  */
 final class FunctionUrlEvent
 {
@@ -37,7 +41,7 @@ final class FunctionUrlEvent
             $viewer = $headers['cloudfront-viewer-address'] ?? '';
             $colon = strrpos($viewer, ':');
             $viewerIp = $colon === false ? '' : trim(substr($viewer, 0, $colon));
-            $sourceIp = $viewerIp !== '' ? $viewerIp : $sourceIp;
+            $sourceIp = filter_var($viewerIp, FILTER_VALIDATE_IP) !== false ? $viewerIp : $sourceIp;
         }
 
         $body = self::string($event['body'] ?? null, '');

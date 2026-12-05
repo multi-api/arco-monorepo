@@ -43,12 +43,19 @@ final class FunctionUrlResponse
         if (strlen($body) > self::GZIP_MIN_BYTES
             && self::acceptsGzip($acceptEncoding)
             && ! isset($headers['content-encoding'])
+            && ! isset($headers['content-range'])
+            && $response->getStatusCode() !== 206
+            && ! preg_match('/(^|[\s,])no-transform\s*(,|$)/i', $headers['cache-control'] ?? '')
             && self::isText($headers['content-type'] ?? null, null, $body)
         ) {
             $compressed = gzencode($body, 6);
             if ($compressed !== false) {
                 $body = $compressed;
                 $headers['content-encoding'] = 'gzip';
+                // A strong validator names exact bytes, which are no longer the ones sent.
+                if (isset($headers['etag']) && ! str_starts_with($headers['etag'], 'W/')) {
+                    $headers['etag'] = 'W/' . $headers['etag'];
+                }
                 $vary = $headers['vary'] ?? '';
                 if (! preg_match('/(^|,)\s*(accept-encoding|\*)\s*(,|$)/i', $vary)) {
                     $headers['vary'] = $vary === '' ? 'Accept-Encoding' : "$vary,Accept-Encoding";

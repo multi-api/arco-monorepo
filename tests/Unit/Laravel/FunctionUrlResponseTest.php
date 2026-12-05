@@ -54,4 +54,36 @@ final class FunctionUrlResponseTest extends TestCase
 
         self::assertArrayNotHasKey('content-encoding', $answer['headers']);
     }
+
+    public function test_does_not_gzip_partial_content(): void
+    {
+        $body = str_repeat('a', 2048);
+        $range = FunctionUrlResponse::fromResponse(new Response($body, 200, ['Content-Type' => 'text/plain', 'Content-Range' => 'bytes 0-2047/9999']), 'gzip');
+        self::assertArrayNotHasKey('content-encoding', $range['headers']);
+
+        $partial = FunctionUrlResponse::fromResponse(new Response($body, 206, ['Content-Type' => 'text/plain']), 'gzip');
+        self::assertArrayNotHasKey('content-encoding', $partial['headers']);
+        self::assertSame($body, $partial['body']);
+    }
+
+    public function test_does_not_gzip_no_transform(): void
+    {
+        $answer = FunctionUrlResponse::fromResponse(new Response(str_repeat('a', 2048), 200, ['Content-Type' => 'text/plain', 'Cache-Control' => 'public, no-transform']), 'gzip');
+
+        self::assertArrayNotHasKey('content-encoding', $answer['headers']);
+    }
+
+    public function test_a_gzipped_strong_etag_becomes_weak(): void
+    {
+        $body = str_repeat('a', 2048);
+        $strong = FunctionUrlResponse::fromResponse(new Response($body, 200, ['Content-Type' => 'text/plain', 'ETag' => '"abc"']), 'gzip');
+        self::assertSame('W/"abc"', $strong['headers']['etag']);
+
+        $weak = FunctionUrlResponse::fromResponse(new Response($body, 200, ['Content-Type' => 'text/plain', 'ETag' => 'W/"abc"']), 'gzip');
+        self::assertSame('W/"abc"', $weak['headers']['etag']);
+
+        // Not compressed: the validator stays strong.
+        $plain = FunctionUrlResponse::fromResponse(new Response($body, 200, ['Content-Type' => 'text/plain', 'ETag' => '"abc"']));
+        self::assertSame('"abc"', $plain['headers']['etag']);
+    }
 }
