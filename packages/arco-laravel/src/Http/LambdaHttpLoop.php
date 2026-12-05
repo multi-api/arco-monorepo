@@ -14,8 +14,10 @@ use Throwable;
 
 /**
  * The loop of an HTTP function: Laravel boots once per execution environment (in web mode, as public/index.php
- * does, not through artisan) and every invocation, a Lambda Function URL event, runs through the app's HTTP kernel.
- * Only the listed routes reach the app. Arco's http runtime starts it (runtime/http-loop.php).
+ * does, not through artisan) and every invocation, an API Gateway payload 2.0 event (a Lambda Function URL's has the
+ * same shape), runs through the app's HTTP kernel. In http mode only the listed routes reach the app. In event mode
+ * every path does, after the loop answered warm-ups, checked the origin secret CloudFront adds and served public
+ * files. Arco's http runtime starts it (runtime/http-loop.php).
  */
 final class LambdaHttpLoop
 {
@@ -25,15 +27,25 @@ final class LambdaHttpLoop
     /** The locale the app booted with, put back after every request. */
     private readonly ?string $locale;
 
+    private readonly LoopOptions $options;
+
+    private readonly ResponseWriter $writer;
+
+    /** Above this many bytes of headers API Gateway may refuse the answer. */
+    private const HEADERS_WARNING_BYTES = 9500;
+
     /**
-     * @param list<string> $routes
+     * @param list<string>|LoopOptions $options a list is http mode with those routes
      */
     public function __construct(
         private readonly Application $app,
         private readonly RuntimeApiClient $api,
-        private readonly array $routes,
+        array|LoopOptions $options,
         private readonly ?Telemetry $telemetry = null,
+        ?ResponseWriter $writer = null,
     ) {
+        $this->options = $options instanceof LoopOptions ? $options : new LoopOptions(LoopOptions::HTTP, $options);
+        $this->writer = $writer ?? BufferedResponseWriter::forApi($api);
         $locale = $app->getLocale();
         $this->locale = $locale !== '' ? $locale : null;
     }
@@ -41,6 +53,17 @@ final class LambdaHttpLoop
     /** Serves invocations until the Runtime API fails; the exception ends the process and Lambda starts a new one. */
     public function run(): never
     {
+        $this->serve();
+        exit(0);
+    }
+
+    /**
+     * Serves invocations until `requestsPerProcess` answers were written (warm-ups and invalid events do not count)
+     * and returns that count, or until the Runtime API fails (the exception ends the process).
+     */
+    public function serve(): int
+    {
+        $served = 0;
         for (;;) {
             $invocation = $this->api->next();
             $requestId = $invocation['requestId'];
@@ -61,30 +84,68 @@ final class LambdaHttpLoop
                 $this->count();
                 continue;
             }
-            $this->api->respond($requestId, json_encode($response, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES));
+            if (! isset($response['statusCode'])) {
+                // A warm-up: answered, not a request.
+                $this->api->respond($requestId, json_encode($response, JSON_THROW_ON_ERROR));
+                continue;
+            }
+            $this->warnAboutHeaders($response, $requestId);
+            $this->writer->write($requestId, $response + ['cookies' => []]);
             $this->count();
+            if ($this->options->requestsPerProcess !== null && ++$served >= $this->options->requestsPerProcess) {
+                return $served;
+            }
         }
     }
 
     /**
      * @param array<array-key, mixed> $event
-     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}
+     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string}
+     *         a warm-up (event mode) answers `{"arco": "warm"}`
      */
     public function handle(array $event, string $requestId, ?string $traceId): array
     {
+        if ($this->options->mode === LoopOptions::EVENT) {
+            if (($event['arco'] ?? null) === 'warm') {
+                return ['arco' => 'warm'];
+            }
+            if ($this->options->timeout !== null) {
+                // Per request: a CLI limit would otherwise count the whole process.
+                set_time_limit($this->options->timeout);
+            }
+        }
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
         $path = rawurldecode(FunctionUrlEvent::path($event));
-        if (RouteMatcher::matches([self::CHECK_PATH], $path) || ! RouteMatcher::matches($this->routes, $path)) {
-            return ['statusCode' => 404, 'headers' => ['x-arco-http' => 'not-served'], 'body' => '', 'isBase64Encoded' => false];
+        $trusted = false;
+        if ($this->options->mode === LoopOptions::EVENT) {
+            $secret = $this->options->originSecret;
+            if ($secret !== null) {
+                if (! hash_equals($secret, self::header($event, 'x-arco-origin'))) {
+                    return ['statusCode' => 403, 'headers' => ['x-arco-web' => 'origin-denied'], 'body' => '', 'isBase64Encoded' => false];
+                }
+                $trusted = true;
+            }
+            if (RouteMatcher::matches([self::CHECK_PATH], $path)) {
+                return self::notServed();
+            }
+            $static = $this->staticFile($event, $path);
+            if ($static !== null) {
+                return $static;
+            }
+        } elseif (RouteMatcher::matches([self::CHECK_PATH], $path) || ! RouteMatcher::matches($this->options->routes, $path)) {
+            return self::notServed();
         }
 
         $kernel = $this->app->make(Kernel::class);
         $request = null;
         try {
             try {
-                $request = FunctionUrlEvent::toRequest($event);
+                $request = FunctionUrlEvent::toRequest($event, $trusted);
                 $response = $kernel->handle($request);
-                $payload = FunctionUrlResponse::fromResponse($response);
+                $payload = FunctionUrlResponse::fromResponse(
+                    $response,
+                    $this->options->mode === LoopOptions::EVENT ? self::header($event, 'accept-encoding') : null,
+                );
             } catch (Throwable $e) {
                 // The client gets HTTP, not a Lambda error page.
                 $this->report($e);
@@ -101,6 +162,65 @@ final class LambdaHttpLoop
                 FunctionUrlEvent::cleanUp($request);
             }
             $this->resetState();
+        }
+    }
+
+    /** @return array{statusCode: int, headers: array<string, string>, body: string, isBase64Encoded: bool} */
+    private static function notServed(): array
+    {
+        return ['statusCode' => 404, 'headers' => ['x-arco-http' => 'not-served'], 'body' => '', 'isBase64Encoded' => false];
+    }
+
+    /** @param array<array-key, mixed> $event */
+    private static function header(array $event, string $name): string
+    {
+        $headers = $event['headers'] ?? null;
+        foreach (is_array($headers) ? $headers : [] as $key => $value) {
+            if (is_string($key) && strtolower($key) === $name && is_string($value)) {
+                return $value;
+            }
+        }
+        return '';
+    }
+
+    /**
+     * A file of the public directory for a GET or HEAD request, as an answer; null when the request is for the app.
+     *
+     * @param array<array-key, mixed> $event
+     * @return array{statusCode: int, headers: array<string, string>, cookies: list<string>, body: string, isBase64Encoded: bool}|null
+     */
+    private function staticFile(array $event, string $path): ?array
+    {
+        $publicDir = $this->options->publicDir;
+        $context = is_array($event['requestContext'] ?? null) ? $event['requestContext'] : [];
+        $http = is_array($context['http'] ?? null) ? $context['http'] : [];
+        $method = is_string($http['method'] ?? null) ? strtoupper($http['method']) : 'GET';
+        if ($publicDir === null || ($method !== 'GET' && $method !== 'HEAD')) {
+            return null;
+        }
+        try {
+            $response = StaticFiles::response($publicDir, $path);
+            if ($response === null) {
+                return null;
+            }
+            $answer = FunctionUrlResponse::fromResponse($response, self::header($event, 'accept-encoding'));
+        } catch (Throwable $e) {
+            $this->report($e);
+            return null;
+        }
+        if ($method === 'HEAD') {
+            $answer['body'] = '';
+            $answer['isBase64Encoded'] = false;
+        }
+        return $answer;
+    }
+
+    /** @param array<array-key, mixed> $answer */
+    private function warnAboutHeaders(array $answer, string $requestId): void
+    {
+        $bytes = BufferedResponseWriter::headerBytes($answer);
+        if ($bytes > self::HEADERS_WARNING_BYTES) {
+            fwrite(\STDOUT, json_encode(['arco' => 'warning', 'type' => 'headers_too_large', 'bytes' => $bytes, 'requestId' => $requestId], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES) . "\n");
         }
     }
 
