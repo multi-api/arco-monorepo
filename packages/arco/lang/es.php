@@ -534,6 +534,7 @@ return [
     'deploy.bucket_forbidden' => 'El bucket {bucket} existe pero pertenece a otra cuenta o niega el acceso.',
     'deploy.web_assets_not_owned' => 'El bucket {bucket} existe pero Arco no lo gestiona para esta app y este entorno: no tiene las etiquetas de assets web de Arco para ellos, o pertenece a otra cuenta. Elige otro nombre de app o de entorno, o elimina el bucket.',
     'deploy.web_assets_remove_stuck' => 'No se pudo vaciar el bucket {bucket}: algunos objetos siguen ahí después de borrarlos. Revisa si el bucket tiene bloqueo de objetos o una política que niega borrados y vuelve a ejecutar el comando.',
+    'deploy.web_assets_too_many_paths' => 'El dominio necesita {count} comportamientos de caché de CloudFront (uno por cada entrada de primer nivel de public/, más las rutas en caché), más que los {max} que admite una distribución. Mueve los archivos de primer nivel de public/ a un directorio, que ocupa un solo comportamiento.',
     'deploy.read_package_failed' => 'No se puede leer el paquete {path}.',
     'deploy.revision_failed' => 'La revisión {revision} falló: {reason}',
     'deploy.console_failed' => 'Falló la actualización de la función de consola {function}: {reason}',

@@ -14,6 +14,8 @@ final class DomainStack
     /** "Always sign, preserve viewer authorization"; CloudFront rejects always, never and no-override for Web Function origins. */
     public const SIGNING_BEHAVIOR = 'always-amz-auth';
     private const ORIGIN_ID = 'arco-endpoint';
+    /** CloudFront's default quota of cache behaviors per distribution (extra routes and cached paths together). */
+    public const MAX_BEHAVIORS = 25;
     /** The viewer-request function's source, relative to the package root. */
     public const FUNCTION_SOURCE = 'resources/cloudfront/viewer-request.js';
 
@@ -45,12 +47,16 @@ final class DomainStack
      * @param bool $originAccess sign origin requests (RevisionFactory::protectsEndpoint()); false only behind an emulator
      * @param list<StackOrigin> $extraOrigins origins after the Web Function's own (httpOrigins())
      * @param list<StackRoute> $extraRoutes behaviors placed before the cached paths and the default
+     * @param StackOrigin|null $default the origin of the default behavior and the cached paths; null for the Web
+     *     Function at $endpointDomain. Event web mode passes the HTTP API (access none, with the x-arco-origin header):
+     *     the managed AllViewerExceptHostHeader policy also forwards CloudFront-Viewer-Address, so the app gets the
+     *     viewer's address with no Arco origin request policy.
      * @return array<string, mixed>
      */
-    public static function template(AppConfig $config, string $endpointDomain, string $certificateArn, array $cachedPaths, bool $originAccess = true, array $extraOrigins = [], array $extraRoutes = []): array
+    public static function template(AppConfig $config, string $endpointDomain, string $certificateArn, array $cachedPaths, bool $originAccess = true, array $extraOrigins = [], array $extraRoutes = [], ?StackOrigin $default = null): array
     {
         $function = ['EventType' => 'viewer-request', 'FunctionARN' => ['Fn::GetAtt' => ['ForwardHost', 'FunctionARN']]];
-        $default = new StackOrigin(self::ORIGIN_ID, $endpointDomain, StackOrigin::LAMBDA_WEB, min($config->timeout + 2, 60));
+        $default ??= new StackOrigin(self::ORIGIN_ID, $endpointDomain, StackOrigin::LAMBDA_WEB, min($config->timeout + 2, 60));
         $origins = [$default, ...$extraOrigins];
         $distribution = [
             'Enabled' => true,
@@ -66,7 +72,7 @@ final class DomainStack
             'PriceClass' => 'PriceClass_All',
             'Origins' => self::renderOrigins($origins, false, $originAccess),
             'DefaultCacheBehavior' => [
-                'TargetOriginId' => self::ORIGIN_ID,
+                'TargetOriginId' => $default->id,
                 'ViewerProtocolPolicy' => 'redirect-to-https',
                 'AllowedMethods' => ['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'],
                 'CachedMethods' => ['GET', 'HEAD'],
@@ -80,7 +86,7 @@ final class DomainStack
         foreach ($cachedPaths as $path) {
             $behaviors[] = [
                 'PathPattern' => $path,
-                'TargetOriginId' => self::ORIGIN_ID,
+                'TargetOriginId' => $default->id,
                 'ViewerProtocolPolicy' => 'redirect-to-https',
                 'AllowedMethods' => ['GET', 'HEAD'],
                 'CachedMethods' => ['GET', 'HEAD'],
@@ -108,7 +114,9 @@ final class DomainStack
         $resources = ['ForwardHost' => $forwardHost];
         if ($originAccess) {
             // Signs every origin request: with domain() the endpoint is IamAuth and only this distribution may invoke it.
-            $resources['OriginAccess'] = self::originAccess($config);
+            if ($default->access === StackOrigin::LAMBDA_WEB) {
+                $resources['OriginAccess'] = self::originAccess($config);
+            }
             $resources += self::extraAccessControls($origins, fn (string $suffix) => self::accountName($config, $suffix), "{$config->app}/{$config->environment}", 'Arco: signs requests to');
         }
         $resources['Distribution'] = ['Type' => 'AWS::CloudFront::Distribution', 'Properties' => ['DistributionConfig' => $distribution]];
