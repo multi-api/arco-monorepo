@@ -530,6 +530,7 @@ return [
     'deploy.prune_packages_failed' => 'No se eliminaron paquetes antiguos de {bucket} ({error}). El despliegue está bien; revisa que el perfil permita s3:ListBucket y s3:DeleteObject.',
     'deploy.prune_runtime_failed' => 'No se eliminaron binarios de runtime sin uso de {bucket} ({error}). El despliegue está bien; revisa que el perfil permita tag:GetResources, lambda:ListVersionsByFunction, s3:ListBucket y s3:DeleteObject.',
     'deploy.bucket_forbidden' => 'El bucket {bucket} existe pero pertenece a otra cuenta o niega el acceso.',
+    'deploy.web_assets_not_owned' => 'El bucket {bucket} existe pero Arco no lo gestiona para esta app y este entorno: no tiene las etiquetas de assets web de Arco para ellos, o pertenece a otra cuenta. Elige otro nombre de app o de entorno, o elimina el bucket.',
     'deploy.read_package_failed' => 'No se puede leer el paquete {path}.',
     'deploy.revision_failed' => 'La revisión {revision} falló: {reason}',
     'deploy.console_failed' => 'Falló la actualización de la función de consola {function}: {reason}',

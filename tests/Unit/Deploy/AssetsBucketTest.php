@@ -1,0 +1,275 @@
+<?php declare(strict_types=1);
+
+namespace Multiapi\Arco\Tests\Unit\Deploy;
+
+use Aws\CommandInterface;
+use Aws\Result;
+use Aws\S3\Exception\S3Exception;
+use Aws\S3\S3Client;
+use GuzzleHttp\Promise\Create;
+use Multiapi\Arco\Config\App;
+use Multiapi\Arco\Config\ConfigResolver;
+use Multiapi\Arco\Config\StorageConfig;
+use Multiapi\Arco\Deploy\AssetsBucket;
+use Multiapi\Arco\Deploy\DeployException;
+use Multiapi\Arco\Tests\Support\TempPaths;
+use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\RequestInterface;
+
+final class AssetsBucketTest extends TestCase
+{
+    private const TAGS = ['arco:app' => 'shop', 'arco:environment' => 'production'];
+
+    /** @param array<string, string> $files zip entry => contents */
+    private static function zip(array $files): string
+    {
+        $path = TempPaths::path('assets-', '.zip');
+        $zip = new \ZipArchive();
+        $zip->open($path, \ZipArchive::CREATE);
+        foreach ($files as $name => $contents) {
+            $zip->addFromString($name, $contents);
+        }
+        $zip->close();
+        return $path;
+    }
+
+    private static function config(string $app): \Multiapi\Arco\Config\AppConfig
+    {
+        return ConfigResolver::resolve(App::make($app)->region('us-east-1')->environment('production')->toArray(), 'production');
+    }
+
+    /**
+     * An in-memory S3: objects by key, and every command name in order.
+     *
+     * @param array<string, string> $objects
+     * @param list<string> $log
+     */
+    private static function memory(array &$objects, array &$log): S3Client
+    {
+        return new S3Client([
+            'region' => 'us-east-1', 'version' => 'latest', 'credentials' => false, 'validate' => false,
+            'handler' => function (CommandInterface $command, RequestInterface $request) use (&$objects, &$log) {
+                $log[] = $command->getName() . ($command['Key'] ?? '' ? ':' . $command['Key'] : '');
+                $key = (string) ($command['Key'] ?? '');
+                switch ($command->getName()) {
+                    case 'HeadObject':
+                        if (! isset($objects[$key])) {
+                            return Create::rejectionFor(AwsMocks::error(S3Exception::class, 'HeadObject', 'NotFound', 404));
+                        }
+                        return Create::promiseFor(new Result(['ETag' => '"' . md5($objects[$key]) . '"']));
+                    case 'PutObject':
+                        $objects[$key] = (string) $command['Body'];
+                        return Create::promiseFor(new Result([]));
+                    case 'GetObject':
+                        if (! isset($objects[$key])) {
+                            return Create::rejectionFor(AwsMocks::error(S3Exception::class, 'GetObject', 'NoSuchKey', 404));
+                        }
+                        return Create::promiseFor(new Result(['Body' => \GuzzleHttp\Psr7\Utils::streamFor($objects[$key])]));
+                    case 'ListObjectsV2':
+                        return Create::promiseFor(new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k], array_keys($objects)), 'IsTruncated' => false]));
+                    case 'DeleteObjects':
+                        foreach ($command['Delete']['Objects'] as $object) {
+                            unset($objects[$object['Key']]);
+                        }
+                        return Create::promiseFor(new Result([]));
+                }
+                return Create::promiseFor(new Result([]));
+            },
+        ]);
+    }
+
+    public function test_entries_exclude_php_dotfiles_storage_and_hot(): void
+    {
+        $zip = self::zip([
+            'app/public/index.php' => '<?php', 'app/public/.htaccess' => 'x', 'app/public/.well-known/a.txt' => 'x',
+            'app/public/storage/a.png' => 'x', 'app/public/hot' => 'x', 'app/public/build/app.js' => 'x',
+            'app/public/robots.txt' => 'x', 'app/public/img/storage/keep.png' => 'x', 'app/app/Models/User.php' => 'x',
+        ]);
+
+        self::assertSame(['build/app.js', 'img/storage/keep.png', 'robots.txt'], self::sorted(AssetsBucket::entries($zip)));
+    }
+
+    /** @param list<string> $keys @return list<string> */
+    private static function sorted(array $keys): array
+    {
+        sort($keys);
+        return $keys;
+    }
+
+    public function test_paths_group_top_level_entries(): void
+    {
+        self::assertSame(['/build/*', '/favicon.ico', '/robots.txt'], AssetsBucket::paths(['robots.txt', 'build/a.js', 'build/b.css', 'favicon.ico']));
+    }
+
+    public function test_upload_skips_unchanged_and_sets_headers(): void
+    {
+        $zip = self::zip(['app/public/build/x.js' => 'js', 'app/public/robots.txt' => 'same', 'app/public/a.bin' => 'b']);
+        $objects = ['robots.txt' => 'same'];
+        $log = [];
+        $s3 = self::memory($objects, $log);
+        $puts = [];
+        $s3->getHandlerList()->appendSign(function (callable $handler) use (&$puts) {
+            return function (CommandInterface $command, ?RequestInterface $request = null) use ($handler, &$puts) {
+                if ($command->getName() === 'PutObject') {
+                    $puts[(string) $command['Key']] = $command->toArray();
+                }
+                return $handler($command, $request);
+            };
+        });
+
+        $keys = (new AssetsBucket($s3))->upload('b', $zip);
+
+        self::assertSame(['a.bin', 'build/x.js', 'robots.txt'], self::sorted($keys));
+        self::assertNotContains('PutObject:robots.txt', $log);
+        self::assertSame('public, max-age=31536000, immutable', $puts['build/x.js']['CacheControl']);
+        self::assertSame('text/javascript', $puts['build/x.js']['ContentType']);
+        self::assertSame('public, max-age=300', $puts['a.bin']['CacheControl']);
+        self::assertSame('application/octet-stream', $puts['a.bin']['ContentType']);
+        self::assertSame('bucket-owner-full-control', $puts['build/x.js']['ACL']);
+    }
+
+    public function test_prune_keeps_previous_deploy_files(): void
+    {
+        $objects = ['a' => 'a', 'b' => 'b'];
+        $log = [];
+        $bucket = new AssetsBucket(self::memory($objects, $log));
+
+        // Deploy N-1 published {a, b}.
+        self::assertSame(0, $bucket->prune('b', ['a', 'b']));
+        // Deploy N publishes {a, c}: b belongs to the previous deploy, so it stays.
+        $objects['c'] = 'c';
+        self::assertSame(0, $bucket->prune('b', ['a', 'c']));
+        self::assertArrayHasKey('b', $objects);
+        // Deploy N+1 publishes {a, d}: b is two deploys old, c is still protected.
+        $objects['d'] = 'd';
+        self::assertSame(1, $bucket->prune('b', ['a', 'd']));
+        self::assertArrayNotHasKey('b', $objects);
+        self::assertArrayHasKey('c', $objects);
+        self::assertSame(['current' => ['a', 'd'], 'previous' => ['a', 'c']], json_decode($objects[AssetsBucket::MANIFEST], true));
+    }
+
+    public function test_failed_deploy_prunes_nothing(): void
+    {
+        $zip = self::zip(['app/public/new.css' => 'x']);
+        $manifest = json_encode(['current' => ['old.css'], 'previous' => []], JSON_THROW_ON_ERROR);
+        $objects = ['old.css' => 'o', 'stale.css' => 's', AssetsBucket::MANIFEST => $manifest];
+        $log = [];
+
+        (new AssetsBucket(self::memory($objects, $log)))->upload('b', $zip);
+
+        self::assertSame($manifest, $objects[AssetsBucket::MANIFEST]);
+        self::assertArrayHasKey('stale.css', $objects);
+        self::assertNotContains('DeleteObjects', $log);
+    }
+
+    public function test_ensure_creates_a_private_tagged_encrypted_bucket(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(AwsMocks::error(S3Exception::class, 'HeadBucket', 'NotFound', 404), new Result([]), new Result([]), new Result([]), new Result([]));
+
+        (new AssetsBucket($mocks->clients('eu-west-1')->s3()))->ensure('shop-production-assets-1', 'eu-west-1', self::TAGS);
+
+        self::assertSame(['HeadBucket', 'CreateBucket', 'PutBucketTagging', 'PutPublicAccessBlock', 'PutBucketEncryption'], $mocks->calls);
+        self::assertSame(['LocationConstraint' => 'eu-west-1'], $mocks->params[1]['CreateBucketConfiguration']);
+        self::assertContains(['Key' => 'arco:managed', 'Value' => 'web-assets'], $mocks->params[2]['Tagging']['TagSet']);
+        self::assertContains(['Key' => 'arco:app', 'Value' => 'shop'], $mocks->params[2]['Tagging']['TagSet']);
+        self::assertTrue($mocks->params[3]['PublicAccessBlockConfiguration']['BlockPublicPolicy']);
+        self::assertSame('AES256', $mocks->params[4]['ServerSideEncryptionConfiguration']['Rules'][0]['ApplyServerSideEncryptionByDefault']['SSEAlgorithm']);
+    }
+
+    public function test_ensure_accepts_an_owned_bucket(): void
+    {
+        $mocks = new AwsMocks();
+        $tagSet = [['Key' => 'arco:managed', 'Value' => 'web-assets'], ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production']];
+        $mocks->handler->append(new Result([]), new Result(['TagSet' => $tagSet]), new Result([]), new Result([]), new Result([]));
+
+        (new AssetsBucket($mocks->clients()->s3()))->ensure('b', 'us-east-1', self::TAGS);
+
+        self::assertSame(['HeadBucket', 'GetBucketTagging', 'PutBucketTagging', 'PutPublicAccessBlock', 'PutBucketEncryption'], $mocks->calls);
+    }
+
+    /** @return iterable<string, array{list<object>}> */
+    public static function foreignBuckets(): iterable
+    {
+        yield 'other environment' => [[new Result([]), new Result(['TagSet' => [['Key' => 'arco:managed', 'Value' => 'web-assets'], ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'staging']]])]];
+        yield 'other managed kind' => [[new Result([]), new Result(['TagSet' => [['Key' => 'arco:managed', 'Value' => 'storage'], ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production']]])]];
+        yield 'no tags' => [[new Result([]), AwsMocks::error(S3Exception::class, 'GetBucketTagging', 'NoSuchTagSet', 404)]];
+        yield 'another account' => [[AwsMocks::error(S3Exception::class, 'HeadBucket', 'Forbidden', 403)]];
+    }
+
+    /** @param list<object> $responses */
+    #[\PHPUnit\Framework\Attributes\DataProvider('foreignBuckets')]
+    public function test_ensure_refuses_foreign_bucket(array $responses): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...$responses);
+
+        try {
+            (new AssetsBucket($mocks->clients()->s3()))->ensure('taken', 'us-east-1', self::TAGS);
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_not_owned', $e->key);
+            self::assertSame(['bucket' => 'taken'], $e->params);
+        }
+        self::assertNotContains('PutBucketTagging', $mocks->calls);
+        self::assertNotContains('CreateBucket', $mocks->calls);
+    }
+
+    public function test_allow_writes_the_oac_policy(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(new Result([]));
+
+        (new AssetsBucket($mocks->clients()->s3()))->allow('b', 'arn:aws:cloudfront::1:distribution/E1');
+
+        $policy = json_decode($mocks->params[0]['Policy'], true);
+        self::assertSame('cloudfront.amazonaws.com', $policy['Statement'][1]['Principal']['Service']);
+        self::assertSame('s3:GetObject', $policy['Statement'][1]['Action']);
+        self::assertSame('arn:aws:s3:::b/*', $policy['Statement'][1]['Resource']);
+        self::assertSame(['StringEquals' => ['AWS:SourceArn' => 'arn:aws:cloudfront::1:distribution/E1']], $policy['Statement'][1]['Condition']);
+        self::assertSame('false', $policy['Statement'][0]['Condition']['Bool']['aws:SecureTransport']);
+    }
+
+    public function test_remove_empties_then_deletes(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result([]),
+            new Result(['TagSet' => [['Key' => 'arco:managed', 'Value' => 'web-assets']]]),
+            new Result(['Versions' => [['Key' => 'a', 'VersionId' => 'v1']], 'DeleteMarkers' => [['Key' => 'b', 'VersionId' => 'v2']], 'IsTruncated' => false]),
+            new Result([]),
+            new Result(['IsTruncated' => false]),
+            new Result([]),
+        );
+
+        (new AssetsBucket($mocks->clients()->s3()))->remove('b');
+
+        self::assertSame(['HeadBucket', 'GetBucketTagging', 'ListObjectVersions', 'DeleteObjects', 'ListObjectVersions', 'DeleteBucket'], $mocks->calls);
+        self::assertSame([['Key' => 'a', 'VersionId' => 'v1'], ['Key' => 'b', 'VersionId' => 'v2']], $mocks->params[3]['Delete']['Objects']);
+    }
+
+    public function test_remove_tolerates_a_missing_bucket_and_refuses_a_foreign_one(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(AwsMocks::error(S3Exception::class, 'HeadBucket', 'NotFound', 404));
+        (new AssetsBucket($mocks->clients()->s3()))->remove('gone');
+        self::assertSame(['HeadBucket'], $mocks->calls);
+
+        $mocks = new AwsMocks();
+        $mocks->handler->append(new Result([]), new Result(['TagSet' => [['Key' => 'other', 'Value' => 'x']]]));
+        $this->expectException(DeployException::class);
+        (new AssetsBucket($mocks->clients()->s3()))->remove('foreign');
+    }
+
+    public function test_name_shortened_to_63(): void
+    {
+        self::assertSame('shop-production-assets-123456789012', AssetsBucket::name(self::config('shop'), '123456789012'));
+
+        $long = AssetsBucket::name(self::config(str_repeat('x', 40)), '123456789012');
+        self::assertLessThanOrEqual(63, strlen($long));
+        self::assertTrue(StorageConfig::isBucketName($long));
+        self::assertStringEndsWith('-assets-123456789012', $long);
+        self::assertSame($long, AssetsBucket::name(self::config(str_repeat('x', 40)), '123456789012'));
+        self::assertNotSame($long, AssetsBucket::name(self::config(str_repeat('x', 39) . 'y'), '123456789012'));
+    }
+}

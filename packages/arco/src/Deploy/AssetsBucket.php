@@ -1,0 +1,362 @@
+<?php declare(strict_types=1);
+
+namespace Multiapi\Arco\Deploy;
+
+use Aws\S3\Exception\S3Exception;
+use Aws\S3\S3Client;
+use Multiapi\Arco\Config\AppConfig;
+
+/**
+ * The S3 bucket that holds a Laravel app's public/ files in event web mode: CloudFront serves them from
+ * here (through an origin access control) and sends everything else to the API Gateway origin. The files
+ * of the previous deploy survive one deploy, because HTML cached by a browser may still reference them.
+ */
+final class AssetsBucket
+{
+    public const MANAGED = 'web-assets';
+    public const MANIFEST = '.arco/manifest.json';
+    // 'private' is rejected by S3-compatible emulators (Floci); this ACL is valid on AWS too.
+    private const ACL = 'bucket-owner-full-control';
+    private const IMMUTABLE = 'public, max-age=31536000, immutable';
+    private const SHORT = 'public, max-age=300';
+    private const TYPES = [
+        'css' => 'text/css', 'js' => 'text/javascript', 'mjs' => 'text/javascript', 'json' => 'application/json',
+        'map' => 'application/json', 'svg' => 'image/svg+xml', 'png' => 'image/png', 'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg', 'gif' => 'image/gif', 'webp' => 'image/webp', 'avif' => 'image/avif',
+        'ico' => 'image/x-icon', 'txt' => 'text/plain', 'xml' => 'application/xml', 'html' => 'text/html',
+        'woff' => 'font/woff', 'woff2' => 'font/woff2', 'ttf' => 'font/ttf', 'otf' => 'font/otf',
+        'pdf' => 'application/pdf', 'webmanifest' => 'application/manifest+json', 'wasm' => 'application/wasm',
+    ];
+
+    public function __construct(private readonly S3Client $s3)
+    {
+    }
+
+    /** <app>-<environment>-assets-<account>; the app and environment part is shortened with a hash to fit 63 characters. */
+    public static function name(AppConfig $config, string $account): string
+    {
+        $base = $config->app . '-' . $config->environment;
+        $tail = '-assets-' . $account;
+        $room = 63 - strlen($tail);
+        if (strlen($base) > $room) {
+            $base = rtrim(substr($base, 0, $room - 9), '-.') . '-' . substr(md5($base), 0, 8);
+        }
+        return $base . $tail;
+    }
+
+    /** @param array<string, string> $tags */
+    public function ensure(string $bucket, string $region, array $tags): void
+    {
+        try {
+            $this->s3->headBucket(['Bucket' => $bucket]);
+            if (! $this->owned($bucket, $tags)) {
+                throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket]);
+            }
+        } catch (S3Exception $e) {
+            if ($e->getStatusCode() === 403) {
+                throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket], $e);
+            }
+            if ($e->getStatusCode() !== 404) {
+                throw $e;
+            }
+            $create = ['Bucket' => $bucket];
+            if ($region !== 'us-east-1') {
+                $create['CreateBucketConfiguration'] = ['LocationConstraint' => $region];
+            }
+            $this->s3->execute($this->s3->getCommand('CreateBucket', $create));
+        }
+
+        // Idempotent; applied on every call so a half-configured bucket heals itself. The tags come first:
+        // they are what marks the bucket as ours.
+        $tagSet = [];
+        foreach ($tags + ['arco:managed' => self::MANAGED] as $key => $value) {
+            $tagSet[] = ['Key' => $key, 'Value' => $value];
+        }
+        $this->s3->putBucketTagging(['Bucket' => $bucket, 'Tagging' => ['TagSet' => $tagSet]]);
+        $this->s3->putPublicAccessBlock([
+            'Bucket' => $bucket,
+            'PublicAccessBlockConfiguration' => [
+                'BlockPublicAcls' => true,
+                'IgnorePublicAcls' => true,
+                'BlockPublicPolicy' => true,
+                'RestrictPublicBuckets' => true,
+            ],
+        ]);
+        $this->s3->putBucketEncryption([
+            'Bucket' => $bucket,
+            'ServerSideEncryptionConfiguration' => ['Rules' => [['ApplyServerSideEncryptionByDefault' => ['SSEAlgorithm' => 'AES256']]]],
+        ]);
+    }
+
+    /** Lets only this CloudFront distribution read the objects (origin access control), over HTTPS. */
+    public function allow(string $bucket, string $distributionArn): void
+    {
+        $policy = [
+            'Version' => '2012-10-17',
+            'Statement' => [
+                [
+                    'Sid' => 'HttpsOnly',
+                    'Effect' => 'Deny',
+                    'Principal' => '*',
+                    'Action' => 's3:*',
+                    'Resource' => ["arn:aws:s3:::$bucket", "arn:aws:s3:::$bucket/*"],
+                    'Condition' => ['Bool' => ['aws:SecureTransport' => 'false']],
+                ],
+                [
+                    'Sid' => 'AllowCloudFrontRead',
+                    'Effect' => 'Allow',
+                    'Principal' => ['Service' => 'cloudfront.amazonaws.com'],
+                    'Action' => 's3:GetObject',
+                    'Resource' => "arn:aws:s3:::$bucket/*",
+                    'Condition' => ['StringEquals' => ['AWS:SourceArn' => $distributionArn]],
+                ],
+            ],
+        ];
+        $this->s3->putBucketPolicy(['Bucket' => $bucket, 'Policy' => json_encode($policy, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)]);
+    }
+
+    /**
+     * The files of public/ worth serving from S3, as keys relative to public/: no PHP, no dotfiles or
+     * dot directories, and no top-level storage (the storage:link symlink) or hot (Vite's dev marker).
+     *
+     * @return list<string>
+     */
+    public static function entries(string $zipPath, string $prefix = 'app/public/'): array
+    {
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath, \ZipArchive::RDONLY) !== true) {
+            throw DeployException::make('deploy.read_package_failed', ['path' => $zipPath]);
+        }
+        $keys = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = (string) $zip->getNameIndex($i);
+            if (! str_starts_with($name, $prefix) || str_ends_with($name, '/')) {
+                continue;
+            }
+            $key = substr($name, strlen($prefix));
+            if (self::servable($key)) {
+                $keys[] = $key;
+            }
+        }
+        $zip->close();
+        return $keys;
+    }
+
+    /**
+     * CloudFront path patterns, one per top-level entry: a directory is /dir/*, a file is /file.
+     *
+     * @param list<string> $keys
+     * @return list<string>
+     */
+    public static function paths(array $keys): array
+    {
+        $paths = [];
+        foreach ($keys as $key) {
+            $paths[str_contains($key, '/') ? '/' . explode('/', $key, 2)[0] . '/*' : '/' . $key] = true;
+        }
+        $paths = array_map('strval', array_keys($paths));
+        sort($paths);
+        return $paths;
+    }
+
+    /**
+     * Puts every entry whose content differs from the object already there (S3's ETag of a single-part
+     * upload is the MD5 of the body), so an unchanged file is not sent again.
+     *
+     * @return list<string> the keys of every entry, uploaded or not
+     */
+    public function upload(string $bucket, string $zipPath, string $prefix = 'app/public/'): array
+    {
+        $keys = self::entries($zipPath, $prefix);
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath, \ZipArchive::RDONLY) !== true) {
+            throw DeployException::make('deploy.read_package_failed', ['path' => $zipPath]);
+        }
+        try {
+            foreach ($keys as $key) {
+                $body = $zip->getFromName($prefix . $key);
+                if ($body === false) {
+                    throw DeployException::make('deploy.read_package_failed', ['path' => $zipPath]);
+                }
+                if ($this->etag($bucket, $key) === md5($body)) {
+                    continue;
+                }
+                $this->s3->putObject([
+                    'Bucket' => $bucket,
+                    'Key' => $key,
+                    'Body' => $body,
+                    'ACL' => self::ACL,
+                    'ContentType' => self::contentType($key),
+                    'CacheControl' => str_starts_with($key, 'build/') ? self::IMMUTABLE : self::SHORT,
+                ]);
+            }
+        } finally {
+            $zip->close();
+        }
+        return $keys;
+    }
+
+    /**
+     * Deletes what neither this deploy ($liveKeys) nor the one before (the manifest's current list) uses,
+     * and records this deploy. Call it only after the deploy was verified: a failed deploy must keep
+     * everything the live version may still reference.
+     *
+     * @param list<string> $liveKeys
+     */
+    public function prune(string $bucket, array $liveKeys): int
+    {
+        $manifest = $this->manifest($bucket);
+        $keep = array_flip([...$liveKeys, ...$manifest['current']]);
+        $delete = [];
+        $token = null;
+        do {
+            $page = $this->s3->listObjectsV2(['Bucket' => $bucket] + ($token === null ? [] : ['ContinuationToken' => $token]));
+            foreach (self::maps($page['Contents'] ?? null) as $object) {
+                $key = self::text($object['Key'] ?? null);
+                if ($key !== '' && ! str_starts_with($key, '.arco/') && ! isset($keep[$key])) {
+                    $delete[] = ['Key' => $key];
+                }
+            }
+            $token = ($page['IsTruncated'] ?? false) === true && is_string($page['NextContinuationToken'] ?? null) ? $page['NextContinuationToken'] : null;
+        } while ($token !== null);
+
+        foreach (array_chunk($delete, 1000) as $batch) {
+            $this->s3->deleteObjects(['Bucket' => $bucket, 'Delete' => ['Objects' => $batch, 'Quiet' => true]]);
+        }
+        $this->s3->putObject([
+            'Bucket' => $bucket,
+            'Key' => self::MANIFEST,
+            'Body' => json_encode(['current' => $liveKeys, 'previous' => $manifest['current']], JSON_THROW_ON_ERROR),
+            'ACL' => self::ACL,
+            'ContentType' => 'application/json',
+        ]);
+        return count($delete);
+    }
+
+    /** Empties (every version) and deletes the bucket; a bucket that is already gone is fine, one that is not ours is refused. */
+    public function remove(string $bucket): void
+    {
+        try {
+            $this->s3->headBucket(['Bucket' => $bucket]);
+        } catch (S3Exception $e) {
+            if ($e->getStatusCode() === 404) {
+                return;
+            }
+            if ($e->getStatusCode() === 403) {
+                throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket], $e);
+            }
+            throw $e;
+        }
+        if (! $this->owned($bucket, [])) {
+            throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket]);
+        }
+        $last = [];
+        do {
+            $page = $this->s3->listObjectVersions(['Bucket' => $bucket]);
+            $objects = [];
+            foreach ([...self::maps($page['Versions'] ?? null), ...self::maps($page['DeleteMarkers'] ?? null)] as $version) {
+                $objects[] = ['Key' => self::text($version['Key'] ?? null), 'VersionId' => self::text($version['VersionId'] ?? null)];
+            }
+            if ($objects !== [] && $objects === $last) {
+                throw new \RuntimeException("Could not delete the objects of bucket $bucket.");
+            }
+            $last = $objects;
+            if ($objects !== []) {
+                $this->s3->deleteObjects(['Bucket' => $bucket, 'Delete' => ['Objects' => $objects, 'Quiet' => true]]);
+            }
+            // Deleting what was listed moves the listing on: list again until nothing is left.
+        } while ($objects !== []);
+        $this->s3->deleteBucket(['Bucket' => $bucket]);
+    }
+
+    public static function contentType(string $key): string
+    {
+        return self::TYPES[strtolower(pathinfo($key, PATHINFO_EXTENSION))] ?? 'application/octet-stream';
+    }
+
+    private static function servable(string $key): bool
+    {
+        $segments = explode('/', $key);
+        if (in_array($segments[0], ['storage', 'hot'], true) || str_ends_with(strtolower($key), '.php')) {
+            return false;
+        }
+        foreach ($segments as $segment) {
+            if ($segment === '' || str_starts_with($segment, '.')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return list<array<mixed>> the arrays of a list the SDK returned */
+    private static function maps(mixed $value): array
+    {
+        return is_array($value) ? array_values(array_filter($value, 'is_array')) : [];
+    }
+
+    private static function text(mixed $value): string
+    {
+        return is_string($value) ? $value : '';
+    }
+
+    private function etag(string $bucket, string $key): ?string
+    {
+        try {
+            $head = $this->s3->headObject(['Bucket' => $bucket, 'Key' => $key]);
+        } catch (S3Exception $e) {
+            if ($e->getStatusCode() === 404) {
+                return null;
+            }
+            throw $e;
+        }
+        return is_string($head['ETag'] ?? null) ? trim($head['ETag'], '"') : null;
+    }
+
+    /** @return array{current: list<string>, previous: list<string>} */
+    private function manifest(string $bucket): array
+    {
+        try {
+            $stream = $this->s3->getObject(['Bucket' => $bucket, 'Key' => self::MANIFEST])->get('Body');
+            $body = $stream instanceof \Stringable ? (string) $stream : '';
+        } catch (S3Exception $e) {
+            if ($e->getStatusCode() === 404) {
+                return ['current' => [], 'previous' => []];
+            }
+            throw $e;
+        }
+        $data = json_decode($body, true);
+        $current = [];
+        if (is_array($data) && is_array($data['current'] ?? null)) {
+            $current = array_values(array_filter($data['current'], 'is_string'));
+        }
+        return ['current' => $current, 'previous' => []];
+    }
+
+    /**
+     * Ours only when the tags say web-assets and, for each of $tags, the same value: a bucket without
+     * tags, or one we cannot read the tags of, is somebody else's.
+     *
+     * @param array<string, string> $tags
+     */
+    private function owned(string $bucket, array $tags): bool
+    {
+        try {
+            $set = $this->s3->getBucketTagging(['Bucket' => $bucket])['TagSet'] ?? [];
+        } catch (S3Exception $e) {
+            if ($e->getAwsErrorCode() === 'NoSuchTagSet' || $e->getStatusCode() === 403) {
+                return false;
+            }
+            throw $e;
+        }
+        $found = [];
+        foreach (self::maps($set) as $tag) {
+            $found[self::text($tag['Key'] ?? null)] = self::text($tag['Value'] ?? null);
+        }
+        foreach ($tags + ['arco:managed' => self::MANAGED] as $key => $value) {
+            if (($found[$key] ?? null) !== $value) {
+                return false;
+            }
+        }
+        return true;
+    }
+}
