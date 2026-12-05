@@ -562,6 +562,25 @@ final class InfoCommandTest extends TestCase
         $project->restore();
     }
 
+    public function test_a_via_domain_http_function_shows_where_it_is_served_even_when_its_function_url_cannot_be_read(): void
+    {
+        $config = str_replace('->concurrency(48)', "->concurrency(48)->domain('shop.example.com')->http('status', routes: ['/_status'], via: 'domain')->http('other', routes: ['/o'], via: 'domain')", ProjectFixture::standardConfig());
+        $project = new ProjectFixture($config);
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1', http: [
+            'status' => ['url' => null, 'error' => 'AccessDeniedException'],
+            'other' => ['url' => null, 'error' => 'TooManyRequestsException'],
+        ]);
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        $display = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('HTTP status https://shop.example.com/_status (via domain; Function URL unknown: permission denied, lambda:GetFunctionUrlConfig) · /_status', $display);
+        self::assertStringContainsString('HTTP other https://shop.example.com/o (via domain; Function URL unknown: TooManyRequestsException) · /o', $display);
+        putenv('AWS_PROFILE');
+        $project->restore();
+    }
+
     public function test_an_unreadable_http_url_is_unknown_with_a_permission_hint_and_an_error_key(): void
     {
         $config = str_replace('->concurrency(48)', "->concurrency(48)->http('reports', routes: ['/a'])->http('odd', routes: ['/b'])", ProjectFixture::standardConfig());

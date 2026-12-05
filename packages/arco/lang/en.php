@@ -641,6 +641,8 @@ return [
     'info.http' => 'HTTP {name}',
     'info.http_status' => '{url} · {routes}',
     'info.http_status_domain' => '{served} (via domain; Function URL {url} is IAM-only) · {routes}',
+    'info.http_served_domain_denied' => '{served} (via domain; Function URL unknown: permission denied, lambda:GetFunctionUrlConfig) · {routes}',
+    'info.http_served_domain_unknown' => '{served} (via domain; Function URL unknown: {error}) · {routes}',
     'info.http_missing' => 'not deployed yet (run arco deploy) · {routes}',
     'info.http_denied' => 'unknown (permission denied: lambda:GetFunctionUrlConfig) · {routes}',
     'info.http_unknown' => 'unknown ({error}) · {routes}',

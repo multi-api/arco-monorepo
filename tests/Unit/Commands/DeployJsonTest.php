@@ -218,7 +218,7 @@ final class DeployJsonTest extends TestCase
     {
         $this->aws->append(new Result(['Account' => '222222222222']));
         $deployer = $this->existing();
-        file_put_contents("$this->project/composer.json", '{"require": {"multiapi/arco-laravel": "^0.28"}}');
+        file_put_contents("$this->project/composer.json", '{"require": {"multiapi/arco-laravel": "^0.29"}}');
         file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->domain('example.com')->http('status', routes: ['/s'], via: 'domain')", (string) file_get_contents("$this->project/arco.php")));
         $deployer->httpUrls = ['status' => ['function' => 'shop-production-http-status', 'url' => 'https://iam.lambda-url.us-east-1.on.aws/']];
         $tester = $this->tester($deployer);

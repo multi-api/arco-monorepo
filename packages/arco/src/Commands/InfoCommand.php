@@ -418,6 +418,9 @@ final class InfoCommand extends ArcoCommand
             // Through the domain the Function URL is IAM-only: show where to call it, and the URL labelled as such.
             $http->viaDomain() && ($read['url'] ?? null) !== null => $this->t('info.http_status_domain', ['served' => implode(', ', $http->servedUrls($domains)), 'url' => $read['url'], 'routes' => $routes]),
             ($read['url'] ?? null) !== null => $this->t('info.http_status', ['url' => $read['url'], 'routes' => $routes]),
+            // The served URLs come from the configuration, so they show when the Function URL could not be read too.
+            $http->viaDomain() && str_contains((string) ($read['error'] ?? ''), 'AccessDenied') => $this->t('info.http_served_domain_denied', ['served' => implode(', ', $http->servedUrls($domains)), 'routes' => $routes]),
+            $http->viaDomain() && ($read['error'] ?? null) !== null => $this->t('info.http_served_domain_unknown', ['served' => implode(', ', $http->servedUrls($domains)), 'error' => $read['error'], 'routes' => $routes]),
             str_contains((string) ($read['error'] ?? ''), 'AccessDenied') => $this->t('info.http_denied', ['routes' => $routes]),
             ($read['error'] ?? null) !== null => $this->t('info.http_unknown', ['error' => $read['error'], 'routes' => $routes]),
             default => $this->t('info.http_missing', ['routes' => $routes]),
