@@ -368,8 +368,8 @@ final class StepPrinterTest extends TestCase
         $printer('remove.storage_kept', ['bucket' => 'b-3', 'objects' => 'unknown']);
 
         $text = (string) preg_replace('/\s+/', ' ', $output->fetch());
-        self::assertStringContainsString('[WARNING] The bucket b-1 is no longer in arco.php. Arco kept it in AWS: it still has files.', $text);
-        self::assertStringContainsString('The bucket b-2 is no longer in arco.php. Arco kept it in AWS: it is empty.', $text);
+        self::assertStringContainsString('[WARNING] The bucket b-1 is no longer in the configuration. Arco kept it in AWS: it still has files.', $text);
+        self::assertStringContainsString('The bucket b-2 is no longer in the configuration. Arco kept it in AWS: it is empty.', $text);
         self::assertStringContainsString('The bucket b-3 was kept in AWS: its files could not be listed.', $text);
         self::assertStringNotContainsString('with its files (it is empty)', $text);
     }
