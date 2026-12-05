@@ -369,11 +369,6 @@ final class DeployCommand extends ArcoCommand
     }
 
     /**
-     * The one-line telemetry notice, the first time this machine deploys with telemetry on. $output is stdout, or stderr
-     * with --json (whose stdout stays the NDJSON stream). It is recorded only after it was printed, and a home that cannot
-     * be written never fails the deploy: the notice then shows again next time.
-     */
-    /**
      * The `web` of the --json result: what the deploy filled in event mode (the web function and its HTTP API), else
      * the Web Function and its endpoint URL.
      *
@@ -388,6 +383,11 @@ final class DeployCommand extends ArcoCommand
         ];
     }
 
+    /**
+     * The one-line telemetry notice, the first time this machine deploys with telemetry on. $output is stdout, or stderr
+     * with --json (whose stdout stays the NDJSON stream). It is recorded only after it was printed, and a home that cannot
+     * be written never fails the deploy: the notice then shows again next time.
+     */
     private function telemetryNotice(AppConfig $config, OutputInterface $output): void
     {
         if (! $config->telemetry || GlobalConfig::telemetryNoticeShown()) {

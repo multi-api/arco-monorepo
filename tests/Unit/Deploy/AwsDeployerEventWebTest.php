@@ -1074,4 +1074,124 @@ final class AwsDeployerEventWebTest extends TestCase
         unset($aws->webFunctions['shop-production']);
         self::assertNull($deployer->webUrl(self::functionConfig(false)));
     }
+
+    public function test_function_mode_remove_cleans_up_event_leftovers(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove(self::functionConfig(false), $this->step());
+
+        $rule = self::at($aws, 'DeleteRule');
+        $api = self::at($aws, 'DeleteApi', after: $rule);
+        $web = self::at($aws, 'DeleteFunction', after: $api);
+        self::assertSame(self::WEB, $aws->params[$web]['FunctionName']);
+        $bucket = self::at($aws, 'DeleteBucket', self::BUCKET, after: $web);
+        self::at($aws, 'DeleteRole', after: $bucket);
+        self::assertSame([], [...$aws->functions, ...$aws->apis, ...$aws->rules, ...$aws->buckets]);
+        self::assertContains(['remove.step_function', ['function' => 'shop-production']], $this->steps, 'function mode as today');
+    }
+
+    public function test_function_mode_remove_without_event_leftovers_makes_no_event_call(): void
+    {
+        $aws = new FakeEventAws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove(self::functionConfig(false), $this->step());
+
+        self::assertSame([], array_values(array_intersect($aws->calls, ['GetApis', 'HeadBucket', 'GetBucketTagging'])));
+        self::assertNotContains('arco-shop-production-web-warm', array_map(fn (array $p) => $p['Name'] ?? null, $aws->params));
+    }
+
+    public function test_function_mode_remove_refuses_a_foreign_event_leftover_before_any_change(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $aws->apis['shop-production']['tags'] = ['arco:app' => 'shop', 'arco:environment' => 'staging'];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $deployer->remove(self::functionConfig(false), $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('remove.not_owned', $e->key);
+            self::assertSame('shop-production (HTTP API)', $e->params['resource']);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_event_mode_remove_deletes_a_web_function_left_by_function_mode(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $aws->webFunctions['shop-production'] = ['tags' => self::OURS];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove($this->config(), $this->step());
+
+        self::assertArrayNotHasKey('shop-production', $aws->webFunctions);
+        self::assertContains(['remove.step_function', ['function' => 'shop-production']], $this->steps);
+        self::assertSame([], [...$aws->functions, ...$aws->apis, ...$aws->rules, ...$aws->buckets]);
+
+        // Another environment's Web Function by that name is refused before any change.
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $aws->webFunctions['shop-production'] = ['tags' => ['arco:app' => 'shop', 'arco:environment' => 'staging']];
+        try {
+            (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->remove($this->config(), $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('remove.not_owned', $e->key);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_remove_event_unreadable_api_is_a_remove_key(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $aws->failures['GetApis'] = AwsMocks::error(\Aws\ApiGatewayV2\Exception\ApiGatewayV2Exception::class, 'GetApis', 'AccessDeniedException', 403, 'not authorized');
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $deployer->remove($this->config(), $this->step());
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('remove.tags_unreadable', $e->key);
+            self::assertSame(['resource' => 'shop-production (HTTP API)', 'action' => 'apigateway:GET', 'error' => 'not authorized'], $e->params);
+        }
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_remove_event_a_stuck_bucket_is_a_remove_key(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        // DeleteObjects that deletes nothing (an object lock): the listing never changes.
+        $aws->stuckObjects = true;
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        try {
+            $deployer->remove($this->config(), $this->step());
+            self::fail('expected a failure');
+        } catch (DeployException $e) {
+            self::assertSame('remove.web_assets_remove_stuck', $e->key);
+            self::assertSame(['bucket' => self::BUCKET], $e->params);
+        }
+    }
+
+    public function test_rerun_after_a_partial_event_remove_finishes_the_job(): void
+    {
+        $aws = new FakeEventAws();
+        // A first remove stopped after the web function: only the assets bucket is left.
+        $aws->buckets[self::BUCKET] = ['tags' => self::OURS + ['arco:managed' => 'web-assets'], 'objects' => ['build/app.js' => 'js'], 'policy' => null];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        self::assertNull($deployer->describe($this->config()), 'the web function is gone');
+        $deployer->remove($this->config(), $this->step());
+
+        self::assertSame([], $aws->buckets);
+        self::assertContains(['remove.step_web', ['name' => self::BUCKET]], $this->steps);
+    }
 }

@@ -54,6 +54,8 @@ final class FakeEventAws
     /** the precheck answer: the runtime's 404 + not-served by default */
     public array $invokePayload = ['statusCode' => 404, 'headers' => ['x-arco-http' => 'not-served'], 'body' => ''];
     public ?string $invokeError = null;
+    /** DeleteObjects on an assets bucket deletes nothing (an object lock, say) */
+    public bool $stuckObjects = false;
     /** @var array<string, AwsException> thrown by these operations instead of answering */
     public array $failures = [];
 
@@ -125,7 +127,23 @@ final class FakeEventAws
             case 'ListObjectsV2':
                 return new Result(['Contents' => []]);
             case 'GetResources':
-                return new Result(['ResourceTagMappingList' => []]);
+                // The functions lookup (TaggedFunctions::names()) sees the classic functions tagged as asked; the
+                // whole-environment listing sees nothing.
+                if (($params['ResourceTypeFilters'] ?? null) !== ['lambda:function']) {
+                    return new Result(['ResourceTagMappingList' => []]);
+                }
+                $mappings = [];
+                foreach ($this->functions as $name => $function) {
+                    $matches = true;
+                    foreach ($params['TagFilters'] ?? [] as $filter) {
+                        $value = $function['tags'][$filter['Key']] ?? null;
+                        $matches = $matches && $value !== null && (! isset($filter['Values']) || in_array($value, $filter['Values'], true));
+                    }
+                    if ($matches) {
+                        $mappings[] = ['ResourceARN' => "arn:aws:lambda:us-east-1:111111111111:function:$name", 'Tags' => []];
+                    }
+                }
+                return new Result(['ResourceTagMappingList' => $mappings]);
             case 'DeleteRole':
                 unset($this->roles[(string) $params['RoleName']]);
                 return new Result([]);
@@ -420,7 +438,7 @@ final class FakeEventAws
             case 'ListObjectVersions':
                 return new Result(['Versions' => array_map(fn (string $k) => ['Key' => $k, 'VersionId' => 'null'], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
             case 'DeleteObjects':
-                foreach ($params['Delete']['Objects'] as $object) {
+                foreach ($this->stuckObjects ? [] : $params['Delete']['Objects'] as $object) {
                     unset($bucket['objects'][$object['Key']]);
                 }
                 return new Result([]);

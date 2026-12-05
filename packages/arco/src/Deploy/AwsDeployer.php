@@ -1279,15 +1279,16 @@ final class AwsDeployer implements Deployer
      *
      * @param list<string> $queues queue names
      * @param list<string> $http http() names
+     * @param bool $eventWeb include event web mode's web function in function mode (its leftovers, at remove)
      * @return array<string, array<string, array{subnets: list<string>, groups: list<string>}>> the VPC versions by function name
      * @throws AwsException a refused or failed listing
      */
-    private function vpcVersions(AppConfig $config, array $queues, array $http = []): array
+    private function vpcVersions(AppConfig $config, array $queues, array $http = [], bool $eventWeb = false): array
     {
         $function = new LambdaFunction($this->aws->lambda(), $this->sleeper);
         $found = [];
         // Event web mode: the web function is a classic function that runs in the VPC like the console.
-        $web = $config->web->isEvent() ? [$config->webFunctionName()] : [];
+        $web = $config->web->isEvent() || $eventWeb ? [$config->webFunctionName()] : [];
         foreach ([$config->consoleFunctionName(), ...array_map(fn (string $queue) => $config->workerFunctionName($queue), $queues), ...array_map(fn (string $name) => $config->httpFunctionName($name), $http), ...$web] as $name) {
             $versions = $function->vpcVersions($name);
             if ($versions !== []) {
@@ -1854,11 +1855,14 @@ final class AwsDeployer implements Deployer
     public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false): void
     {
         $step = $onStep ?? static function (string $key, array $params = []): void {};
-        ['queues' => $queues, 'http' => $http] = $this->functionsToRemove($config, $step);
+        ['queues' => $queues, 'http' => $http, 'eventWeb' => $eventWebLeft] = $this->functionsToRemove($config, $step);
         // Before anything is deleted: a resource another app or environment owns stops the whole remove.
         $executionRole = null;
         $eventWeb = null;
-        $web = $this->checkRemoval($config, $queues, $http, $executionRole, $eventWeb);
+        // Event web mode's resources go whatever web() says: an environment switched in arco.php without a deploy
+        // still has them, and remove removes the whole environment. In function mode, the web function the tags
+        // list is the sign (the switch's clean-up deletes it last), so no extra call is made without it.
+        $web = $this->checkRemoval($config, $queues, $http, $executionRole, $eventWeb, $config->web->isEvent() || $eventWebLeft);
         $webExists = $web !== null;
         // Read with the ownership check, while the Web Function still carries it; released once the functions are gone.
         // With the Web Function gone (a remove stopped half way), the endpoints carrying the environment's usage tag.
@@ -1874,7 +1878,7 @@ final class AwsDeployer implements Deployer
         $networks = [];
         if ($config->role === null && RevisionFactory::servesNetworkConnectors() && ($connector || RevisionFactory::usesVpc($config))) {
             try {
-                $networks = $this->vpcNetworks($config, $this->vpcVersions($config, $queues, $http));
+                $networks = $this->vpcNetworks($config, $this->vpcVersions($config, $queues, $http, $eventWeb !== null));
             } catch (AwsException $e) {
                 $step('remove.vpc_interfaces_failed', ['functions' => VpcInterfaces::functions($config), 'role' => ExecutionRole::roleName($config), 'region' => (string) $config->region, 'error' => self::awsError($e)]);
                 $networks = null;
@@ -2224,7 +2228,8 @@ final class AwsDeployer implements Deployer
      * with a warning for each kind that has any).
      *
      * @param callable(string, array<string, string|int>): void $step
-     * @return array{queues: list<string>, http: list<string>}
+     * @return array{queues: list<string>, http: list<string>, eventWeb: bool} eventWeb: the tags list event web mode's
+     *         web function <app>-<env>-web (false when the lookup failed)
      */
     private function functionsToRemove(AppConfig $config, callable $step): array
     {
@@ -2240,11 +2245,12 @@ final class AwsDeployer implements Deployer
             if ($config->http !== []) {
                 $step('remove.http_scan_failed', ['error' => self::errorText($e)]);
             }
-            return ['queues' => $queues, 'http' => $http];
+            return ['queues' => $queues, 'http' => $http, 'eventWeb' => false];
         }
         return [
             'queues' => array_values(array_unique([...$queues, ...TaggedFunctions::strip($names, $config->functionName() . '-queue-')])),
             'http' => array_values(array_unique([...$http, ...TaggedFunctions::strip($names, $config->httpFunctionPrefix())])),
+            'eventWeb' => in_array($config->webFunctionName(), $names, true),
         ];
     }
 
@@ -2256,15 +2262,16 @@ final class AwsDeployer implements Deployer
      * @param list<string> $http
      * @param NamedResource|null $executionRole set to the execution role Arco manages, null when there is none
      * @param array{webFunction: ?NamedResource, function: ?NamedResource, rule: ?NamedResource, api: array{id: string, endpoint: string, tags: array<string, string>}|null, bucket: ?string}|null $eventWeb
-     *        set in event web mode to what of it exists (eventWebToRemove()), null in function mode
+     *        set to what of event web mode exists (eventWebToRemove()) with $withEventWeb, null otherwise
+     * @param bool $withEventWeb read (and check) event web mode's resources: event mode, or their leftovers in function mode
      * @return NamedResource|null the web function, null when it does not exist
      * @throws DeployException remove.not_owned, remove.untagged_resource, remove.tags_unreadable
      */
-    private function checkRemoval(AppConfig $config, array $queues, array $http, ?NamedResource &$executionRole = null, ?array &$eventWeb = null): ?NamedResource
+    private function checkRemoval(AppConfig $config, array $queues, array $http, ?NamedResource &$executionRole = null, ?array &$eventWeb = null, bool $withEventWeb = false): ?NamedResource
     {
         $guard = new OwnershipGuard($this->aws);
         // Event web mode first: its HTTP API and assets bucket are checked here, the rest with the other resources below.
-        $eventWeb = $config->web->isEvent() ? $this->eventWebToRemove($config, $guard) : null;
+        $eventWeb = $withEventWeb ? $this->eventWebToRemove($config, $guard) : null;
         $rule = $guard->schedulerRule(SchedulerRule::name($config));
         // A rule EventBridge refuses to describe is not deleted either (remove.scheduler_unreadable).
         $resources = [$rule !== null && OwnershipGuard::isUndescribed($rule) ? null : $rule];
@@ -2306,7 +2313,14 @@ final class AwsDeployer implements Deployer
     private function eventWebToRemove(AppConfig $config, OwnershipGuard $guard): array
     {
         $name = $config->webFunctionName();
-        $api = $this->webGateway($config)->find($config);
+        try {
+            $api = $this->webGateway($config)->find($config);
+        } catch (AwsException $e) {
+            if ($e->getStatusCode() !== 403 && ! self::isAccessDenied($e)) {
+                throw $e;
+            }
+            throw DeployException::make('remove.tags_unreadable', ['resource' => self::apiResource($config), 'action' => 'apigateway:GET', 'error' => self::awsError($e)]);
+        }
         if ($api !== null) {
             Ownership::check($api['tags'], $config, self::apiResource($config), false, false, 'remove');
         }
@@ -2357,7 +2371,15 @@ final class AwsDeployer implements Deployer
         }
         if ($eventWeb['bucket'] !== null) {
             $step('remove.step_web', ['name' => $eventWeb['bucket']]);
-            (new AssetsBucket($this->aws->s3()))->remove($eventWeb['bucket'], self::tags($config));
+            try {
+                (new AssetsBucket($this->aws->s3()))->remove($eventWeb['bucket'], self::tags($config));
+            } catch (DeployException $e) {
+                // AssetsBucket speaks deploy.*: a remove reports remove.* keys.
+                if (! in_array($e->key, ['deploy.web_assets_not_owned', 'deploy.web_assets_remove_stuck'], true)) {
+                    throw $e;
+                }
+                throw DeployException::make('remove.' . substr($e->key, strlen('deploy.')), $e->params, $e);
+            }
         }
     }
 

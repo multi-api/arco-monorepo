@@ -17,6 +17,7 @@ use Multiapi\Arco\Config\ConfigLayer;
 use Multiapi\Arco\Deploy\AwsDeployer;
 use Multiapi\Arco\Deploy\Deployer;
 use Multiapi\Arco\Deploy\DeployException;
+use Multiapi\Arco\Deploy\WarmRule;
 use Multiapi\Arco\Deploy\Domains\CloudflareApi;
 use Multiapi\Arco\Deploy\Domains\CloudflareDns;
 use Multiapi\Arco\Deploy\Domains\DnsProvider;
@@ -137,6 +138,14 @@ final class RemoveCommand extends ArcoCommand
             // still to remove. Without tag:GetResources, only the function and the domain resources tell.
             $resources = $this->taggedResources($deployer, $config);
             $toDelete = is_array($resources) && array_filter($resources, static fn (array $resource): bool => ! $resource['retained']) !== [];
+            // Function mode, with event web mode's resources listed but not its web function (a remove of them stopped
+            // half way after web() changed): remove finds them by that function, so it would leave them. Refused first.
+            if (is_array($resources) && ! $config->web->isEvent()) {
+                $left = self::eventWebLeftovers($resources, $config);
+                if ($left !== []) {
+                    throw DeployException::make('remove.event_web_leftovers', ['resources' => implode(', ', $left)]);
+                }
+            }
             if ($deployer->describe($config) === null && ! $domainResources && ! $toDelete) {
                 if ($resources instanceof Throwable) {
                     $this->resourcesUnlisted($resources, $io, $stream);
@@ -254,6 +263,31 @@ final class RemoveCommand extends ArcoCommand
             $stream?->note($key, ['type' => $resource['type'], 'name' => $resource['name']]);
         }
         $io->newLine();
+    }
+
+    /**
+     * Event web mode's HTTP API, warm-up rule and assets bucket among the listed resources, when its web function is
+     * not listed; [] otherwise.
+     *
+     * @param list<array{type: string, name: string, arn: string, retained: bool, relations: list<array{type: string, target: string}>, source: ?string, options: ?array<string, mixed>}> $resources
+     * @return list<string> "<type> <name>" of each
+     */
+    private static function eventWebLeftovers(array $resources, AppConfig $config): array
+    {
+        $left = [];
+        foreach ($resources as $resource) {
+            if ($resource['type'] === 'lambda:function' && $resource['name'] === $config->webFunctionName()) {
+                return [];
+            }
+            $event = $resource['type'] === 'apigateway:apis'
+                || ($resource['type'] === 'events:rule' && $resource['name'] === WarmRule::name($config))
+                // Only the assets bucket is an s3 bucket remove deletes (arco:managed=web-assets).
+                || ($resource['type'] === 's3' && ! $resource['retained']);
+            if ($event) {
+                $left[] = $resource['type'] . ' ' . $resource['name'];
+            }
+        }
+        return $left;
     }
 
     private static function awsMessage(Throwable $e): string
