@@ -63,7 +63,17 @@ final class AssetsBucket
             if ($region !== 'us-east-1') {
                 $create['CreateBucketConfiguration'] = ['LocationConstraint' => $region];
             }
-            $this->s3->execute($this->s3->getCommand('CreateBucket', $create));
+            try {
+                $this->s3->execute($this->s3->getCommand('CreateBucket', $create));
+            } catch (S3Exception $created) {
+                if ($created->getAwsErrorCode() === 'BucketAlreadyExists') {
+                    throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket], $created);
+                }
+                // BucketAlreadyOwnedByYou: created meanwhile in this account; the tags decide whose it is.
+                if ($created->getAwsErrorCode() !== 'BucketAlreadyOwnedByYou' || ! $this->owned($bucket, $tags)) {
+                    throw $created->getAwsErrorCode() === 'BucketAlreadyOwnedByYou' ? DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket], $created) : $created;
+                }
+            }
         }
 
         // Idempotent; applied on every call so a half-configured bucket heals itself. The tags come first:
@@ -206,6 +216,7 @@ final class AssetsBucket
     public function prune(string $bucket, array $liveKeys): int
     {
         $manifest = $this->manifest($bucket);
+        // A manifest we cannot read says nothing about the previous deploy: delete nothing this time.
         $keep = array_flip([...$liveKeys, ...$manifest['current']]);
         $delete = [];
         $token = null;
@@ -213,7 +224,7 @@ final class AssetsBucket
             $page = $this->s3->listObjectsV2(['Bucket' => $bucket] + ($token === null ? [] : ['ContinuationToken' => $token]));
             foreach (self::maps($page['Contents'] ?? null) as $object) {
                 $key = self::text($object['Key'] ?? null);
-                if ($key !== '' && ! str_starts_with($key, '.arco/') && ! isset($keep[$key])) {
+                if ($manifest['valid'] && $key !== '' && ! str_starts_with($key, '.arco/') && ! isset($keep[$key])) {
                     $delete[] = ['Key' => $key];
                 }
             }
@@ -226,7 +237,7 @@ final class AssetsBucket
         $this->s3->putObject([
             'Bucket' => $bucket,
             'Key' => self::MANIFEST,
-            'Body' => json_encode(['current' => $liveKeys, 'previous' => $manifest['current']], JSON_THROW_ON_ERROR),
+            'Body' => json_encode(['current' => $liveKeys, 'previous' => $manifest['valid'] ? $manifest['current'] : []], JSON_THROW_ON_ERROR),
             'ACL' => self::ACL,
             'ContentType' => 'application/json',
         ]);
@@ -234,7 +245,8 @@ final class AssetsBucket
     }
 
     /** Empties (every version) and deletes the bucket; a bucket that is already gone is fine, one that is not ours is refused. */
-    public function remove(string $bucket): void
+    /** @param array<string, string> $tags the arco:app and arco:environment tags the bucket must carry */
+    public function remove(string $bucket, array $tags): void
     {
         try {
             $this->s3->headBucket(['Bucket' => $bucket]);
@@ -247,7 +259,7 @@ final class AssetsBucket
             }
             throw $e;
         }
-        if (! $this->owned($bucket, [])) {
+        if (! $this->owned($bucket, $tags)) {
             throw DeployException::make('deploy.web_assets_not_owned', ['bucket' => $bucket]);
         }
         $last = [];
@@ -258,7 +270,7 @@ final class AssetsBucket
                 $objects[] = ['Key' => self::text($version['Key'] ?? null), 'VersionId' => self::text($version['VersionId'] ?? null)];
             }
             if ($objects !== [] && $objects === $last) {
-                throw new \RuntimeException("Could not delete the objects of bucket $bucket.");
+                throw DeployException::make('deploy.web_assets_remove_stuck', ['bucket' => $bucket]);
             }
             $last = $objects;
             if ($objects !== []) {
@@ -312,7 +324,7 @@ final class AssetsBucket
         return is_string($head['ETag'] ?? null) ? trim($head['ETag'], '"') : null;
     }
 
-    /** @return array{current: list<string>, previous: list<string>} */
+    /** @return array{current: list<string>, valid: bool} */
     private function manifest(string $bucket): array
     {
         try {
@@ -320,16 +332,15 @@ final class AssetsBucket
             $body = $stream instanceof \Stringable ? (string) $stream : '';
         } catch (S3Exception $e) {
             if ($e->getStatusCode() === 404) {
-                return ['current' => [], 'previous' => []];
+                return ['current' => [], 'valid' => true];
             }
             throw $e;
         }
         $data = json_decode($body, true);
-        $current = [];
-        if (is_array($data) && is_array($data['current'] ?? null)) {
-            $current = array_values(array_filter($data['current'], 'is_string'));
+        if (! is_array($data) || ! is_array($data['current'] ?? null)) {
+            return ['current' => [], 'valid' => false];
         }
-        return ['current' => $current, 'previous' => []];
+        return ['current' => array_values(array_filter($data['current'], 'is_string')), 'valid' => true];
     }
 
     /**

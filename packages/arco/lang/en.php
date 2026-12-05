@@ -531,6 +531,7 @@ return [
     'deploy.prune_runtime_failed' => 'Unused runtime binaries in {bucket} were not deleted ({error}). The deploy is fine; check that the profile allows tag:GetResources, lambda:ListVersionsByFunction, s3:ListBucket and s3:DeleteObject.',
     'deploy.bucket_forbidden' => 'Bucket {bucket} exists but belongs to another account or denies access.',
     'deploy.web_assets_not_owned' => 'Bucket {bucket} exists but is not managed by Arco for this app and environment: it holds no Arco web assets tag for them, or it belongs to another account. Choose another app or environment name, or remove the bucket.',
+    'deploy.web_assets_remove_stuck' => 'Could not empty bucket {bucket}: some objects are still there after being deleted. Check the bucket for object locks or a policy that denies deletes, then run the command again.',
     'deploy.read_package_failed' => 'Cannot read package {path}.',
     'deploy.revision_failed' => 'Revision {revision} failed: {reason}',
     'deploy.console_failed' => 'Updating the console function {function} failed: {reason}',

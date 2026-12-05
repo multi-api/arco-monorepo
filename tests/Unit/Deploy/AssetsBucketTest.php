@@ -235,14 +235,14 @@ final class AssetsBucketTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(
             new Result([]),
-            new Result(['TagSet' => [['Key' => 'arco:managed', 'Value' => 'web-assets']]]),
+            new Result(['TagSet' => [['Key' => 'arco:managed', 'Value' => 'web-assets'], ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production']]]),
             new Result(['Versions' => [['Key' => 'a', 'VersionId' => 'v1']], 'DeleteMarkers' => [['Key' => 'b', 'VersionId' => 'v2']], 'IsTruncated' => false]),
             new Result([]),
             new Result(['IsTruncated' => false]),
             new Result([]),
         );
 
-        (new AssetsBucket($mocks->clients()->s3()))->remove('b');
+        (new AssetsBucket($mocks->clients()->s3()))->remove('b', self::TAGS);
 
         self::assertSame(['HeadBucket', 'GetBucketTagging', 'ListObjectVersions', 'DeleteObjects', 'ListObjectVersions', 'DeleteBucket'], $mocks->calls);
         self::assertSame([['Key' => 'a', 'VersionId' => 'v1'], ['Key' => 'b', 'VersionId' => 'v2']], $mocks->params[3]['Delete']['Objects']);
@@ -252,13 +252,71 @@ final class AssetsBucketTest extends TestCase
     {
         $mocks = new AwsMocks();
         $mocks->handler->append(AwsMocks::error(S3Exception::class, 'HeadBucket', 'NotFound', 404));
-        (new AssetsBucket($mocks->clients()->s3()))->remove('gone');
+        (new AssetsBucket($mocks->clients()->s3()))->remove('gone', self::TAGS);
         self::assertSame(['HeadBucket'], $mocks->calls);
 
         $mocks = new AwsMocks();
         $mocks->handler->append(new Result([]), new Result(['TagSet' => [['Key' => 'other', 'Value' => 'x']]]));
-        $this->expectException(DeployException::class);
-        (new AssetsBucket($mocks->clients()->s3()))->remove('foreign');
+        try {
+            (new AssetsBucket($mocks->clients()->s3()))->remove('foreign', self::TAGS);
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_not_owned', $e->key);
+        }
+    }
+
+    public function test_remove_refuses_the_bucket_of_another_environment(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(new Result([]), new Result(['TagSet' => [['Key' => 'arco:managed', 'Value' => 'web-assets'], ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'staging']]]));
+
+        try {
+            (new AssetsBucket($mocks->clients()->s3()))->remove('b', self::TAGS);
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_not_owned', $e->key);
+        }
+        self::assertSame(['HeadBucket', 'GetBucketTagging'], $mocks->calls);
+    }
+
+    public function test_remove_fails_with_a_key_when_objects_cannot_be_deleted(): void
+    {
+        $mocks = new AwsMocks();
+        $page = new Result(['Versions' => [['Key' => 'a', 'VersionId' => 'v1']]]);
+        $mocks->handler->append(new Result([]), new Result(['TagSet' => [['Key' => 'arco:managed', 'Value' => 'web-assets'], ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production']]]), $page, new Result([]), $page);
+
+        try {
+            (new AssetsBucket($mocks->clients()->s3()))->remove('b', self::TAGS);
+            self::fail('expected a failure');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_remove_stuck', $e->key);
+        }
+        self::assertNotContains('DeleteBucket', $mocks->calls);
+    }
+
+    public function test_malformed_manifest_prunes_nothing_and_is_rewritten(): void
+    {
+        $objects = ['a' => 'a', 'old' => 'o', AssetsBucket::MANIFEST => '{not json'];
+        $log = [];
+
+        self::assertSame(0, (new AssetsBucket(self::memory($objects, $log)))->prune('b', ['a']));
+
+        self::assertArrayHasKey('old', $objects);
+        self::assertSame(['current' => ['a'], 'previous' => []], json_decode($objects[AssetsBucket::MANIFEST], true));
+    }
+
+    public function test_create_conflict_in_another_account_is_not_owned(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(AwsMocks::error(S3Exception::class, 'HeadBucket', 'NotFound', 404), AwsMocks::error(S3Exception::class, 'CreateBucket', 'BucketAlreadyExists', 409));
+
+        try {
+            (new AssetsBucket($mocks->clients()->s3()))->ensure('taken', 'us-east-1', self::TAGS);
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_not_owned', $e->key);
+        }
+        self::assertNotContains('PutBucketTagging', $mocks->calls);
     }
 
     public function test_name_shortened_to_63(): void
