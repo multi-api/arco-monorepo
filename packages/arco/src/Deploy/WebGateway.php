@@ -85,6 +85,16 @@ final class WebGateway
         return ['id' => $id, 'endpoint' => $found['endpoint'], 'created' => $created];
     }
 
+    /**
+     * Puts $tags on the API (an API taken over with deploy --force).
+     *
+     * @param array<string, string> $tags
+     */
+    public function tag(string $apiId, array $tags): void
+    {
+        $this->api->tagResource(['ResourceArn' => "arn:aws:apigateway:{$this->region}::/apis/$apiId", 'Tags' => $tags]);
+    }
+
     /** Deletes the API and the alias statement; pieces already gone are fine. */
     public function delete(AppConfig $config): void
     {

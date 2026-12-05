@@ -437,4 +437,54 @@ final class AwsVerifierTest extends TestCase
         self::assertSame([], $group->queries);
         self::assertSame([], $this->steps);
     }
+
+    public function test_event_probe_sends_origin_header(): void
+    {
+        $group = new FakeLogGroup(self::T0 + 10);
+        $history = [];
+        $stack = HandlerStack::create(new HttpMock([new Response(200)]));
+        $stack->push(\GuzzleHttp\Middleware::history($history));
+        $verifier = new AwsVerifier($group->client(), new Client(['handler' => $stack]), $group);
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production')->toArray(), 'production');
+        $result = new DeployResult('abc123.execute-api.us-east-1.amazonaws.com', '7', '6', 'bucket', 'key', web: ['mode' => 'event', 'function' => 'shop-production-web', 'url' => 'https://abc123.execute-api.us-east-1.amazonaws.com'], originSecret: 's3cret');
+
+        $verification = $verifier->verify($config, $result, '/up', self::T0 * 1000, $this->onStep());
+
+        self::assertTrue($verification->ok);
+        self::assertCount(1, $history);
+        /** @var \Psr\Http\Message\RequestInterface $request */
+        $request = $history[0]['request'];
+        self::assertSame('https://abc123.execute-api.us-east-1.amazonaws.com/up', (string) $request->getUri());
+        self::assertSame('s3cret', $request->getHeaderLine('x-arco-origin'));
+        self::assertFalse($request->hasHeader('Authorization'), 'the API is not signed');
+        self::assertNull($verification->initStatus, 'no Web Function init report in event mode');
+        self::assertSame([], $group->queries, 'no Web Function log group is read');
+
+        $cold = $verifier->coldStart($config, $result, self::T0 * 1000, $verification, $this->onStep());
+        self::assertSame($verification, $cold);
+        self::assertSame([], $group->queries);
+        $lookup = $verifier->coldStartLookup($config, $result, self::T0 * 1000);
+        self::assertSame('/aws/lambda/shop-production-web', $lookup->logGroup);
+        self::assertSame([], $lookup->streamPrefixes);
+        self::assertSame([], $this->steps);
+    }
+
+    public function test_event_probe_without_secret_sends_no_header_and_a_failure_tails_the_function_group(): void
+    {
+        $group = new FakeLogGroup(self::T0 + 10);
+        $group->add('2026/10/15/[7]abc', (self::T0 + 2) * 1000, ['arco' => 'fatal']);
+        $history = [];
+        $stack = HandlerStack::create(new HttpMock([new Response(500)]));
+        $stack->push(\GuzzleHttp\Middleware::history($history));
+        $verifier = new AwsVerifier($group->client(), new Client(['handler' => $stack]), $group, attempts: 1);
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production')->toArray(), 'production');
+        $result = new DeployResult('abc123.execute-api.us-east-1.amazonaws.com', '7', null, 'bucket', 'key');
+
+        $verification = $verifier->verify($config, $result, '/up', self::T0 * 1000);
+
+        self::assertFalse($verification->ok);
+        self::assertFalse($history[0]['request']->hasHeader('x-arco-origin'));
+        self::assertSame(['/aws/lambda/shop-production-web'], array_values(array_unique(array_column($group->queries, 'logGroupName'))));
+        self::assertSame(['{"arco":"fatal"}'], $verification->logTail);
+    }
 }

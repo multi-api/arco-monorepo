@@ -73,11 +73,20 @@ final class ChangeTrackingDeployer implements Deployer
         $this->inner->prune($config, $prepared, $onStep);
     }
 
-    public function rollback(AppConfig $config, string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
+    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
     {
         $this->change();
         $this->inner->rollback($config, $revisionId, $consoleVersion, $workerVersions);
-        $this->rolledBack = true;
+        // Without a previous version (event mode's first deploy) nothing serves again: not a rollback.
+        if ($revisionId !== null) {
+            $this->rolledBack = true;
+        }
+    }
+
+    public function warm(AppConfig $config, DeployResult $result, Closure $onStep): void
+    {
+        $this->change();
+        $this->inner->warm($config, $result, $onStep);
     }
 
     public function syncWorkers(AppConfig $config, array $workerVersions, Closure $onStep): void

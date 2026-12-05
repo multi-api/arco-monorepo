@@ -14,6 +14,7 @@ use Multiapi\Arco\Config\QueueConfig;
 use Multiapi\Arco\Config\GenericTableConfig;
 use Multiapi\Arco\Config\StorageConfig;
 use Multiapi\Arco\Config\TableConfig;
+use Multiapi\Arco\Config\WebConfig;
 use Multiapi\Arco\Deploy\Domains\Certificates;
 use Multiapi\Arco\Deploy\Domains\CloudFrontAccess;
 use Multiapi\Arco\Deploy\Domains\CustomDomains;
@@ -71,6 +72,9 @@ final class AwsDeployer implements Deployer
     /** @var array<string, true> names whose ownership this deployer already checked (checkOwnership()) */
     private array $verified = [];
 
+    /** @var array<string, true> event mode: web functions whose HTTP API this deployer created (release()), deleted by rollback() without a previous version */
+    private array $createdApis = [];
+
     /** @var array<string, ?string> per web function, the connector version its live revision pins (read by checkOwnership()) */
     private array $liveConnectors = [];
 
@@ -108,6 +112,14 @@ final class AwsDeployer implements Deployer
             // Laravel only, so never the other runtime family: not part of $classic.
             $resources[] = $guard->lambdaFunction($names[] = $config->httpFunctionName($http->name), OwnershipGuard::HTTP_MARKER);
         }
+        // Event mode: <app>-<env>-web (as a Web Function another environment may own, and as the classic function), the
+        // warm-up rule and the HTTP API, before the first change: the origin secret, the function, the alias, the API.
+        [$eventWeb, $api] = $this->eventWebResources($guard, $config);
+        if ($config->web->isEvent()) {
+            $names[] = $config->webFunctionName();
+            $names[] = WarmRule::name($config);
+        }
+        $resources = [...$resources, ...$eventWeb];
         $rule = $guard->schedulerRule(SchedulerRule::name($config));
         if ($rule !== null && OwnershipGuard::isUndescribed($rule) && ! ($config->consoleEnabled() && $config->scheduler !== null)) {
             // No rule will be put; one that may exist is only deleted once it can be described (the
@@ -129,6 +141,7 @@ final class AwsDeployer implements Deployer
         // Read-only, before claim() tags anything: a stack refusal later would come after those tags.
         $this->checkStacks($config);
         // Refusals first: nothing more is read of a resource that is not this environment's.
+        $this->checkApi($config, $api);
         $guard->check($config, array_values(array_filter([...$resources, ...$scheduleRules])), $this->force);
         // Before claim() tags anything, and even with --force: the console or a worker of the other kind (PHP
         // vs process) would keep its runtime through an update, and run code it cannot start.
@@ -139,11 +152,13 @@ final class AwsDeployer implements Deployer
         if ($web !== null && RevisionFactory::servesNetworkConnectors()) {
             $live = $this->liveConnectors[$config->functionName()] = (new WebFunctions($this->aws->lambdaWeb(), $this->sleeper))->liveConnectorArn($config->functionName());
         }
-        if (RevisionFactory::usesVpc($config)) {
+        // Event mode has no Web Function revision to pin a connector: its classic functions join the VPC themselves.
+        $connector = RevisionFactory::usesVpc($config) && ! $config->web->isEvent();
+        if ($connector) {
             // Refused even with --force: lambda-core cannot tag a connector, so it could never be taken over.
             $this->networkConnectors()->find($config);
         }
-        if (RevisionFactory::usesVpc($config) || $live !== null) {
+        if ($connector || $live !== null) {
             // prepare() rewrites the operator role's policy with vpc(); prune() deletes it with a leftover connector.
             $resources[] = $guard->role($names[] = NetworkConnectors::operatorRoleName($config));
         }
@@ -157,8 +172,92 @@ final class AwsDeployer implements Deployer
             }
         }
         $guard->claim($config, array_values(array_filter($resources)), $this->force, $onStep);
+        $this->claimApi($config, $api, $onStep);
         foreach ($names as $name) {
             $this->verified[$name] = true;
+        }
+    }
+
+    /**
+     * What event mode addresses by name besides the console, workers and HTTP functions, read-only: <app>-<env>-web
+     * as a Web Function (the name of environment "<env>-web"'s, or app "<app>-<env>" environment "web"'s, Web Function)
+     * and as the classic web function, the warm-up rule, and the HTTP API. Function mode: nothing.
+     *
+     * @return array{0: list<NamedResource|null>, 1: array{id: string, endpoint: string, tags: array<string, string>}|null}
+     */
+    private function eventWebResources(OwnershipGuard $guard, AppConfig $config): array
+    {
+        if (! $config->web->isEvent()) {
+            return [[], null];
+        }
+        $name = $config->webFunctionName();
+        return [[
+            $guard->webFunction($name, self::prefix($config)),
+            $guard->lambdaFunction($name, OwnershipGuard::WEB_MARKER),
+            $guard->schedulerRule(WarmRule::name($config), WarmRule::MARKER),
+        ], $this->webGateway($config)->find($config)];
+    }
+
+    /**
+     * The event mode resources outside a deploy's checkOwnership() (a caller that goes straight to prepare(),
+     * release() or warm()): checked and claimed once per deployer, before the first change.
+     *
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function claimEventWeb(AppConfig $config, callable $step): void
+    {
+        $name = $config->webFunctionName();
+        if (isset($this->verified[$name])) {
+            return;
+        }
+        $guard = new OwnershipGuard($this->aws);
+        [$resources, $api] = $this->eventWebResources($guard, $config);
+        $resources = array_values(array_filter($resources));
+        $this->checkApi($config, $api);
+        $guard->check($config, $resources, $this->force);
+        $guard->claim($config, $resources, $this->force, $step);
+        $this->claimApi($config, $api, $step);
+        $this->verified[$name] = true;
+        $this->verified[WarmRule::name($config)] = true;
+    }
+
+    /** The HTTP API in ownership messages: it has the name the Web Function of function mode has. */
+    private static function apiResource(AppConfig $config): string
+    {
+        return $config->functionName() . ' (HTTP API)';
+    }
+
+    /**
+     * Refuses an HTTP API another app or environment owns, or one without Arco's tags (Arco always tags the APIs it
+     * creates), unless --force.
+     *
+     * @param array{id: string, endpoint: string, tags: array<string, string>}|null $api
+     * @throws DeployException deploy.not_owned, deploy.untagged_resource
+     */
+    private function checkApi(AppConfig $config, ?array $api): void
+    {
+        if ($api !== null) {
+            Ownership::check($api['tags'], $config, self::apiResource($config), $this->force);
+        }
+    }
+
+    /**
+     * After checkApi(): an API taken over with --force gets this environment's tags.
+     *
+     * @param array{id: string, endpoint: string, tags: array<string, string>}|null $api
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function claimApi(AppConfig $config, ?array $api, callable $step): void
+    {
+        if ($api === null || Ownership::tagged($api['tags'], $config)) {
+            return;
+        }
+        $resource = self::apiResource($config);
+        $step('deploy.ownership_forced', ['resource' => $resource, 'app' => $config->app, 'environment' => $config->environment]);
+        try {
+            $this->webGateway($config)->tag($api['id'], self::tags($config));
+        } catch (AwsException $e) {
+            $step('deploy.tags_not_added', ['resource' => $resource, 'error' => self::awsError($e)]);
         }
     }
 
@@ -399,6 +498,15 @@ final class AwsDeployer implements Deployer
     {
         $step = $onStep ?? static function (string $key, array $params = []): void {};
         $function = $config->functionName();
+        $event = $config->web->isEvent();
+        if ($event) {
+            if ($console === null) {
+                // The web function runs the console zip: DeployPipeline refuses this before any change too.
+                throw DeployException::make('deploy.web_package_too_large', ['max' => (int) round(ConsoleFunction::MAX_UNZIPPED_BYTES / 1048576)]);
+            }
+            // Before the first change: the bucket, the role, the origin secret read, the function.
+            $this->claimEventWeb($config, $step);
+        }
         $account = $this->aws->accountId();
         $region = (string) $config->region;
         $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
@@ -431,7 +539,7 @@ final class AwsDeployer implements Deployer
             $vpcAccess = RevisionFactory::usesVpc($config) || $outOfVpc;
             $policy = fn (array $roleTags): array => PolicyBuilder::document($region, $account, $function, SecretResolver::references($variables), $config->permissions, $bucket,
                 array_map(fn (QueueConfig $queue) => $queue->arn($config), $config->queues),
-                [...array_map(fn (QueueConfig $queue) => $config->workerFunctionName($queue->name), $config->queues), ...array_map(fn (HttpConfig $http) => $config->httpFunctionName($http->name), $config->http)],
+                [...array_map(fn (QueueConfig $queue) => $config->workerFunctionName($queue->name), $config->queues), ...array_map(fn (HttpConfig $http) => $config->httpFunctionName($http->name), $config->http), ...($event ? [$config->webFunctionName()] : [])],
                 array_map(fn (StorageConfig $storage) => $storage->arn($config), $config->storage),
                 array_map(fn (TableConfig $table) => $table->arn($config), array_values(array_filter([$config->cacheTable, $config->failedJobsTable]))),
                 array_map(fn (GenericTableConfig $table) => $table->arn($config), $config->tables),
@@ -453,8 +561,11 @@ final class AwsDeployer implements Deployer
         $connectorArn = null;
         if (RevisionFactory::usesVpc($config)) {
             // Before any revision: a failed connector stops the deploy with the live revision untouched. The operator
-            // role is Arco's even with role(), which only names the execution role.
-            $connectorArn = $this->networkConnectors()->ensure($config, $tags, $step, $liveConnector);
+            // role is Arco's even with role(), which only names the execution role. Event mode has no revision: its web
+            // function joins the VPC as the console does.
+            if (! $event) {
+                $connectorArn = $this->networkConnectors()->ensure($config, $tags, $step, $liveConnector);
+            }
         } elseif ($config->vpc !== null) {
             $step('deploy.vpc_unsupported_emulator', ['function' => $function]);
         }
@@ -466,20 +577,30 @@ final class AwsDeployer implements Deployer
             ['variables' => $variables, 'key' => $variablesKey] = (new VariableBundle($this->aws->s3()))->store($config, $bucket, $variables, $step);
         }
 
-        $revision = RevisionFactory::revision($config, $bucket, $key, $versionId, $roleArn, $variables, $connectorArn);
         $previous = null;
-        if ($web->get($function) === null) {
-            $step('deploy.step_function', ['function' => $function]);
-            $created = $endpointRecord === null ? $tags : [...$tags, GatewayEndpoints::RECORD_TAG => implode(' ', $endpointRecord)];
-            $revisionId = $web->create($function, $revision, RevisionFactory::initialEndpoint($config), $created, $roleCreated);
+        $revisionId = null;
+        $eventWeb = null;
+        $originSecret = null;
+        if ($event) {
+            // No Web Function: the web function is published with the console and the workers below, and live moves in release().
+            $eventWeb = $this->eventWebFunction();
+            $originSecret = $eventWeb->originSecret($config);
+            $previous = $eventWeb->function()->liveVersion($config->webFunctionName());
         } else {
-            $endpoint = $web->endpoint($function);
-            $previous = $endpoint === null ? null : WebFunctions::activeRevision($endpoint);
-            $step('deploy.step_revision', ['function' => $function]);
-            $revisionId = $web->createRevision($function, $revision, $roleCreated);
-        }
-        if ($console === null) {
-            $web->waitRevision($function, $revisionId);
+            $revision = RevisionFactory::revision($config, $bucket, $key, $versionId, $roleArn, $variables, $connectorArn);
+            if ($web->get($function) === null) {
+                $step('deploy.step_function', ['function' => $function]);
+                $created = $endpointRecord === null ? $tags : [...$tags, GatewayEndpoints::RECORD_TAG => implode(' ', $endpointRecord)];
+                $revisionId = $web->create($function, $revision, RevisionFactory::initialEndpoint($config), $created, $roleCreated);
+            } else {
+                $endpoint = $web->endpoint($function);
+                $previous = $endpoint === null ? null : WebFunctions::activeRevision($endpoint);
+                $step('deploy.step_revision', ['function' => $function]);
+                $revisionId = $web->createRevision($function, $revision, $roleCreated);
+            }
+            if ($console === null) {
+                $web->waitRevision($function, $revisionId);
+            }
         }
         // With a console (or queues) the wait comes after the functions update below: AWS activates the revision on
         // its own, so the ~18 s of code updates run meanwhile. Nothing goes live before verification either way.
@@ -516,6 +637,9 @@ final class AwsDeployer implements Deployer
             if ($sentAny) {
                 $progress($uploadBytes, $uploadBytes);
             }
+            if ($eventWeb !== null) {
+                $step('deploy.step_web_function', ['function' => $config->webFunctionName()]);
+            }
             if ($config->consoleEnabled()) {
                 $step('deploy.step_console', ['function' => $config->consoleFunctionName()]);
             }
@@ -523,6 +647,10 @@ final class AwsDeployer implements Deployer
             // The console and the workers are updated together (LambdaFunction::deployAll): each runs the
             // same ~180 MB zip, and Lambda takes its time over each code update.
             $requests = [];
+            if ($eventWeb !== null) {
+                // ARCO_WEB_MODE and the origin secret go on this function only, never on the console, workers or HTTP functions.
+                $requests[] = $eventWeb->request($config, $bucket, $consoleKey, $consoleObject, $roleArn, $runtimeVariables, $originSecret, $tags, $functionsRoleNew, $outOfVpc);
+            }
             if ($config->consoleEnabled()) {
                 $functions = $this->consoleFunction();
                 $previousConsole = $functions->liveVersion($config->consoleFunctionName());
@@ -554,12 +682,21 @@ final class AwsDeployer implements Deployer
             foreach ($config->http as $http) {
                 $httpVersions[$http->name] = ['version' => $versions[$config->httpFunctionName($http->name)], 'previous' => $previousHttp[$http->name]];
             }
-            $web->waitRevision($function, $revisionId);
+            if ($eventWeb !== null) {
+                $revisionId = $versions[$config->webFunctionName()];
+                // The version itself, before deploy commands and before live moves: a version that does not boot changes nothing public.
+                $failure = $eventWeb->checks()->precheck($config->webFunctionName(), $revisionId, $originSecret === null ? [] : [EventWebFunction::ORIGIN_HEADER => $originSecret]);
+                if ($failure !== null) {
+                    throw DeployException::make('deploy.web_check_failed', ['function' => $config->webFunctionName(), 'version' => $revisionId, 'error' => $failure]);
+                }
+            } elseif ($revisionId !== null) {
+                $web->waitRevision($function, $revisionId);
+            }
         }
 
         return new PreparedDeploy($revisionId, $previous, $bucket, $key, $consoleVersion, $previousConsole, $consoleKey, $console?->download?->key, $workerVersions,
             $leftover, array_values(array_unique(array_filter([$liveConnector, $connectorArn], fn (?string $arn) => $arn !== null))), $outOfVpc,
-            releaseEndpoints: $releaseEndpoints, keepEndpoints: $keepEndpoints, variablesKey: $variablesKey, httpVersions: $httpVersions);
+            releaseEndpoints: $releaseEndpoints, keepEndpoints: $keepEndpoints, variablesKey: $variablesKey, httpVersions: $httpVersions, originSecret: $originSecret);
     }
 
     /**
@@ -734,6 +871,9 @@ final class AwsDeployer implements Deployer
     public function release(AppConfig $config, PreparedDeploy $prepared, ?callable $onStep = null): DeployResult
     {
         $step = $onStep ?? static function (string $key, array $params = []): void {};
+        if ($config->web->isEvent()) {
+            return $this->releaseEventWeb($config, $prepared, $step);
+        }
         $function = $config->functionName();
         $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
 
@@ -772,6 +912,71 @@ final class AwsDeployer implements Deployer
         );
     }
 
+    /**
+     * Event mode: live moves to the prepared version, then the HTTP API (created on the first deploy) serves the
+     * alias, then the reserved concurrency follows maxInstances(). When the API or the concurrency fails, live goes
+     * back to the version it served.
+     *
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function releaseEventWeb(AppConfig $config, PreparedDeploy $prepared, callable $step): DeployResult
+    {
+        $this->claimEventWeb($config, $step);
+        $name = $config->webFunctionName();
+        $functions = $this->eventWebFunction();
+        $step('deploy.step_traffic', ['revision' => $prepared->revisionId]);
+        $functions->function()->point($name, $prepared->revisionId);
+        try {
+            $api = $this->webGateway($config)->ensure($config, $this->webAliasArn($config), self::tags($config));
+            if ($api['created']) {
+                // rollback() deletes it when this first deploy fails its verification.
+                $this->createdApis[$name] = true;
+            }
+            $url = WebGateway::url($api['endpoint']);
+            $step('deploy.step_web_gateway', ['url' => $url]);
+            $functions->checks()->concurrency($name, $config->maxInstances);
+        } catch (\Throwable $e) {
+            if ($prepared->previousRevisionId !== null) {
+                $functions->function()->point($name, $prepared->previousRevisionId);
+            }
+            throw $e;
+        }
+
+        return new DeployResult(
+            (string) parse_url($url, PHP_URL_HOST),
+            $prepared->revisionId,
+            $prepared->previousRevisionId,
+            $prepared->bucket,
+            $prepared->key,
+            [],
+            $prepared->consoleVersion,
+            $prepared->previousConsoleVersion,
+            $prepared->workerVersions,
+            $prepared->httpVersions,
+            web: ['mode' => WebConfig::EVENT, 'function' => $name, 'url' => $url],
+            originSecret: $prepared->originSecret,
+        );
+    }
+
+    public function warm(AppConfig $config, DeployResult $result, Closure $onStep): void
+    {
+        if (! $config->web->isEvent()) {
+            return;
+        }
+        $this->claimEventWeb($config, $onStep);
+        $rule = $this->warmRule();
+        $minutes = $config->web->warm;
+        if ($minutes === false) {
+            // Checked as this environment's in checkOwnership() (or claimEventWeb()).
+            if ($rule->find($config) !== null) {
+                $rule->delete($config);
+            }
+            return;
+        }
+        $onStep('deploy.step_web_warm', ['minutes' => $minutes]);
+        $rule->put($config, $this->webAliasArn($config), $minutes, self::tags($config));
+    }
+
     public function prune(AppConfig $config, PreparedDeploy $prepared, ?callable $onStep = null): void
     {
         $step = $onStep ?? static function (string $key, array $params = []): void {};
@@ -795,6 +1000,14 @@ final class AwsDeployer implements Deployer
                     self::KEEP_CONSOLE_VERSIONS,
                     array_values(array_filter([$versions['previous'], $versions['version']])),
                 );
+            } catch (AwsException $e) {
+                $step('deploy.prune_versions_failed', ['function' => $name, 'error' => self::awsError($e)]);
+            }
+        }
+        if ($config->web->isEvent()) {
+            $name = $config->webFunctionName();
+            try {
+                $this->eventWebFunction()->function()->pruneVersions($name, self::KEEP_CONSOLE_VERSIONS, array_values(array_filter([$prepared->previousRevisionId, $prepared->revisionId])));
             } catch (AwsException $e) {
                 $step('deploy.prune_versions_failed', ['function' => $name, 'error' => self::awsError($e)]);
             }
@@ -844,7 +1057,7 @@ final class AwsDeployer implements Deployer
         if ($prepared->leftoverConnector) {
             // The new revision is verified and serves without the connector: it goes, then its operator role.
             $this->removeConnector($config, 'deploy.', $step);
-        } elseif (RevisionFactory::usesVpc($config)) {
+        } elseif (RevisionFactory::usesVpc($config) && ! $config->web->isEvent()) {
             $this->networkConnectors()->pruneVersions($config, $prepared->keepConnectorVersions, $step);
         }
         if ($prepared->releaseEndpoints !== []) {
@@ -1103,12 +1316,23 @@ final class AwsDeployer implements Deployer
         $this->consoleFunction()->point($config->consoleFunctionName(), $version);
     }
 
-    public function rollback(AppConfig $config, string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
+    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
     {
-        $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
-        $current = $web->waitEndpoint($config->functionName());
-        $web->route($config->functionName(), $revisionId, $config, self::routedAuth($config, $current));
-        $web->waitEndpoint($config->functionName(), 600, $revisionId);
+        if ($config->web->isEvent()) {
+            $name = $config->webFunctionName();
+            if ($revisionId !== null) {
+                $this->eventWebFunction()->function()->point($name, $revisionId);
+            } elseif (isset($this->createdApis[$name])) {
+                // The first deploy: nothing to go back to. The API this deploy created goes; the function stays without traffic.
+                $this->webGateway($config)->delete($config);
+                unset($this->createdApis[$name]);
+            }
+        } elseif ($revisionId !== null) {
+            $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
+            $current = $web->waitEndpoint($config->functionName());
+            $web->route($config->functionName(), $revisionId, $config, self::routedAuth($config, $current));
+            $web->waitEndpoint($config->functionName(), 600, $revisionId);
+        }
         if ($consoleVersion !== null) {
             $this->consoleFunction()->point($config->consoleFunctionName(), $consoleVersion);
         }
@@ -2431,6 +2655,27 @@ final class AwsDeployer implements Deployer
     private static function consolePrefix(AppConfig $config): string
     {
         return self::prefix($config) . 'console-';
+    }
+
+    private function eventWebFunction(): EventWebFunction
+    {
+        return new EventWebFunction($this->aws->lambda(), $this->sleeper);
+    }
+
+    private function webGateway(AppConfig $config): WebGateway
+    {
+        return new WebGateway($this->aws->apiGatewayV2(), $this->aws->lambda(), (string) $config->region, $this->aws->accountId());
+    }
+
+    private function warmRule(): WarmRule
+    {
+        return new WarmRule($this->aws->eventBridge(), $this->aws->lambda());
+    }
+
+    /** The live alias of event mode's web function: what the HTTP API and the warm-up rule invoke. */
+    private function webAliasArn(AppConfig $config): string
+    {
+        return "arn:aws:lambda:" . (string) $config->region . ":{$this->aws->accountId()}:function:{$config->webFunctionName()}:" . LambdaFunction::ALIAS;
     }
 
     private function consoleFunction(): ConsoleFunction

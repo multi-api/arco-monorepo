@@ -17,6 +17,8 @@ final class EventWebFunction
 {
     public const MARKER = 'Arco web function';
     public const HANDLER = 'arco.web';
+    /** The header CloudFront sends with the origin secret, and the deploy's checks with it. */
+    public const ORIGIN_HEADER = 'x-arco-origin';
 
     private readonly LambdaFunction $function;
     private readonly LambdaChecks $checks;

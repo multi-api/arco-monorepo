@@ -141,9 +141,9 @@ final class FakeDeployer implements Deployer
         }
     }
 
-    public function rollback(AppConfig $config, string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
+    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
     {
-        $this->calls[] = "rollback:$revisionId" . ($consoleVersion === null ? '' : ":console=$consoleVersion");
+        $this->calls[] = 'rollback:' . ($revisionId ?? 'none') . ($consoleVersion === null ? '' : ":console=$consoleVersion");
     }
 
     public function syncWorkers(AppConfig $config, array $workerVersions, \Closure $onStep): void
@@ -187,6 +187,20 @@ final class FakeDeployer implements Deployer
             throw $this->domainsError;
         }
         return $result->withDomains($config->domains);
+    }
+
+    /** thrown by warm(), e.g. AWS refusing events:PutRule */
+    public ?\Throwable $warmError = null;
+    public function warm(AppConfig $config, DeployResult $result, \Closure $onStep): void
+    {
+        // Like AwsDeployer: nothing happens in function mode.
+        if (! $config->web->isEvent()) {
+            return;
+        }
+        $this->calls[] = 'warm';
+        if ($this->warmError !== null) {
+            throw $this->warmError;
+        }
     }
 
     public function hasDomainResources(AppConfig $config): bool { return $this->domainResources; }

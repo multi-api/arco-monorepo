@@ -44,6 +44,13 @@ final class AwsVerifier implements Verifier
     {
         $reason = null;
         $reasonParams = [];
+        if ($config->web->isEvent()) {
+            // Event mode: the API Gateway URL, with the origin secret the web function asks for behind a domain. There
+            // is no Web Function init report: the version's boot was already proven by the deploy's pre-check.
+            [$status, $error] = $this->probe($result->url() . $healthPath, null, $result->originSecret === null ? [] : [EventWebFunction::ORIGIN_HEADER => $result->originSecret]);
+            $ok = $status !== null && $status >= 200 && $status < 300;
+            return new VerificationResult($ok, $status, $error, null, null, null, $ok ? [] : $this->tail($this->group($config), null, $sinceMs));
+        }
         if ($config->auth === 'iam' && ! RevisionFactory::protectsEndpoint($config)) {
             // An unsigned probe always gets 403 from an IAM-authenticated endpoint, so the
             // platform init report is the only signal: it must exist and say success.
@@ -92,7 +99,8 @@ final class AwsVerifier implements Verifier
 
     public function coldStart(AppConfig $config, DeployResult $result, int $sinceMs, VerificationResult $verification, ?callable $onStep = null): VerificationResult
     {
-        if (! $verification->ok || $verification->initDurationMs !== null) {
+        // Event mode: no Web Function init report to read; the cold start stays unknown.
+        if (! $verification->ok || $verification->initDurationMs !== null || $config->web->isEvent()) {
             return $verification;
         }
         // The lookup has its own budget from now: a slow CloudFront update while attaching custom
@@ -110,16 +118,24 @@ final class AwsVerifier implements Verifier
 
     public function coldStartLookup(AppConfig $config, DeployResult $result, int $sinceMs): ColdStartLookup
     {
+        if ($config->web->isEvent()) {
+            // Not available: no stream prefix names a revision's instances.
+            return new ColdStartLookup($this->group($config), $sinceMs, []);
+        }
         return new ColdStartLookup($this->group($config), $sinceMs, $this->streamPrefixes($config->functionName(), $result->revisionId, $sinceMs));
     }
 
     /**
      * @param string|null $signFor the endpoint's region when the request must be SigV4-signed
+     * @param array<string, string> $headers sent with each attempt
      * @return array{0: ?int, 1: ?string}
      */
-    private function probe(string $url, ?string $signFor = null): array
+    private function probe(string $url, ?string $signFor = null, array $headers = []): array
     {
         $options = ['http_errors' => false, 'allow_redirects' => false, 'timeout' => 30, 'version' => '1.1'];
+        if ($headers !== []) {
+            $options['headers'] = $headers;
+        }
         $last = [null, null];
         for ($attempt = 1; $attempt <= $this->attempts; $attempt++) {
             try {
@@ -249,6 +265,10 @@ final class AwsVerifier implements Verifier
 
     private function group(AppConfig $config): string
     {
+        // Event mode: the web function is a classic function with its classic group.
+        if ($config->web->isEvent()) {
+            return '/aws/lambda/' . $config->webFunctionName();
+        }
         return '/aws/lambda/web/' . $config->functionName();
     }
 

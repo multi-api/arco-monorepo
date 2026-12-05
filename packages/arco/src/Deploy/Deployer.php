@@ -71,11 +71,13 @@ interface Deployer
     /**
      * Sends traffic back to $revisionId and, when given, the console's live alias back to $consoleVersion
      * and each worker's live alias back to its version in $workerVersions (queue name => version), so an
-     * event source mapping never feeds a version that is not live.
+     * event source mapping never feeds a version that is not live. In event web mode $revisionId is the web
+     * function's version; null (its first deploy: no version to go back to) deletes the HTTP API this deploy
+     * created and leaves the function. In function mode null changes nothing.
      *
      * @param array<string, string> $workerVersions
      */
-    public function rollback(AppConfig $config, string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void;
+    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void;
 
     /**
      * Once the deploy is verified: points each queue worker's live alias at the version this deploy
@@ -111,6 +113,15 @@ interface Deployer
      * @param string $healthPath the preset's health path, requested through CloudFront once the endpoint is locked to it
      */
     public function attachDomains(AppConfig $config, DeployResult $result, array $cachedPaths, ?callable $onStep = null, string $healthPath = '/up'): DeployResult;
+
+    /**
+     * Event web mode, once the deploy is verified: puts the warm-up rule on the web function's live alias (step
+     * deploy.step_web_warm), or deletes it with web(warm: false). Function mode: no change. The caller turns a
+     * failure into the warning deploy.web_warm_failed.
+     *
+     * @param Closure(string, array<string, string|int>): void $onStep
+     */
+    public function warm(AppConfig $config, DeployResult $result, Closure $onStep): void;
 
     /** Whether custom-domain resources (the CloudFront stack, a managed certificate) exist for the environment. */
     public function hasDomainResources(AppConfig $config): bool;
