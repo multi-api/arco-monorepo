@@ -24,4 +24,25 @@ final readonly class HttpConfig
     {
         return $this->via === 'domain';
     }
+
+    /**
+     * The URLs the function answers on through the domain: https://<domain><route> for each domain and each route as
+     * written. Customer (tenant) domains are not listed; `[]` for a function that is not served through the domain.
+     *
+     * @param list<string> $domains
+     * @return list<string>
+     */
+    public function servedUrls(array $domains): array
+    {
+        if (!$this->viaDomain()) {
+            return [];
+        }
+        $urls = [];
+        foreach ($domains as $domain) {
+            foreach ($this->routes as $route) {
+                $urls[] = "https://$domain$route";
+            }
+        }
+        return $urls;
+    }
 }

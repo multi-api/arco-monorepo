@@ -210,8 +210,22 @@ final class DeployJsonTest extends TestCase
 
         $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true, '--json' => true], ['interactive' => false]);
 
-        self::assertStringContainsString('"http":{"reports":{"function":"shop-production-http-reports","url":"https://abc.lambda-url.us-east-1.on.aws/"}}', $tester->getDisplay());
+        self::assertStringContainsString('"http":{"reports":{"function":"shop-production-http-reports","url":"https://abc.lambda-url.us-east-1.on.aws/","via":"url"}}', $tester->getDisplay());
         self::assertStringContainsString('"error":null,"http":{', $tester->getDisplay());
+    }
+
+    public function test_a_via_domain_http_entry_says_so(): void
+    {
+        $this->aws->append(new Result(['Account' => '222222222222']));
+        $deployer = $this->existing();
+        file_put_contents("$this->project/composer.json", '{"require": {"multiapi/arco-laravel": "^0.28"}}');
+        file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->domain('example.com')->http('status', routes: ['/s'], via: 'domain')", (string) file_get_contents("$this->project/arco.php")));
+        $deployer->httpUrls = ['status' => ['function' => 'shop-production-http-status', 'url' => 'https://iam.lambda-url.us-east-1.on.aws/']];
+        $tester = $this->tester($deployer);
+
+        $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true, '--json' => true], ['interactive' => false]);
+
+        self::assertStringContainsString('"http":{"status":{"function":"shop-production-http-status","url":"https://iam.lambda-url.us-east-1.on.aws/","via":"domain"}}', $tester->getDisplay());
     }
 
     public function test_the_telemetry_notice_goes_to_stderr_and_stdout_stays_the_json_stream(): void

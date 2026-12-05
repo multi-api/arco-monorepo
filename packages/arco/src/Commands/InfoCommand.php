@@ -225,7 +225,7 @@ final class InfoCommand extends ArcoCommand
                 [$this->t('info.revision') => $status->activeRevisionId ?? '-'],
                 [$this->t('info.console') => $config->consoleEnabled() ? $this->consoleStatus($status) : $this->t('info.console_off')],
                 ...($status->distributionDomain !== null ? [[$this->t('info.distribution') => "{$status->distributionDomain} ({$status->distributionStatus})"]] : []),
-                ...array_map(fn (HttpConfig $http) => [$this->t('info.http', ['name' => $http->name]) => $this->httpStatus($http, $status->http[$http->name] ?? null)], $config->http),
+                ...array_map(fn (HttpConfig $http) => [$this->t('info.http', ['name' => $http->name]) => $this->httpStatus($http, $config->domains, $status->http[$http->name] ?? null)], $config->http),
                 ...array_map(fn ($queue) => [$this->t('info.queue', ['queue' => $queue->name]) => $this->t('info.queue_status', [
                     'url' => $status->queues[$queue->name]['url'] ?? '-',
                     'worker' => $this->workerStatus($config->workerFunctionName($queue->name), $status->queues[$queue->name] ?? null),
@@ -407,11 +407,16 @@ final class InfoCommand extends ArcoCommand
         }
     }
 
-    /** @param array{url: ?string, error: ?string}|null $read */
-    private function httpStatus(HttpConfig $http, ?array $read): string
+    /**
+     * @param list<string> $domains
+     * @param array{url: ?string, error: ?string}|null $read
+     */
+    private function httpStatus(HttpConfig $http, array $domains, ?array $read): string
     {
         $routes = implode(', ', $http->routes);
         return match (true) {
+            // Through the domain the Function URL is IAM-only: show where to call it, and the URL labelled as such.
+            $http->viaDomain() && ($read['url'] ?? null) !== null => $this->t('info.http_status_domain', ['served' => implode(', ', $http->servedUrls($domains)), 'url' => $read['url'], 'routes' => $routes]),
             ($read['url'] ?? null) !== null => $this->t('info.http_status', ['url' => $read['url'], 'routes' => $routes]),
             str_contains((string) ($read['error'] ?? ''), 'AccessDenied') => $this->t('info.http_denied', ['routes' => $routes]),
             ($read['error'] ?? null) !== null => $this->t('info.http_unknown', ['error' => $read['error'], 'routes' => $routes]),
@@ -437,6 +442,9 @@ final class InfoCommand extends ArcoCommand
                 'memory' => $http->memory,
                 'timeout' => $http->timeout,
                 'maxInstances' => $http->maxInstances,
+                // Additive (0.29): `url` stays the Function URL, which is IAM-only with via 'domain'; `served` is where to call it.
+                'via' => $http->via,
+                'served' => $http->servedUrls($config->domains),
             ] + (($read[$http->name]['error'] ?? null) !== null ? ['error' => $read[$http->name]['error']] : []);
         }
         return $json;

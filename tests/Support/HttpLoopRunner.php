@@ -12,7 +12,7 @@ final class HttpLoopRunner
         return new FakeRunner(onRun: function (array $command, string $cwd): void {
             if (is_dir($cwd)) {
                 @mkdir("$cwd/vendor/multiapi/arco-laravel/src/Http", 0777, true);
-                file_put_contents("$cwd/vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php", '<?php');
+                file_put_contents("$cwd/vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php", '<?php // trustedProxy');
             }
         });
     }
