@@ -13,7 +13,9 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Config\Environment;
 use Multiapi\Arco\Config\HttpConfig;
+use Aws\Credentials\Credentials;
 use Multiapi\Arco\Deploy\DeployException;
+use Multiapi\Arco\Deploy\EndpointSigner;
 use Multiapi\Arco\Deploy\HttpFunctions;
 use PHPUnit\Framework\TestCase;
 
@@ -488,6 +490,182 @@ final class HttpFunctionsTest extends TestCase
         self::assertSame(['FunctionName' => self::FUNCTION], $this->params(1));
     }
 
+    private const ARN_A = 'arn:aws:cloudfront::111111111111:distribution/EDFDVBD6EXAMPLE';
+    private const ARN_B = 'arn:aws:cloudfront::111111111111:distribution/E2TENANT';
+
+    private static function domain(): HttpConfig
+    {
+        return new HttpConfig('reports', ['/a'], via: 'domain');
+    }
+
+    public function test_the_environment_marks_via_domain_functions_only(): void
+    {
+        self::assertSame('1', HttpFunctions::environment(self::domain(), [])['ARCO_HTTP_BEHIND_CLOUDFRONT']);
+        self::assertArrayNotHasKey('ARCO_HTTP_BEHIND_CLOUDFRONT', HttpFunctions::environment(new HttpConfig('reports', ['/a']), []));
+    }
+
+    public function test_a_new_via_domain_function_gets_an_iam_url_cloudfront_statements_and_a_signed_check(): void
+    {
+        $this->aws->handler->append(
+            self::pass(),
+            new Result(), // UpdateAlias
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => self::URL]),
+            AwsMocks::error(LambdaException::class, 'GetPolicy', 'ResourceNotFoundException', 404),
+            new Result(), new Result(), new Result(), new Result(), // AddPermission x4
+            AwsMocks::error(LambdaException::class, 'GetPolicy', 'ResourceNotFoundException', 404),
+            new Result(), // GetFunctionConcurrency
+        );
+        $this->http->append(new Response(404, ['x-arco-http' => 'not-served']));
+
+        self::assertSame(self::URL, $this->activate(self::domain(), '8', null, [self::ARN_A, self::ARN_B]));
+
+        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'AddPermission', 'AddPermission', 'GetPolicy', 'GetFunctionConcurrency'], $this->aws->calls);
+        self::assertSame('AWS_IAM', $this->params(3)['AuthType']);
+        $base = ['FunctionName' => self::FUNCTION, 'Qualifier' => 'live', 'Principal' => 'cloudfront.amazonaws.com', 'SourceArn' => self::ARN_A];
+        self::assertSame($base + ['StatementId' => 'ArcoHttpCloudFrontUrl-EDFDVBD6EXAMPLE', 'Action' => 'lambda:InvokeFunctionUrl', 'FunctionUrlAuthType' => 'AWS_IAM'], $this->params(5));
+        self::assertSame($base + ['StatementId' => 'ArcoHttpCloudFrontInvoke-EDFDVBD6EXAMPLE', 'Action' => 'lambda:InvokeFunction', 'InvokedViaFunctionUrl' => true], $this->params(6));
+        self::assertSame(self::ARN_B, $this->params(7)['SourceArn']);
+        $request = $this->http->getLastRequest();
+        self::assertNotNull($request);
+        self::assertStringContainsString('/lambda/aws4_request', $request->getHeaderLine('Authorization'));
+        self::assertSame(self::URL . '.arco-http-check', (string) $request->getUri());
+        self::assertSame(['deploy.http_linked', ['name' => 'reports', 'function' => self::FUNCTION]], $this->steps[0]);
+        self::assertSame('deploy.http_ready', $this->steps[1][0]);
+    }
+
+    public function test_a_public_function_switched_to_via_domain_loses_its_public_statements_after_the_check(): void
+    {
+        $this->aws->handler->append(
+            self::pass(),
+            new Result(),
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
+            new Result(['FunctionUrl' => self::URL]), // UpdateFunctionUrlConfig
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            new Result(), new Result(), // AddPermission x2
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"},{"Sid":"Foreign"}]}']),
+            new Result(), new Result(), // RemovePermission x2
+            new Result(),
+        );
+        $this->http->append(new Response(404, ['x-arco-http' => 'not-served']));
+
+        $this->activate(self::domain(), '8', '7', [self::ARN_A]);
+
+        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'GetPolicy', 'RemovePermission', 'RemovePermission', 'GetFunctionConcurrency'], $this->aws->calls);
+        self::assertSame('AWS_IAM', $this->params(3)['AuthType']);
+        self::assertSame('ArcoHttpUrl', $this->params(8)['StatementId']);
+        self::assertSame('ArcoHttpInvoke', $this->params(9)['StatementId']);
+    }
+
+    public function test_a_via_domain_function_without_distributions_gets_an_iam_url_and_no_cloudfront_statements(): void
+    {
+        $this->aws->handler->append(
+            self::pass(),
+            new Result(),
+            AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
+            new Result(['FunctionUrl' => self::URL]),
+            AwsMocks::error(LambdaException::class, 'GetPolicy', 'ResourceNotFoundException', 404),
+            new Result(),
+        );
+        $this->http->append(new Response(404, ['x-arco-http' => 'not-served']));
+
+        $this->activate(self::domain(), '8', null);
+
+        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'CreateFunctionUrlConfig', 'GetPolicy', 'GetFunctionConcurrency'], $this->aws->calls);
+        self::assertSame('deploy.http_ready', $this->steps[0][0]);
+    }
+
+    public function test_a_failed_via_domain_check_undoes_the_flip_and_the_statements_it_made(): void
+    {
+        $this->aws->handler->append(
+            self::pass(),
+            new Result(),
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
+            new Result(['FunctionUrl' => self::URL]),
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            new Result(), new Result(), // AddPermission x2
+            new Result(), new Result(), new Result(), // undo: RemovePermission x2, UpdateFunctionUrlConfig
+            new Result(), // rollback UpdateAlias
+        );
+        for ($i = 0; $i < 10; $i++) {
+            $this->http->append(new Response(403));
+        }
+
+        self::assertNull($this->activate(self::domain(), '8', '7', [self::ARN_A]));
+
+        $calls = $this->aws->calls;
+        self::assertSame(['Invoke', 'UpdateAlias', 'GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission', 'UpdateFunctionUrlConfig', 'RemovePermission', 'RemovePermission', 'UpdateAlias'], [$calls[0], $calls[1], $calls[2], $calls[3], $calls[4], $calls[5], $calls[6], $calls[7], $calls[8], $calls[9], $calls[10]]);
+        self::assertSame('NONE', $this->params(7)['AuthType']);
+        self::assertSame('deploy.http_failed', $this->steps[0][0]);
+        self::assertCount(1, $this->steps);
+    }
+
+    public function test_a_failed_removal_of_public_statements_restores_what_was_removed(): void
+    {
+        $this->aws->handler->append(
+            self::pass(),
+            new Result(),
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'AWS_IAM']),
+            new Result(['Policy' => '{"Statement":[]}']),
+            new Result(), new Result(), // AddPermission x2
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            new Result(), // RemovePermission ArcoHttpUrl
+            AwsMocks::error(LambdaException::class, 'RemovePermission', 'AccessDeniedException', 403),
+            new Result(), new Result(), // undo: RemovePermission of the two CloudFront statements
+            new Result(), // undo: AddPermission ArcoHttpUrl again
+        );
+        $this->http->append(new Response(404, ['x-arco-http' => 'not-served']));
+
+        self::assertNull($this->activate(self::domain(), '8', null, [self::ARN_A]));
+
+        self::assertContains('AddPermission', array_slice($this->aws->calls, 9));
+        self::assertSame('ArcoHttpUrl', $this->params(count($this->aws->calls) - 1)['StatementId']);
+    }
+
+    public function test_link_cloudfront_adds_only_the_missing_statements(): void
+    {
+        $this->aws->handler->append(
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpCloudFrontUrl-EDFDVBD6EXAMPLE"},{"Sid":"ArcoHttpCloudFrontInvoke-EDFDVBD6EXAMPLE"}]}']),
+            new Result(), new Result(),
+        );
+
+        $this->functions()->linkCloudFront($this->config(), self::domain(), [self::ARN_A, self::ARN_B]);
+
+        self::assertSame(['GetPolicy', 'AddPermission', 'AddPermission'], $this->aws->calls);
+        self::assertSame(self::ARN_B, $this->params(1)['SourceArn']);
+    }
+
+    public function test_unlink_cloudfront_removes_only_arcos_cloudfront_statements(): void
+    {
+        $this->aws->handler->append(
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpCloudFrontUrl-E1"},{"Sid":"ArcoHttpUrl"},{"Sid":"Foreign"},{"Sid":"ArcoHttpCloudFrontInvoke-E1"}]}']),
+            new Result(), AwsMocks::error(LambdaException::class, 'RemovePermission', 'ResourceNotFoundException', 404),
+        );
+
+        $this->functions()->unlinkCloudFront($this->config(), 'reports');
+
+        self::assertSame(['GetPolicy', 'RemovePermission', 'RemovePermission'], $this->aws->calls);
+        self::assertSame('ArcoHttpCloudFrontUrl-E1', $this->params(1)['StatementId']);
+        self::assertSame('ArcoHttpCloudFrontInvoke-E1', $this->params(2)['StatementId']);
+    }
+
+    public function test_make_public_sets_the_url_to_none_and_adds_the_public_statements(): void
+    {
+        $this->aws->handler->append(
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'AWS_IAM']),
+            new Result(['FunctionUrl' => self::URL]),
+            new Result(['Policy' => '{"Statement":[]}']),
+            new Result(), new Result(),
+        );
+
+        $this->functions()->makePublic($this->config(), self::domain());
+
+        self::assertSame(['GetFunctionUrlConfig', 'UpdateFunctionUrlConfig', 'GetPolicy', 'AddPermission', 'AddPermission'], $this->aws->calls);
+        self::assertSame('NONE', $this->params(1)['AuthType']);
+        self::assertSame('ArcoHttpUrl', $this->params(3)['StatementId']);
+        self::assertSame('ArcoHttpInvoke', $this->params(4)['StatementId']);
+    }
+
     /** What `lambda:Invoke` returns for the version's check event: the runtime's answer for GET /.arco-http-check. */
     private static function pass(): Result
     {
@@ -517,17 +695,18 @@ final class HttpFunctionsTest extends TestCase
         );
     }
 
-    private function activate(HttpConfig $http, string $version, ?string $previous): ?string
+    /** @param list<string> $arns */
+    private function activate(HttpConfig $http, string $version, ?string $previous, array $arns = []): ?string
     {
         return $this->functions()->activate($this->config(), $http, $version, $previous, function (string $key, array $params): void {
             $this->steps[] = [$key, $params];
-        });
+        }, $arns);
     }
 
     private function functions(): HttpFunctions
     {
         $clients = $this->aws->clients('us-east-1', ['retries' => 0]);
-        return new HttpFunctions($clients->lambda(), $this->sleeper, $clients->taggingApi(), new Client(['handler' => HandlerStack::create($this->http)]));
+        return new HttpFunctions($clients->lambda(), $this->sleeper, $clients->taggingApi(), new Client(['handler' => HandlerStack::create($this->http)]), new EndpointSigner(fn () => new Credentials('AKIDEXAMPLE', 'secret')));
     }
 
     private function config(): AppConfig

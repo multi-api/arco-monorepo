@@ -424,6 +424,8 @@ return [
     'deploy.queue_other_consumer' => 'The queue {queue} already has other consumers ({functions}). Arco added its worker anyway: jobs will be split between all of them. Remove the other event source mapping if only Arco\'s worker should read it.',
     'deploy.success_http' => 'HTTP {name}: {url}',
     'deploy.http_ready' => 'HTTP function {name}: {function} is live (version {version}) at {url}',
+    'deploy.http_linked' => 'HTTP function {name}: {function} can now be invoked by its CloudFront distribution',
+    'deploy.http_unlinked' => 'HTTP function {name}: {function} is no longer invoked by CloudFront (its CloudFront permissions were removed)',
     'deploy.http_failed' => 'HTTP function {name} ({function}) could not be made live ({error}); the previous version, if any, is still live. If the error is access denied, allow lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission and lambda:RemovePermission in the profile.',
     'deploy.http_cleanup_and_rollback_failed' => 'HTTP function {name} ({function}): the clean-up failed ({cleanup}) and so did putting the live alias back on version {previous} ({rollback}). The Function URL may still be public and the alias still points at the new version: delete the Function URL of {function} and point its live alias back to version {previous}, then allow lambda:UpdateAlias and lambda:DeleteFunctionUrlConfig in the profile.',
     'deploy.http_concurrency_failed' => 'HTTP function {name} ({function}) is live and its URL works, but its reserved concurrency could not be set or lifted ({error}). Check that the profile allows lambda:PutFunctionConcurrency, lambda:GetFunctionConcurrency and lambda:DeleteFunctionConcurrency, then deploy again.',

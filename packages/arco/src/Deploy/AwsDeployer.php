@@ -2445,7 +2445,7 @@ final class AwsDeployer implements Deployer
 
     private function httpFunctions(): HttpFunctions
     {
-        return new HttpFunctions($this->aws->lambda(), $this->sleeper, $this->aws->taggingApi(), $this->http ?? new Client());
+        return new HttpFunctions($this->aws->lambda(), $this->sleeper, $this->aws->taggingApi(), $this->http ?? new Client(), EndpointSigner::for($this->aws));
     }
 
     private function processSchedules(): ProcessSchedules

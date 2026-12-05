@@ -424,6 +424,8 @@ return [
     'deploy.queue_other_consumer' => 'La cola {queue} ya tiene otros consumidores ({functions}). Arco agregó su worker igualmente: los trabajos se repartirán entre todos. Elimina el otro mapeo de origen de eventos si solo el worker de Arco debe leerla.',
     'deploy.success_http' => 'HTTP {name}: {url}',
     'deploy.http_ready' => 'Función HTTP {name}: {function} está activa (versión {version}) en {url}',
+    'deploy.http_linked' => 'Función HTTP {name}: {function} ya puede ser invocada por su distribución de CloudFront',
+    'deploy.http_unlinked' => 'Función HTTP {name}: {function} ya no es invocada por CloudFront (se quitaron sus permisos de CloudFront)',
     'deploy.http_failed' => 'La función HTTP {name} ({function}) no pudo activarse ({error}); la versión anterior, si la había, sigue activa. Si el error es de acceso denegado, permite lambda:*FunctionUrlConfig, lambda:GetPolicy, lambda:AddPermission y lambda:RemovePermission en el perfil.',
     'deploy.http_cleanup_and_rollback_failed' => 'Función HTTP {name} ({function}): falló la limpieza ({cleanup}) y también devolver el alias activo a la versión {previous} ({rollback}). La Function URL puede seguir siendo pública y el alias seguir en la versión nueva: elimina la Function URL de {function} y apunta su alias activo de nuevo a la versión {previous}; después permite lambda:UpdateAlias y lambda:DeleteFunctionUrlConfig en el perfil.',
     'deploy.http_concurrency_failed' => 'La función HTTP {name} ({function}) está activa y su URL funciona, pero no se pudo fijar o quitar su concurrencia reservada ({error}). Comprueba que el perfil permite lambda:PutFunctionConcurrency, lambda:GetFunctionConcurrency y lambda:DeleteFunctionConcurrency y vuelve a desplegar.',
