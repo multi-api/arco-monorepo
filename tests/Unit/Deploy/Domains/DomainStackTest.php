@@ -7,6 +7,7 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Config\Environment;
 use Multiapi\Arco\Deploy\Domains\DomainStack;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class DomainStackTest extends TestCase
@@ -167,5 +168,27 @@ final class DomainStackTest extends TestCase
         $json = DomainStack::body($this->template());
         self::assertIsArray(json_decode($json, true));
         self::assertStringContainsString('"/build/*"', DomainStack::body($this->template(cachedPaths: ['/build/*'])), 'slashes are not escaped');
+    }
+
+    /** @return iterable<string, array{string, list<string>, bool}> */
+    public static function functionModeCases(): iterable
+    {
+        yield 'paths-oac' => ['paths-oac', ['/build/*', '/favicon.ico'], true];
+        yield 'paths-nooac' => ['paths-nooac', ['/build/*', '/favicon.ico'], false];
+        yield 'nopaths-oac' => ['nopaths-oac', [], true];
+        yield 'nopaths-nooac' => ['nopaths-nooac', [], false];
+    }
+
+    /**
+     * Function mode (the Web Function as default origin) renders byte for byte as before event mode.
+     *
+     * @param list<string> $cachedPaths
+     */
+    #[DataProvider('functionModeCases')]
+    public function test_function_mode_template_is_unchanged(string $case, array $cachedPaths, bool $originAccess): void
+    {
+        $fixture = __DIR__ . "/fixtures/event-base-$case.json";
+        $body = DomainStack::body(DomainStack::template($this->config(), 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, $cachedPaths, $originAccess));
+        self::assertSame(file_get_contents($fixture), $body);
     }
 }
