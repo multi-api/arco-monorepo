@@ -748,6 +748,7 @@ final class AwsDeployerEventWebTest extends TestCase
         $deployer->switchWeb($config, $result, $this->step());
 
         $update = self::at($aws, 'UpdateStack');
+        self::assertLessThan($update, self::at($aws, 'PutBucketPolicy', self::BUCKET), 'the edges that take the new routes can read the bucket at once');
         $deployed = self::at($aws, 'GetDistribution', after: $update);
         $revoked = self::at($aws, 'PutResourcePolicy', after: $deployed);
         self::at($aws, 'DeleteWebFunction', after: $revoked);
@@ -798,7 +799,8 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertArrayHasKey('shop-production', $aws->webFunctions);
         self::assertCount(2, $aws->webFunctions['shop-production']['policy'] ?? [], 'CloudFront keeps its access to the Web Function');
         self::assertSame([], array_values(array_intersect($aws->calls, ['PutResourcePolicy', 'DeleteResourcePolicy', 'DeleteWebFunction'])));
-        self::assertNull($aws->buckets[self::BUCKET]['policy'], 'no distribution was made to read the files');
+        // Written before the update (harmless: the old routes never ask the bucket), never more than the existing distribution.
+        self::assertStringContainsString('distribution/E123', (string) $aws->buckets[self::BUCKET]['policy']);
     }
 
     public function test_switch_without_domain_warns_url_changed(): void
@@ -917,5 +919,61 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertSame([], $aws->writes());
         self::assertContains(['deploy.web_switch_kept', ['from' => 'event', 'to' => 'function', 'stack' => 'arco-shop-production']], $this->steps);
         self::assertContains('deploy.web_switch_kept', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_switch_skips_a_web_function_that_is_not_tagged_and_says_so(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions['shop-production'] = ['tags' => []];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->switchWeb($this->config(), new DeployResult('api1.execute-api.us-east-1.amazonaws.com', '1', null, 'b', 'k', web: ['mode' => 'event', 'function' => self::WEB, 'url' => 'https://api1.execute-api.us-east-1.amazonaws.com']), $this->step());
+
+        self::assertArrayHasKey('shop-production', $aws->webFunctions);
+        self::assertContains(['deploy.web_switch_skipped', ['function' => 'shop-production']], $this->steps);
+        self::assertContains('deploy.web_switch_skipped', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_function_mode_a_failed_lookup_of_the_event_function_is_its_own_warning(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->failures['GetFunctionConfiguration'] = AwsMocks::error(\Aws\Lambda\Exception\LambdaException::class, 'GetFunctionConfiguration', 'ThrottlingException', 429, 'Rate exceeded');
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->switchWeb(self::functionConfig(domain: false), new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', null, 'b', 'k'), $this->step());
+
+        self::assertSame([['deploy.web_switch_unchecked', ['function' => self::WEB, 'error' => 'Rate exceeded']]], $this->steps);
+        self::assertContains('deploy.web_switch_unchecked', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+        self::assertSame([], $aws->writes());
+    }
+
+    public function test_switch_an_unreadable_domain_stack_keeps_the_web_function(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions['shop-production'] = ['tags' => self::OURS];
+        $aws->failures['DescribeStacks'] = AwsMocks::error(\Aws\CloudFormation\Exception\CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403, 'not authorized');
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config();
+
+        [, $result] = $this->deployEvent($deployer, $config);
+        $deployer->switchWeb($config, $result, $this->step());
+
+        self::assertArrayHasKey('shop-production', $aws->webFunctions, 'a left distribution may still serve it');
+        self::assertContains(['deploy.web_switch_stack_unreadable', ['stack' => 'arco-shop-production', 'function' => 'shop-production', 'error' => 'not authorized']], $this->steps);
+        self::assertContains('deploy.web_switch_stack_unreadable', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_an_unfinished_switch_keeps_the_connector_the_web_function_pins(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->webFunctions['shop-production'] = ['tags' => self::OURS];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config();
+        $deployer->checkOwnership($config, $this->step());
+
+        // switchWeb() did not delete the Web Function (it failed or did not run): its revision still pins the connector.
+        $deployer->prune($config, new PreparedDeploy('4', '3', 'b', 'k', null, null, leftoverConnector: true), $this->step());
+
+        self::assertSame([], array_values(array_filter($aws->calls, fn (string $call) => str_contains($call, 'NetworkConnector'))));
     }
 }

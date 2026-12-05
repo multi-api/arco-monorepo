@@ -87,6 +87,12 @@ final class AwsDeployer implements Deployer
      */
     private array $assets = [];
 
+    /**
+     * @var array<string, true> event mode: Web Functions <app>-<env> of function mode that checkOwnership() found and switchWeb() has
+     *      not deleted yet. prune() keeps the connector they pin while they exist: edges may still reach them.
+     */
+    private array $switchPending = [];
+
     /** @var array<string, ?string> per web function, the connector version its live revision pins (read by checkOwnership()) */
     private array $liveConnectors = [];
 
@@ -288,6 +294,7 @@ final class AwsDeployer implements Deployer
         if ($config->domains === [] && $this->stackExists($config)) {
             throw DeployException::make('deploy.web_switch_domain_left', ['stack' => DomainStack::stackName($config), 'from' => WebConfig::FUNCTION, 'to' => WebConfig::EVENT]);
         }
+        $this->switchPending[$config->functionName()] = true;
     }
 
     /** The HTTP API in ownership messages: it has the name the Web Function of function mode has. */
@@ -1230,7 +1237,10 @@ final class AwsDeployer implements Deployer
             // Before the next deploy drops the ENI statements from the execution role, which Lambda needs to delete them.
             $this->retireVpcVersions($config, array_map(fn (QueueConfig $queue) => $queue->name, $config->queues), $step);
         }
-        if ($prepared->leftoverConnector) {
+        if ($prepared->leftoverConnector && isset($this->switchPending[$config->functionName()])) {
+            // A switch to event mode that did not finish: the Web Function still pins the connector, and edges may still
+            // reach it. The next deploy finds both again.
+        } elseif ($prepared->leftoverConnector) {
             // The new revision is verified and serves without the connector: it goes, then its operator role.
             $this->removeConnector($config, 'deploy.', $step);
         } elseif (RevisionFactory::usesVpc($config) && ! $config->web->isEvent()) {
@@ -1653,9 +1663,20 @@ final class AwsDeployer implements Deployer
         $routes = array_map(static fn (string $path): StackRoute => new StackRoute($path, self::ASSETS_ORIGIN, false, true), AssetsBucket::paths($assets['keys']));
         $origins = $routes === [] ? [] : [new StackOrigin(self::ASSETS_ORIGIN, $assets['bucket'] . '.s3.' . $config->region . '.amazonaws.com', StackOrigin::S3, 30)];
         // Behind an emulator the S3 origin is not signed (no access control): no policy to write.
-        $allow = RevisionFactory::protectsEndpoint($config)
-            ? fn (string $distributionId) => (new AssetsBucket($this->aws->s3()))->allow($assets['bucket'], $this->distributionArn($config, $distributionId))
-            : null;
+        $allow = null;
+        if (RevisionFactory::protectsEndpoint($config)) {
+            $bucket = new AssetsBucket($this->aws->s3());
+            $allow = fn (string $distributionId) => $bucket->allow($assets['bucket'], $this->distributionArn($config, $distributionId));
+            // An existing distribution (a switch, a redeploy): its edges send the files to the bucket as soon as each takes
+            // the update, so the policy comes first. Its ARN does not change with the update. A new one: once it exists.
+            $stackName = DomainStack::stackName($config);
+            $stack = $this->domainStack($config);
+            CustomDomains::assertOwned($stack, $stackName, $config);
+            $existing = $stack['outputs']['DistributionId'] ?? null;
+            if ($existing !== null) {
+                $allow($existing);
+            }
+        }
         $domains = $this->customDomains($config)->deploy($config, $result->domainName, [], self::tags($config), $step, $allow, $origins, $routes, $default);
         return $result->withDomains($domains);
     }
@@ -1692,7 +1713,13 @@ final class AwsDeployer implements Deployer
     {
         $name = $config->functionName();
         $found = (new OwnershipGuard($this->aws))->webFunction($name, self::prefix($config));
-        if ($found === null || $found->unreadable !== null || ! Ownership::tagged($found->tags, $config)) {
+        if ($found === null) {
+            unset($this->switchPending[$name]);
+            return;
+        }
+        if ($found->unreadable !== null || ! Ownership::tagged($found->tags, $config)) {
+            // Taken over with --force but its tags could not be written, or unreadable: not deleted on a guess.
+            $step('deploy.web_switch_skipped', ['function' => $name]);
             return;
         }
         $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
@@ -1706,7 +1733,17 @@ final class AwsDeployer implements Deployer
                 $access->revoke($found->arn);
             }
         } else {
-            if ($this->stackExists($config)) {
+            try {
+                $left = $this->domainStack($config) !== null;
+            } catch (AwsException $e) {
+                if (! self::isAccessDenied($e)) {
+                    throw $e;
+                }
+                // Unknown: a left distribution may still serve the Web Function.
+                $step('deploy.web_switch_stack_unreadable', ['stack' => DomainStack::stackName($config), 'function' => $name, 'error' => self::awsError($e)]);
+                return;
+            }
+            if ($left) {
                 // checkOwnership() refuses this; a direct caller keeps the Web Function the left distribution serves.
                 $step('deploy.web_switch_kept', ['from' => WebConfig::FUNCTION, 'to' => WebConfig::EVENT, 'stack' => DomainStack::stackName($config)]);
                 return;
@@ -1716,6 +1753,7 @@ final class AwsDeployer implements Deployer
             $step('deploy.step_web_switch', ['from' => WebConfig::FUNCTION, 'to' => WebConfig::EVENT]);
         }
         $web->delete($name);
+        unset($this->switchPending[$name]);
         if ($from !== null) {
             $step('deploy.web_url_changed', ['from' => $from, 'to' => $result->web['url'] ?? $result->url()]);
         }
@@ -1734,10 +1772,11 @@ final class AwsDeployer implements Deployer
         try {
             $function = (new OwnershipGuard($this->aws))->lambdaFunction($config->webFunctionName(), OwnershipGuard::WEB_MARKER);
         } catch (AwsException $e) {
-            if (self::isAccessDenied($e)) {
-                return;
+            // Most profiles of function-only apps may not read *-web: no switch then, silently.
+            if (! self::isAccessDenied($e)) {
+                $step('deploy.web_switch_unchecked', ['function' => $config->webFunctionName(), 'error' => self::awsError($e)]);
             }
-            throw $e;
+            return;
         }
         if ($function === null || $function->unreadable !== null || ! $function->arcoMade || ! Ownership::tagged($function->tags, $config)) {
             return;
