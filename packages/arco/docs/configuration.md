@@ -1328,8 +1328,9 @@ fit Lambda's 64 characters. Repeated calls for a name accumulate; an environment
   authenticate in the app, with middleware, as you would for the Web Function with `auth('public')`. With
   `via: 'domain'` the URL is IAM-only and the function is reached through the domain.
 - **Only listed routes reach the app.** Any other path answers `404` from the function itself, with the header
-  `x-arco-http: not-served`, before Laravel boots a request. `/.arco-http-check` is reserved: Arco calls it to verify a
-  deploy.
+  `x-arco-http: not-served`, before Laravel boots a request. (With `via: 'domain'` the routes decide what CloudFront
+  sends to the function, and the function serves whatever arrives through the domain.) `/.arco-http-check` is reserved:
+  Arco calls it to verify a deploy, and it always answers `404` with that header.
 - **Laravel apps only**, with `multiapi/arco-laravel` `^0.27` (`^0.29` for `via: 'domain'`). A process app (`arco.json` or `go.mod`)
   refuses `http()` with `config.http_requires_laravel`. `arco.json` has no `http` key. A [config layer](config-layer.md)
   carries them too, `"http": {"<name>": {"routes": [...], "timeout", "memory", "maxInstances", "via", "adopt"}}` under the
@@ -1362,7 +1363,8 @@ to you does not send the header described below.
 
 - **Needs `domain()`** in the same environment (`config.http_via_domain_needs_domain`). With `tenantDomains()` the tenant
   distribution gets the same routes, so customer domains serve them too; the served URLs list only the `domain()`
-  domains. Removing `domain()` unlinks the function from CloudFront.
+  domains. Removing `domain()` while a function is `via: 'domain'` is refused; the function is unlinked from
+  CloudFront when it goes back to `via: 'url'` (with or without `domain()`).
 - **Laravel apps only, with `multiapi/arco-laravel` `^0.29`**: the function must trust the host and client IP that
   CloudFront forwards (below). `arco deploy` refuses an older package.
 - **Route rules.** An exact route `/x` becomes the CloudFront path patterns `/x` and `/x/`; a prefix `/p/*` becomes
@@ -1399,7 +1401,9 @@ to you does not send the header described below.
   and `ArcoHttpCloudFrontInvoke-<distributionId>` (principal `cloudfront.amazonaws.com`, `AWS:SourceArn` the
   distribution, on the `live` alias); the public permission is removed only after a SigV4-signed check of the URL
   passes, and if that check fails CloudFront stays as it was. Switching back to `'url'` makes the URL public first, then the stack
-  drops the routes, then the CloudFront statements go. A function removed from the configuration is deleted after the
+  drops the routes, then the CloudFront statements go. For the few minutes a stack update takes, CloudFront still routes
+  the paths to the function, which by then sees its own Function URL host (so `url()` links point at the
+  `*.lambda-url` address, not your domain). A function removed from the configuration is deleted after the
   stack stops routing to it.
 
 ### A warm function keeps Laravel booted

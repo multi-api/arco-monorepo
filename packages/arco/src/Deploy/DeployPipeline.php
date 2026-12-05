@@ -19,7 +19,7 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\HttpRoutes;
 use Multiapi\Arco\Config\QueueConfig;
 use Multiapi\Arco\Config\SchedulerInterval;
-use Multiapi\Arco\Config\Validator;
+use Multiapi\Arco\Deploy\Domains\DomainStack;
 use Multiapi\Arco\Package\ConsoleArtifacts;
 use Multiapi\Arco\Package\ConsolePackager;
 use Multiapi\Arco\Package\Package;
@@ -651,8 +651,8 @@ final class DeployPipeline
             array_push($patterns, ...HttpRoutes::pathPatterns($http->routes));
         }
         $count = count(array_unique($patterns)) + count(array_unique($cachedPaths));
-        if ($patterns !== [] && $count > Validator::MAX_HTTP_VIA_DOMAIN_PATTERNS) {
-            throw DeployException::make('config.http_via_domain_too_many_routes', ['count' => $count, 'max' => Validator::MAX_HTTP_VIA_DOMAIN_PATTERNS]);
+        if ($patterns !== [] && $count > DomainStack::MAX_BEHAVIORS) {
+            throw DeployException::make('config.http_via_domain_too_many_routes', ['count' => $count, 'max' => DomainStack::MAX_BEHAVIORS]);
         }
     }
 

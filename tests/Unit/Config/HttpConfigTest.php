@@ -247,6 +247,7 @@ final class HttpConfigTest extends TestCase
 
     public function test_via_domain_routes_must_fit_the_behavior_quota(): void
     {
+        self::assertSame(75, \Multiapi\Arco\Deploy\Domains\DomainStack::MAX_BEHAVIORS);
         $exact = array_map(fn (int $i): string => "/e$i", range(1, 37)); // 74 patterns
         $fits = self::base()->domain('shop.example.com')->http('a', routes: [...$exact, '/p/*'], via: 'domain');
         self::assertNotContains('config.http_via_domain_too_many_routes', self::keys($fits));

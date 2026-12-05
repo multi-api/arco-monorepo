@@ -52,6 +52,7 @@ final class HttpViaDomainDeployTest extends TestCase
     private bool $failUrlRead = false;
     private int $failDescribe = 0;
     private bool $failUpdateStack = false;
+    private bool $failAddPermission = false;
 
     protected function setUp(): void
     {
@@ -59,6 +60,7 @@ final class HttpViaDomainDeployTest extends TestCase
         $this->failUrlRead = false;
         $this->failDescribe = 0;
         $this->failUpdateStack = false;
+        $this->failAddPermission = false;
         $this->log = [];
         $this->functions = [];
         $this->stacks = [self::STACK => null, self::TENANT_STACK => null];
@@ -349,6 +351,17 @@ final class HttpViaDomainDeployTest extends TestCase
         self::assertContains('deploy.http_linked', $this->steps, 'the callback re-adds what is missing');
     }
 
+    public function test_a_link_failure_in_the_distribution_callback_is_a_warning_and_the_deploy_goes_on(): void
+    {
+        $this->failAddPermission = true;
+        $config = $this->config([['status', ['/_status'], 'domain']]);
+
+        $this->deploy($config, ['status' => '1']);
+
+        self::assertContains('deploy.http_link_failed', $this->steps);
+        self::assertContains('stack:CreateStack', $this->log);
+    }
+
     // --- harness -------------------------------------------------------------------------------------------
 
     /**
@@ -530,6 +543,9 @@ final class HttpViaDomainDeployTest extends TestCase
                 }
                 return new Result(['Policy' => json_encode(['Statement' => array_map(static fn (string $sid): array => ['Sid' => $sid], $this->functions[$function]['sids'])])]);
             case 'AddPermission':
+                if ($this->failAddPermission) {
+                    throw AwsMocks::error(LambdaException::class, $name, 'AccessDeniedException', 403, 'denied');
+                }
                 $this->log[] = 'add:' . $command['StatementId'];
                 if (isset($this->functions[$function])) {
                     $this->functions[$function]['sids'][] = (string) $command['StatementId'];

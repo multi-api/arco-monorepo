@@ -1392,8 +1392,13 @@ final class AwsDeployer implements Deployer
             [$origins, $routes, $included] = $this->httpStack($config, $result, $step);
             $link = $included === [] ? null : function (string $distributionId) use ($config, $included, $step): void {
                 foreach ($included as $http) {
-                    if ($this->httpFunctions()->linkCloudFront($config, $http, [$this->distributionArn($config, $distributionId)])) {
-                        $step('deploy.http_linked', ['name' => $http->name, 'function' => $config->httpFunctionName($http->name)]);
+                    // A function that cannot be linked is a warning (the stack is built, the Web Function must still be protected).
+                    try {
+                        if ($this->httpFunctions()->linkCloudFront($config, $http, [$this->distributionArn($config, $distributionId)])) {
+                            $step('deploy.http_linked', ['name' => $http->name, 'function' => $config->httpFunctionName($http->name)]);
+                        }
+                    } catch (\Throwable $e) {
+                        $step('deploy.http_link_failed', ['name' => $http->name, 'function' => $config->httpFunctionName($http->name), 'error' => self::errorText($e)]);
                     }
                 }
             };
@@ -1464,20 +1469,20 @@ final class AwsDeployer implements Deployer
         $access = $this->cloudFrontAccess(new WebFunctions($this->aws->lambdaWeb(), $this->sleeper));
         $domains = $this->customDomains($config)->deploy($config, $result->domainName, $cachedPaths, self::tags($config), $step,
             function (string $distributionId, string $distributionDomain) use ($config, $access, $healthPath, $step, $link): void {
+                $access->protect($config, $distributionId, $distributionDomain, $healthPath, $step);
                 if ($link !== null) {
                     $link($distributionId);
                 }
-                $access->protect($config, $distributionId, $distributionDomain, $healthPath, $step);
             }, $origins, $routes);
         // After domain(): the endpoint is IamAuth by now, so the tenant distribution only gains its own statement.
         // The tenant path itself is not checked here (a multi-tenant distribution serves nothing without a tenant).
         if ($tenants !== null) {
             $infra = $tenants->deploy($config, $result->domainName, $cachedPaths, self::tags($config), $step,
                 function (string $distributionId) use ($config, $access, $healthPath, $step, $link): void {
+                    $access->protectTenant($config, $distributionId, null, $healthPath, $step);
                     if ($link !== null) {
                         $link($distributionId);
                     }
-                    $access->protectTenant($config, $distributionId, null, $healthPath, $step);
                 }, true, $origins, $routes);
             // Last: no tenant can be added before the routing target is verified.
             $this->tenantMediator()->deploy($config, $infra, self::tags($config), $step);

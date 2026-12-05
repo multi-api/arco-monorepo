@@ -29,8 +29,6 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   need the package, and `http(via: 'domain')` is refused with an older one.
 - **Changed:** a public Function URL (`via: 'url'`) now drops any `CloudFront-*` header a caller sends, so
   `CloudFront-Viewer-Address` cannot be forged where no CloudFront is in front.
-- **Fixed:** the `telemetryNotice()` docblock sat on the wrong method of `DeployCommand` (no behaviour change), and
-  `arco info` shows where a `via: 'domain'` function is served also when its Function URL could not be read.
 
 ## 0.28.2
 

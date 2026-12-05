@@ -9,6 +9,7 @@ use Multiapi\Arco\Binary\RuntimeManifest;
 use Multiapi\Arco\Build\PresetRegistry;
 use Multiapi\Arco\Build\RunsCommands;
 use Multiapi\Arco\ConsoleRuntime\ArgumentSplitter;
+use Multiapi\Arco\Deploy\Domains\DomainStack;
 use Multiapi\Arco\Secrets\InvalidReference;
 use Multiapi\Arco\Secrets\SecretReference;
 
@@ -44,8 +45,6 @@ final class Validator
     private const CERTIFICATE = '/^arn:aws[a-z-]*:acm:us-east-1:\d{12}:certificate\/[A-Za-z0-9-]+$/';
     public const MAX_DOMAINS = 10;
 
-    /** CloudFront's default quota of cache behaviors per distribution. */
-    public const MAX_HTTP_VIA_DOMAIN_PATTERNS = 75;
     /** The worker keeps 3 s to answer for its batch and skips a job with less than 4 s left: below 10 s jobs barely run. */
     public const MIN_QUEUE_TIMEOUT = 10;
     /** Minutes between schedule:run invocations: the divisors of an hour that an EventBridge rate or cron expresses. */
@@ -612,8 +611,8 @@ final class Validator
             $seen = [...$seen, ...$own];
         }
         $taken = $patterns;
-        if (count($taken) > self::MAX_HTTP_VIA_DOMAIN_PATTERNS) {
-            $result->error('config.http_via_domain_too_many_routes', ['count' => count($taken), 'max' => self::MAX_HTTP_VIA_DOMAIN_PATTERNS]);
+        if (count($taken) > DomainStack::MAX_BEHAVIORS) {
+            $result->error('config.http_via_domain_too_many_routes', ['count' => count($taken), 'max' => DomainStack::MAX_BEHAVIORS]);
         }
     }
 
