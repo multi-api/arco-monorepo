@@ -436,6 +436,8 @@ return [
     'deploy.http_missing' => 'La función HTTP {function} desapareció durante el despliegue.',
     'deploy.http_url_missing' => 'AWS no devolvió una Function URL para la función HTTP {function}.',
     'deploy.http_update_failed' => 'Falló la actualización de la función HTTP {function}: {reason}',
+    'deploy.web_missing' => 'La función web {function} desapareció durante el despliegue.',
+    'deploy.web_update_failed' => 'Falló la actualización de la función web {function}: {reason}',
     'deploy.step_http' => 'Función HTTP {name}: desplegando {function}',
     'deploy.http_removed' => 'Función HTTP {name}: {function} eliminada (ya no está en la configuración ni en la capa de configuración)',
     'deploy.http_remove_failed' => 'La función HTTP {name} ({function}) ya no está en la configuración pero no se pudo eliminar ({error}). Su URL pública puede seguir respondiendo. Permite lambda:DeleteFunctionUrlConfig y lambda:DeleteFunction en el perfil y vuelve a desplegar.',

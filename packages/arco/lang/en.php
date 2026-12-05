@@ -436,6 +436,8 @@ return [
     'deploy.http_missing' => 'The HTTP function {function} disappeared during the deploy.',
     'deploy.http_url_missing' => 'The HTTP function {function} has no Function URL in the response from AWS.',
     'deploy.http_update_failed' => 'Updating the HTTP function {function} failed: {reason}',
+    'deploy.web_missing' => 'The web function {function} disappeared during the deploy.',
+    'deploy.web_update_failed' => 'Updating the web function {function} failed: {reason}',
     'deploy.step_http' => 'HTTP function {name}: deploying {function}',
     'deploy.http_removed' => 'HTTP function {name}: {function} deleted (it is no longer in the configuration or the config layer)',
     'deploy.http_remove_failed' => 'The HTTP function {name} ({function}) is no longer in the configuration but could not be deleted ({error}). Its public URL may still answer. Allow lambda:DeleteFunctionUrlConfig and lambda:DeleteFunction in the profile and deploy again.',
