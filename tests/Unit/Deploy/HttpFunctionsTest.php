@@ -603,6 +603,38 @@ final class HttpFunctionsTest extends TestCase
         self::assertCount(1, $this->steps);
     }
 
+    public function test_a_failed_rollback_keeps_the_via_domain_url_iam_only(): void
+    {
+        $this->aws->handler->append(
+            self::pass(),
+            new Result(['FunctionUrl' => self::URL, 'AuthType' => 'NONE']),
+            new Result(['FunctionUrl' => self::URL]), // UpdateFunctionUrlConfig to AWS_IAM
+            new Result(), // UpdateAlias
+            new Result(['Policy' => '{"Statement":[{"Sid":"ArcoHttpUrl"},{"Sid":"ArcoHttpInvoke"}]}']),
+            new Result(), new Result(), // AddPermission x2
+            AwsMocks::error(LambdaException::class, 'UpdateAlias', 'ThrottlingException', 400, 'no alias'), // rollback
+            new Result(), new Result(), // undo: RemovePermission x2
+        );
+        for ($i = 0; $i < 10; $i++) {
+            $this->http->append(new Response(403));
+        }
+
+        try {
+            $this->activate(self::domain(), '8', '7', [self::ARN_A]);
+            self::fail('expected the rollback failure');
+        } catch (LambdaException $e) {
+            self::assertSame('ThrottlingException', $e->getAwsErrorCode());
+        }
+
+        self::assertSame('deploy.http_failed', $this->steps[0][0]);
+        foreach ($this->aws->calls as $index => $call) {
+            if ($call === 'UpdateFunctionUrlConfig') {
+                self::assertSame('AWS_IAM', $this->params($index)['AuthType'], 'never flipped back to NONE while the alias is on the new version');
+            }
+        }
+        self::assertSame(['RemovePermission', 'RemovePermission'], array_slice($this->aws->calls, -2));
+    }
+
     public function test_a_failed_removal_of_public_statements_restores_what_was_removed(): void
     {
         $this->aws->handler->append(

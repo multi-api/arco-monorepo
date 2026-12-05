@@ -172,6 +172,10 @@ final class HttpFunctions
                 // version that was public before that, never the new one (it trusts CloudFront) on a public URL.
                 $rollbackFirst = $created['flipped'] === 'NONE';
                 $rollback = $rollbackFirst ? $this->rollBack($name, $moved, $previous) : null;
+                if ($rollbackFirst && $rollback !== null) {
+                    // The alias is still on the new (CloudFront-trusting) version: the URL stays IAM-only, never back to NONE.
+                    $created['flipped'] = null;
+                }
                 $cleanup = $this->undo($name, $created);
                 if (! $rollbackFirst) {
                     $rollback = $this->rollBack($name, $moved, $previous);
