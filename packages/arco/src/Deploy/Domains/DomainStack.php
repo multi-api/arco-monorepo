@@ -17,8 +17,6 @@ final class DomainStack
     private const ORIGIN_ID = 'arco-endpoint';
     /** The viewer-request function's source, relative to the package root. */
     public const FUNCTION_SOURCE = 'resources/cloudfront/viewer-request.js';
-    /** The HTTP functions' viewer-request function, appended to FUNCTION_SOURCE. */
-    public const HTTP_FUNCTION_SOURCE = 'resources/cloudfront/viewer-request-http.js';
 
     public static function stackName(AppConfig $config): string
     {
@@ -109,9 +107,6 @@ final class DomainStack
             ],
         ];
         $resources = ['ForwardHost' => $forwardHost];
-        if (self::usesHttpFunction($origins, $extraRoutes)) {
-            $resources['ForwardHostHttp'] = self::httpFunction(self::accountName($config, 'host-http'));
-        }
         if ($originAccess) {
             // Signs every origin request: with domain() the endpoint is IamAuth and only this distribution may invoke it.
             $resources['OriginAccess'] = self::originAccess($config);
@@ -211,8 +206,6 @@ final class DomainStack
         $behaviors = [];
         foreach ($routes as $route) {
             $origin = $byId[$route->originId] ?? throw new \LogicException("Route {$route->pathPattern} names the unknown origin {$route->originId}");
-            // Only function origins get the viewer's address from the CloudFront function.
-            $viewer = $origin->access === StackOrigin::LAMBDA_URL ? 'ForwardHostHttp' : 'ForwardHost';
             $behavior = [
                 'PathPattern' => $route->pathPattern,
                 'TargetOriginId' => $route->originId,
@@ -225,48 +218,10 @@ final class DomainStack
                 $behavior['OriginRequestPolicyId'] = self::ALL_VIEWER_EXCEPT_HOST_HEADER;
             }
             $behavior['Compress'] = true;
-            $behavior['FunctionAssociations'] = [['EventType' => 'viewer-request', 'FunctionARN' => ['Fn::GetAtt' => [$viewer, 'FunctionARN']]]];
+            $behavior['FunctionAssociations'] = [['EventType' => 'viewer-request', 'FunctionARN' => ['Fn::GetAtt' => ['ForwardHost', 'FunctionARN']]]];
             $behaviors[] = $behavior;
         }
         return $behaviors;
-    }
-
-    /**
-     * @param list<StackOrigin> $origins
-     * @param list<StackRoute> $routes
-     */
-    public static function usesHttpFunction(array $origins, array $routes): bool
-    {
-        $http = [];
-        foreach ($origins as $origin) {
-            if ($origin->access === StackOrigin::LAMBDA_URL) {
-                $http[$origin->id] = true;
-            }
-        }
-        foreach ($routes as $route) {
-            if (isset($http[$route->originId])) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * The viewer-request function of the routes that reach HTTP functions: the same work plus the viewer's address.
-     *
-     * @return array<string, mixed>
-     */
-    public static function httpFunction(string $name): array
-    {
-        return [
-            'Type' => 'AWS::CloudFront::Function',
-            'Properties' => [
-                'Name' => $name,
-                'AutoPublish' => true,
-                'FunctionCode' => self::functionCodeHttp(),
-                'FunctionConfig' => ['Comment' => 'Arco: viewer host and address for HTTP functions', 'Runtime' => 'cloudfront-js-2.0'],
-            ],
-        ];
     }
 
     /** The resource that holds the access control of an origin kind. */
@@ -316,16 +271,6 @@ final class DomainStack
             throw new \RuntimeException('Cannot read ' . self::FUNCTION_SOURCE);
         }
         return $code;
-    }
-
-    /** The viewer-request code of the HTTP function routes: viewer-request.js with its handler renamed, then the wrapper that sets x-arco-viewer-address. */
-    public static function functionCodeHttp(): string
-    {
-        $wrapper = file_get_contents(Arco::packageRoot() . '/' . self::HTTP_FUNCTION_SOURCE);
-        if ($wrapper === false) {
-            throw new \RuntimeException('Cannot read ' . self::HTTP_FUNCTION_SOURCE);
-        }
-        return str_replace('function handler(', 'function arcoWebHandler(', self::functionCode()) . "\n" . $wrapper;
     }
 
     /** @return array<string, mixed> */

@@ -40,24 +40,3 @@ test('passes the viewer host as x-forwarded-host and drops one the viewer sent w
   assert.equal(run('a=b', { 'x-forwarded-host': { value: 'evil.example' } }).headers['x-forwarded-host'], undefined);
   assert.deepEqual({ ...run('a=b', { host: { value: 'shop.example' }, 'x-forwarded-host': { value: 'evil.example' } }).headers['x-forwarded-host'] }, { value: 'shop.example' });
 });
-
-// The HTTP functions' variant (viewer-request-http.js appended to viewer-request.js, as DomainStack::functionCodeHttp()).
-const httpSource = source.replace('function handler(', 'function arcoWebHandler(') + '\n' + fs.readFileSync(path.join(__dirname, '..', '..', 'resources', 'cloudfront', 'viewer-request-http.js'), 'utf8');
-const httpContext = vm.createContext({});
-vm.runInContext(httpSource, httpContext);
-const runHttp = (headers, ip = '203.0.113.9') => {
-  const request = { method: 'GET', uri: '/_status', headers, cookies: {}, querystring: {}, rawQueryString: () => 'a=b+c' };
-  return httpContext.handler({ version: '1.0', context: { eventType: 'viewer-request' }, viewer: { ip }, request });
-};
-
-test('the HTTP variant sets x-arco-viewer-address from the viewer ip, overwriting a viewer-sent value, and keeps the host and query work', () => {
-  const out = runHttp({ host: { value: 'shop.example' }, 'x-arco-viewer-address': { value: '6.6.6.6' } });
-  assert.deepEqual({ ...out.headers['x-arco-viewer-address'] }, { value: '203.0.113.9' });
-  assert.deepEqual({ ...out.headers['x-forwarded-host'] }, { value: 'shop.example' });
-  assert.equal(out.querystring, 'a=b%20c');
-  assert.equal(runHttp({ host: { value: 'a' } }, '2001:db8::1').headers['x-arco-viewer-address'].value, '2001:db8::1');
-});
-
-test('the Web Function variant never sets x-arco-viewer-address', () => {
-  assert.equal(run('a=b').headers['x-arco-viewer-address'], undefined);
-});

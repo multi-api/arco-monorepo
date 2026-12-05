@@ -18,25 +18,39 @@ final class StackOriginsTest extends TestCase
     private const CERT = 'arn:aws:acm:us-east-1:111111111111:certificate/abc';
     private const PATHS = ['/build/*', '/img/*'];
 
-    private function domainConfig(bool $http = false): AppConfig
+    private function domainConfig(bool $http = false, string $name = 'shop', string $env = 'production'): AppConfig
     {
-        $app = App::make('shop')->region('us-east-2');
+        $app = App::make($name)->region('us-east-2');
         if ($http) {
             $app->http('status', routes: ['/_status', '/api/*'], timeout: 20, via: 'domain');
             $app->http('reports', routes: ['/r'], timeout: 59, via: 'domain');
             $app->http('public', routes: ['/pub'], via: 'url');
         }
-        return ConfigResolver::resolve($app->environment('production', fn (Environment $e) => $e->timeout(30)->domain(['arco.acmeapp.io', 'api-arco.acmeapp.io']))->toArray(), 'production');
+        return ConfigResolver::resolve($app->environment($env, fn (Environment $e) => $e->timeout(30)->domain($name === 'shop' ? ['arco.acmeapp.io', 'api-arco.acmeapp.io'] : ['arco.acmeapp.io']))->toArray(), $env);
     }
 
-    private function tenantConfig(bool $http = false): AppConfig
+    private function tenantConfig(bool $http = false, string $name = 'shop', string $env = 'production'): AppConfig
     {
-        $app = App::make('shop')->region('us-east-1')->tenantDomains('routing.example.com');
+        $app = App::make($name)->region('us-east-1')->tenantDomains('routing.example.com');
         if ($http) {
             $app->http('status', routes: ['/_status', '/api/*'], timeout: 20, via: 'domain');
             $app->http('reports', routes: ['/r'], timeout: 59, via: 'domain');
         }
-        return ConfigResolver::resolve($app->environment('production')->toArray(), 'production');
+        return ConfigResolver::resolve($app->environment($env)->toArray(), $env);
+    }
+
+    public function test_names_truncated_with_a_hash_stay_byte_identical_to_0_28(): void
+    {
+        $a = str_repeat('a', 40);
+        $e = str_repeat('b', 23);
+        self::assertSame(
+            file_get_contents(__DIR__ . '/fixtures/domain-longnames.json'),
+            DomainStack::body(DomainStack::template($this->domainConfig(false, $a, $e), 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, ['/build/*'], true, [], [])),
+        );
+        self::assertSame(
+            file_get_contents(__DIR__ . '/fixtures/tenant-longnames.json'),
+            DomainStack::body(TenantDomainStack::template($this->tenantConfig(false, $a, $e), 'origin.lambda-web.example.com', ['/build/*'], true, [], [])),
+        );
     }
 
     /** @return iterable<string, array{string, list<string>, bool}> */
@@ -101,7 +115,7 @@ final class StackOriginsTest extends TestCase
         $resources = $template['Resources'];
         $distribution = $resources['Distribution']['Properties']['DistributionConfig'];
 
-        self::assertSame(['ForwardHost', 'ForwardHostHttp', 'OriginAccess', 'OriginAccessHttp', 'Distribution'], array_keys($resources));
+        self::assertSame(['ForwardHost', 'OriginAccess', 'OriginAccessHttp', 'Distribution'], array_keys($resources));
         self::assertSame(['Type' => 'AWS::CloudFront::OriginAccessControl', 'Properties' => ['OriginAccessControlConfig' => [
             'Name' => 'arco-shop-production-oac-http',
             'Description' => 'Arco: signs requests to the HTTP functions of shop/production',
@@ -132,7 +146,7 @@ final class StackOriginsTest extends TestCase
             'CachePolicyId' => DomainStack::CACHING_DISABLED,
             'OriginRequestPolicyId' => DomainStack::ALL_VIEWER_EXCEPT_HOST_HEADER,
             'Compress' => true,
-            'FunctionAssociations' => [['EventType' => 'viewer-request', 'FunctionARN' => ['Fn::GetAtt' => ['ForwardHostHttp', 'FunctionARN']]]],
+            'FunctionAssociations' => [['EventType' => 'viewer-request', 'FunctionARN' => ['Fn::GetAtt' => ['ForwardHost', 'FunctionARN']]]],
         ], $behaviors[0]);
         self::assertSame('http-reports', $behaviors[3]['TargetOriginId']);
         self::assertSame('arco-endpoint', $behaviors[5]['TargetOriginId']);
@@ -141,29 +155,12 @@ final class StackOriginsTest extends TestCase
         self::assertSame('arco-endpoint', $distribution['DefaultCacheBehavior']['TargetOriginId']);
     }
 
-    public function test_the_http_viewer_function_sets_the_viewer_address_and_leaves_the_web_function_alone(): void
-    {
-        $config = $this->domainConfig(true);
-        [$origins, $routes] = $this->http($config);
-        $template = DomainStack::template($config, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, [], true, $origins, $routes);
-        $http = $template['Resources']['ForwardHostHttp']['Properties'];
-        self::assertSame('arco-shop-production-host-http', $http['Name']);
-        self::assertSame(DomainStack::functionCodeHttp(), $http['FunctionCode']);
-        self::assertStringContainsString("'x-arco-viewer-address'", $http['FunctionCode']);
-        self::assertStringContainsString('event.viewer.ip', $http['FunctionCode']);
-        self::assertStringContainsString("request.headers['x-forwarded-host']", $http['FunctionCode']);
-        self::assertLessThan(10240, strlen($http['FunctionCode']));
-        self::assertLessThanOrEqual(128, strlen($http['FunctionConfig']['Comment']));
-        self::assertSame(DomainStack::functionCode(), $template['Resources']['ForwardHost']['Properties']['FunctionCode']);
-        self::assertStringNotContainsString('x-arco-viewer-address', DomainStack::functionCode());
-    }
-
     public function test_without_origin_access_http_origins_are_not_signed(): void
     {
         $config = $this->domainConfig(true);
         [$origins, $routes] = $this->http($config);
         $template = DomainStack::template($config, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, [], false, $origins, $routes);
-        self::assertSame(['ForwardHost', 'ForwardHostHttp', 'Distribution'], array_keys($template['Resources']));
+        self::assertSame(['ForwardHost', 'Distribution'], array_keys($template['Resources']));
         foreach ($template['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'] as $origin) {
             self::assertArrayNotHasKey('OriginAccessControlId', $origin);
         }
@@ -177,11 +174,9 @@ final class StackOriginsTest extends TestCase
         $resources = $template['Resources'];
         $distribution = $resources['Distribution']['Properties']['DistributionConfig'];
 
-        self::assertSame(['ForwardHost', 'ForwardHostHttp', 'OriginAccess', 'OriginAccessHttp', 'AssetCachePolicy', 'Distribution', 'ConnectionGroup'], array_keys($resources));
+        self::assertSame(['ForwardHost', 'OriginAccess', 'OriginAccessHttp', 'AssetCachePolicy', 'Distribution', 'ConnectionGroup'], array_keys($resources));
         self::assertSame('arco-shop-production-tenant-oac-http', $resources['OriginAccessHttp']['Properties']['OriginAccessControlConfig']['Name']);
         self::assertSame('always', $resources['OriginAccessHttp']['Properties']['OriginAccessControlConfig']['SigningBehavior']);
-        self::assertSame('arco-shop-production-tenant-host-http', $resources['ForwardHostHttp']['Properties']['Name']);
-        self::assertSame(DomainStack::functionCodeHttp(), $resources['ForwardHostHttp']['Properties']['FunctionCode']);
         self::assertSame(['arco-endpoint', 'http-status', 'http-reports'], array_column($distribution['Origins'], 'Id'));
         self::assertSame(['Fn::GetAtt' => ['OriginAccessHttp', 'Id']], $distribution['Origins'][1]['OriginAccessControlId']);
         self::assertSame(['Id', 'DomainName', 'OriginAccessControlId', 'CustomOriginConfig'], array_keys($distribution['Origins'][1]), 'the tenant stack keeps its key order');
@@ -189,7 +184,7 @@ final class StackOriginsTest extends TestCase
         self::assertSame(['/_status', '/_status/', '/api/?*', '/r', '/r/', '/build/*', '/img/*'], array_column($behaviors, 'PathPattern'));
         self::assertSame(DomainStack::CACHING_DISABLED, $behaviors[0]['CachePolicyId']);
         self::assertSame(DomainStack::ALL_VIEWER_EXCEPT_HOST_HEADER, $behaviors[0]['OriginRequestPolicyId']);
-        self::assertSame(['Fn::GetAtt' => ['ForwardHostHttp', 'FunctionARN']], $behaviors[0]['FunctionAssociations'][0]['FunctionARN']);
+        self::assertSame(['Fn::GetAtt' => ['ForwardHost', 'FunctionARN']], $behaviors[0]['FunctionAssociations'][0]['FunctionARN']);
         self::assertSame(['Fn::GetAtt' => ['AssetCachePolicy', 'Id']], $behaviors[5]['CachePolicyId']);
     }
 
@@ -205,7 +200,7 @@ final class StackOriginsTest extends TestCase
         $resources = $template['Resources'];
         $distribution = $resources['Distribution']['Properties']['DistributionConfig'];
 
-        self::assertSame(['ForwardHost', 'OriginAccess', 'OriginAccessS3', 'Distribution'], array_keys($resources), 'no HTTP function route: no HTTP viewer function');
+        self::assertSame(['ForwardHost', 'OriginAccess', 'OriginAccessS3', 'Distribution'], array_keys($resources), 'one CloudFront function');
         self::assertSame('s3', $resources['OriginAccessS3']['Properties']['OriginAccessControlConfig']['OriginAccessControlOriginType']);
         self::assertSame('always', $resources['OriginAccessS3']['Properties']['OriginAccessControlConfig']['SigningBehavior']);
         self::assertSame([

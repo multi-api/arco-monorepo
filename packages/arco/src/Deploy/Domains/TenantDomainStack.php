@@ -161,9 +161,6 @@ final class TenantDomainStack
             $access = DomainStack::extraAccessControls($origins, fn (string $suffix) => self::name($config, $suffix), "{$config->app}/{$config->environment}", 'Arco tenant domains: signs requests to');
             $template['Resources'] = self::insertAfter($template['Resources'], 'OriginAccess', $access);
         }
-        if (DomainStack::usesHttpFunction($origins, $extraRoutes)) {
-            $template['Resources'] = self::insertAfter($template['Resources'], 'ForwardHost', ['ForwardHostHttp' => DomainStack::httpFunction(self::name($config, 'host-http'))]);
-        }
         return $template;
     }
 
