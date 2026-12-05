@@ -1255,6 +1255,7 @@ final class AwsDeployer implements Deployer
     {
         try {
             $this->httpFunctions()->unlinkCloudFront($config, $name);
+            $step('deploy.http_unlinked', ['name' => $name, 'function' => $config->httpFunctionName($name)]);
         } catch (\Throwable $e) {
             $step('deploy.http_link_failed', ['name' => $name, 'function' => $config->httpFunctionName($name), 'error' => self::errorText($e)]);
         }

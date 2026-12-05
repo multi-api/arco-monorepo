@@ -11,7 +11,8 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   distribution may invoke it (Lambda statements `ArcoHttpCloudFrontUrl-<distributionId>` and
   `ArcoHttpCloudFrontInvoke-<distributionId>`); with `tenantDomains()` the tenant distribution gets the same routes.
   The deploy checks the new version, then the IAM URL with a SigV4-signed request, and only then moves CloudFront; a
-  failed check leaves CloudFront as it was. POST and PUT through the domain need the `x-amz-content-sha256` header
+  failed check leaves CloudFront as it was. The routes share CloudFront's default quota of 75 cache behaviors per
+  distribution with the cached paths (an exact route takes two, a prefix one). POST and PUT through the domain need the `x-amz-content-sha256` header
   (Lambda's rule for origin access control), so webhook receivers keep `via: 'url'`; a shared session store is needed
   to share sessions with the Web Function. Needs `domain()` and `multiapi/arco-laravel` `^0.29`, and the deploy profile
   needs `lambda:InvokeFunctionUrl` on `*-http-*` (see

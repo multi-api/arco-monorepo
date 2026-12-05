@@ -35,7 +35,7 @@ return [
     'config.http_memory_invalid' => 'http("{name}"): memory must be between 128 and 10240 MB, got {value}.',
     'config.http_via_invalid' => 'http("{name}"): via must be \'url\' (the public Function URL) or \'domain\' (through the environment\'s domain).',
     'config.http_via_domain_needs_domain' => 'http("{name}"): via: \'domain\' serves the function through the environment\'s CloudFront distribution, so the environment needs domain().',
-    'config.http_via_domain_too_many_routes' => 'The HTTP functions with via: \'domain\' need {count} CloudFront cache behaviors, more than the {max} a distribution allows by default (an exact route takes two, /x and /x/; a prefix route takes one; the app\'s cached paths take some too). Use prefix routes or fewer routes.',
+    'config.http_via_domain_too_many_routes' => 'The HTTP functions with via: \'domain\' need {count} CloudFront cache behaviors, more than the {max} cache behaviors a distribution allows by default (CloudFront can raise it with a quota increase, but Arco checks the default; an exact route takes two, /x and /x/; a prefix route takes one; the app\'s cached paths take some too). Use prefix routes or fewer routes.',
     'config.http_route_taken' => 'http("{name}"): route "{route}" is already served through the domain by http("{other}"). Two functions with via: \'domain\' cannot serve the same path.',
     'config.http_route_cached' => 'http("{name}"): route "{route}" overlaps the cached path "{path}" the framework preset serves through the same distribution. A route with via: \'domain\' cannot share a path with a cached path.',
     'config.http_max_instances_invalid' => 'http("{name}"): maxInstances must be at least 1, got {value}.',

@@ -109,6 +109,7 @@ final class HttpViaDomainDeployTest extends TestCase
         self::assertSame(['url:update:NONE', 'add:ArcoHttpUrl', 'add:ArcoHttpInvoke', 'stack:UpdateStack', 'remove:ArcoHttpCloudFrontUrl-E123', 'remove:ArcoHttpCloudFrontInvoke-E123'], $this->only('url:', 'add:', 'remove:', 'stack:'), 'public again, then the behaviors go, then the CloudFront statements');
         self::assertStringNotContainsString('http-status', $this->templates[self::STACK]);
         self::assertSame(['NONE', ['ArcoHttpUrl', 'ArcoHttpInvoke']], [$this->functions[self::STATUS]['auth'], $this->functions[self::STATUS]['sids']]);
+        self::assertContains('deploy.http_unlinked', $this->steps);
     }
 
     public function test_a_removed_via_domain_function_is_deleted_after_the_stack(): void
@@ -332,6 +333,7 @@ final class HttpViaDomainDeployTest extends TestCase
         $this->syncHttp($config, ['status' => '8']);
 
         self::assertSame(['NONE', ['ArcoHttpUrl', 'ArcoHttpInvoke']], [$this->functions[self::STATUS]['auth'], $this->functions[self::STATUS]['sids']]);
+        self::assertSame(['deploy.http_unlinked'], array_values(array_intersect($this->steps, ['deploy.http_unlinked'])), 'reported once, with the statements gone');
     }
 
     public function test_linking_inside_the_distribution_callback_and_the_reconcile_are_reported(): void

@@ -247,11 +247,11 @@ final class HttpConfigTest extends TestCase
 
     public function test_via_domain_routes_must_fit_the_behavior_quota(): void
     {
-        $exact = array_map(fn (int $i): string => "/e$i", range(1, 12)); // 24 patterns
+        $exact = array_map(fn (int $i): string => "/e$i", range(1, 37)); // 74 patterns
         $fits = self::base()->domain('shop.example.com')->http('a', routes: [...$exact, '/p/*'], via: 'domain');
         self::assertNotContains('config.http_via_domain_too_many_routes', self::keys($fits));
         $over = self::base()->domain('shop.example.com')->http('a', routes: [...$exact, '/p/*', '/q/*'], via: 'domain');
-        self::assertContains(['key' => 'config.http_via_domain_too_many_routes', 'params' => ['count' => 26, 'max' => 25]], self::errors($over));
+        self::assertContains(['key' => 'config.http_via_domain_too_many_routes', 'params' => ['count' => 76, 'max' => 75]], self::errors($over));
         $urlOnly = self::base()->domain('shop.example.com')->http('a', routes: [...$exact, '/p/*', '/q/*']);
         self::assertNotContains('config.http_via_domain_too_many_routes', self::keys($urlOnly));
     }

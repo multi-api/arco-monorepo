@@ -114,7 +114,7 @@ rules and `adopt` are in [Config layer](config-layer.md).
 | `permissions(array)` | `[]` | Extra IAM statements for the managed execution role (below) |
 | `exclude(array)` / `include(array)` | preset rules | Packaging globs (below) |
 | `domain(string\|array)` | none | Custom domains served through CloudFront (below); lowercase hostnames, no wildcards, at most 10 |
-| `http(name, routes: [...], timeout: ?int, memory: ?int, maxInstances: ?int, via: ?string)` | none | A plain Lambda function with its own public Function URL that serves only the listed routes (`via: 'domain'` serves it only through the environment's `domain()`; needs `domain()`, at most 25 CloudFront path patterns in all: an exact route takes two, a prefix one; routes limited to CloudFront's path characters, no `/*`) of the app (see [HTTP functions](#http-functions)); Laravel apps only; `http(name, false)` drops an app-level entry from an environment |
+| `http(name, routes: [...], timeout: ?int, memory: ?int, maxInstances: ?int, via: ?string)` | none | A plain Lambda function with its own public Function URL that serves only the listed routes (`via: 'domain'` serves it only through the environment's `domain()`; needs `domain()`, at most 75 CloudFront path patterns in all: an exact route takes two, a prefix one; routes limited to CloudFront's path characters, no `/*`) of the app (see [HTTP functions](#http-functions)); Laravel apps only; `http(name, false)` drops an app-level entry from an environment |
 | `tenantDomains(string $target)` | none | Declare a routing hostname for customer domains; needs `domain()`; experimental (see [Tenant domain routing](#tenant-domain-routing)) |
 | `dns(string\|false $dns)` | Route 53 in the deploy account | `dns('profile')`: Route 53 in the account of that AWS profile; `dns('cloudflare')`: Cloudflare (see [Cloudflare](#cloudflare)), so a profile named `cloudflare` cannot be used here; `dns(false)`: DNS is elsewhere, Arco prints the records |
 | `deployCommands(array)` | `[]` | Commands run on the console function during every deploy, before traffic moves; an environment's list replaces the app's |
@@ -1371,7 +1371,7 @@ to you does not send the header described below.
   characters (`config.http_route_invalid` otherwise). Two functions with `via: 'domain'` may not serve overlapping
   routes (`config.http_route_taken`), and a route may not overlap a path the framework preset caches, such as
   `/build/*` (`config.http_route_cached`).
-- **At most 25 CloudFront behaviors** per distribution in total, counting the cached paths (`config.http_via_domain_too_many_routes`):
+- **At most 75 CloudFront behaviors** per distribution in total, counting the cached paths (`config.http_via_domain_too_many_routes`). 75 is CloudFront's default quota for cache behaviors per distribution, which AWS can raise; Arco checks the default:
   an exact route takes two, a prefix route one. Prefer prefixes when the quota is tight.
 - **POST and PUT need `x-amz-content-sha256`.** Lambda requires the SHA-256 of the body, in hex, in that header for a
   request that CloudFront signs for a Function URL. Browsers and webhook providers do not send it, so a body request
