@@ -47,7 +47,8 @@ final class AwsVerifier implements Verifier
         if ($config->web->isEvent()) {
             // Event mode: the API Gateway URL, with the origin secret the web function asks for behind a domain. There
             // is no Web Function init report: the version's boot was already proven by the deploy's pre-check.
-            [$status, $error] = $this->probe($result->url() . $healthPath, null, $result->originSecret === null ? [] : [EventWebFunction::ORIGIN_HEADER => $result->originSecret]);
+            // A just-created HTTP API may answer 404 or 403 from the gateway for a few seconds: those are tried again.
+            [$status, $error] = $this->probe($result->url() . $healthPath, null, $result->originSecret === null ? [] : [EventWebFunction::ORIGIN_HEADER => $result->originSecret], [403, 404]);
             $ok = $status !== null && $status >= 200 && $status < 300;
             return new VerificationResult($ok, $status, $error, null, null, null, $ok ? [] : $this->tail($this->group($config), null, $sinceMs));
         }
@@ -128,9 +129,10 @@ final class AwsVerifier implements Verifier
     /**
      * @param string|null $signFor the endpoint's region when the request must be SigV4-signed
      * @param array<string, string> $headers sent with each attempt
+     * @param list<int> $retryStatuses statuses below 500 that are tried again like a 5xx
      * @return array{0: ?int, 1: ?string}
      */
-    private function probe(string $url, ?string $signFor = null, array $headers = []): array
+    private function probe(string $url, ?string $signFor = null, array $headers = [], array $retryStatuses = []): array
     {
         $options = ['http_errors' => false, 'allow_redirects' => false, 'timeout' => 30, 'version' => '1.1'];
         if ($headers !== []) {
@@ -146,7 +148,7 @@ final class AwsVerifier implements Verifier
                     $signer = $this->signer ?? throw new \LogicException('A domain() environment is verified with a signed probe: AwsVerifier needs an EndpointSigner.');
                     $status = $this->http->send($signer->sign(new Request('GET', $url), $signFor), $options)->getStatusCode();
                 }
-                if ($status < 500) {
+                if ($status < 500 && ! in_array($status, $retryStatuses, true)) {
                     return [$status, null];
                 }
                 $last = [$status, null];

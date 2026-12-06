@@ -139,13 +139,8 @@ final class RemoveCommand extends ArcoCommand
             $resources = $this->taggedResources($deployer, $config);
             $toDelete = is_array($resources) && array_filter($resources, static fn (array $resource): bool => ! $resource['retained']) !== [];
             // Function mode, with event web mode's resources listed but not its web function (a remove of them stopped
-            // half way after web() changed): remove finds them by that function, so it would leave them. Refused first.
-            if (is_array($resources) && ! $config->web->isEvent()) {
-                $left = self::eventWebLeftovers($resources, $config);
-                if ($left !== []) {
-                    throw DeployException::make('remove.event_web_leftovers', ['resources' => implode(', ', $left)]);
-                }
-            }
+            // half way after web() changed): the deployer removes them too.
+            $eventWebSeen = is_array($resources) && ! $config->web->isEvent() && self::eventWebLeftovers($resources, $config) !== [];
             if ($deployer->describe($config) === null && ! $domainResources && ! $toDelete) {
                 if ($resources instanceof Throwable) {
                     $this->resourcesUnlisted($resources, $io, $stream);
@@ -203,7 +198,7 @@ final class RemoveCommand extends ArcoCommand
                 }
                 // A leftover AWS cannot be checked (e.g. the scheduler rule) is a WARNINGS key: a warning block, not a bullet.
                 $steps?->__invoke($key, $params);
-            }, ! $input->getOption('no-wait-interfaces'), $force);
+            }, ! $input->getOption('no-wait-interfaces'), $force, $eventWebSeen);
             $steps?->finish();
             $io->success($this->t('remove.done', ['function' => $config->functionName()]));
             $stream?->result('removed', $config->app, $config->environment);

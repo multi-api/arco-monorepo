@@ -1003,7 +1003,8 @@ Only when `arco.php` or the config layer has `web('event')` (experimental, see
   control actions included: the assets bucket uses an S3 one) and, on the assets bucket and its objects
   (`arn:aws:s3:::<app>-*-assets-*` and `arn:aws:s3:::<app>-*-assets-*/*`): `s3:ListBucket`, `s3:CreateBucket`,
   `s3:PutBucketTagging`, `s3:GetBucketTagging`, `s3:PutBucketPublicAccessBlock`, `s3:PutEncryptionConfiguration`,
-  `s3:PutBucketPolicy`, `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and for `arco remove` and a switch back to
+  `s3:PutBucketPolicy`, `s3:GetObject`, `s3:PutObject`, `s3:PutObjectAcl` (the uploads send the
+  `bucket-owner-full-control` ACL), `s3:DeleteObject`, and for `arco remove` and a switch back to
   function mode `s3:ListBucketVersions`, `s3:DeleteObjectVersion` and `s3:DeleteBucket`. The bucket name holds the
   account id (`sts:GetCallerIdentity`, already in the minimal list)
 - **Switching** from function mode with `domain()` waits for the distribution (`cloudfront:GetDistribution`) and
@@ -1013,7 +1014,8 @@ Only when `arco.php` or the config layer has `web('event')` (experimental, see
 `arco remove` uses the reads and deletes above (`apigateway:GET` and `apigateway:DELETE`, the EventBridge reads,
 `events:RemoveTargets` and `events:DeleteRule`, `lambda:GetFunctionConfiguration`, `lambda:ListTags`,
 `lambda:DeleteFunction`, `lambda:RemovePermission`, and the S3 ones), also for a function-mode environment that event
-mode left resources in. `arco info` reads `lambda:GetFunctionConfiguration` and `lambda:GetAlias` on the function and
+mode left resources in. `arco remove` of an event-mode environment reads the assets bucket (`s3:ListBucket`,
+`s3:GetBucketTagging`) even without `domain()`, so it needs those two. `arco info` reads `lambda:GetFunctionConfiguration` and `lambda:GetAlias` on the function and
 `apigateway:GET`; `arco info --resources` reads `apigateway:GET` in event mode and `lambda:GetWebFunctionEndpoint` in
 function mode (in the minimal `lambda:*WebFunction*`).
 

@@ -619,8 +619,9 @@ final class AwsDeployer implements Deployer
         $liveConnector = $this->liveConnectors[$function] ?? null;
         // vpc() left arco.php (or a removal deploy failed its verification): this deploy takes everything out of
         // the VPC, whoever owns the connector. prune() removes Arco's connector once the new revision is verified.
-        $outOfVpc = $liveConnector !== null && $config->vpc === null;
-        $leftover = $outOfVpc && $this->ownConnector($config, $liveConnector, 'deploy.', $step);
+        // Event mode pins no connector: its classic functions are in the VPC themselves, which the web function tells.
+        $outOfVpc = $config->vpc === null && ($liveConnector !== null || ($event && RevisionFactory::servesNetworkConnectors() && $this->eventWebFunction()->inVpc($config)));
+        $leftover = $liveConnector !== null && $outOfVpc && $this->ownConnector($config, $liveConnector, 'deploy.', $step);
         $roleCreated = false;
         if ($config->role !== null) {
             $roleArn = $config->role;
@@ -1099,18 +1100,21 @@ final class AwsDeployer implements Deployer
             $this->eventWebFunction()->function()->point($name, $previous);
             return;
         }
-        if (isset($this->createdApis[$name])) {
-            $this->webGateway($config)->delete($config);
-            unset($this->createdApis[$name]);
-            $step('deploy.web_api_removed', ['function' => $name]);
-        }
-        // No live alias before this deploy: none after it either, so the next deploy is a first deploy again and never
-        // rolls back to this unverified version.
         try {
-            $this->aws->lambda()->deleteAlias(['FunctionName' => $name, 'Name' => LambdaFunction::ALIAS]);
-        } catch (\Aws\Lambda\Exception\LambdaException $e) {
-            if ($e->getAwsErrorCode() !== 'ResourceNotFoundException') {
-                throw $e;
+            if (isset($this->createdApis[$name])) {
+                $this->webGateway($config)->delete($config);
+                unset($this->createdApis[$name]);
+                $step('deploy.web_api_removed', ['function' => $name]);
+            }
+        } finally {
+            // No live alias before this deploy: none after it either, so the next deploy is a first deploy again and
+            // never rolls back to this unverified version, even when the API could not be deleted.
+            try {
+                $this->aws->lambda()->deleteAlias(['FunctionName' => $name, 'Name' => LambdaFunction::ALIAS]);
+            } catch (\Aws\Lambda\Exception\LambdaException $e) {
+                if ($e->getAwsErrorCode() !== 'ResourceNotFoundException') {
+                    throw $e;
+                }
             }
         }
     }
@@ -2096,7 +2100,7 @@ final class AwsDeployer implements Deployer
         ));
     }
 
-    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false): void
+    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false, bool $eventWebSeen = false): void
     {
         $step = $onStep ?? static function (string $key, array $params = []): void {};
         ['queues' => $queues, 'http' => $http, 'eventWeb' => $eventWebLeft] = $this->functionsToRemove($config, $step);
@@ -2105,8 +2109,9 @@ final class AwsDeployer implements Deployer
         $eventWeb = null;
         // Event web mode's resources go whatever web() says: an environment switched in arco.php without a deploy
         // still has them, and remove removes the whole environment. In function mode, the web function the tags
-        // list is the sign (the switch's clean-up deletes it last), so no extra call is made without it.
-        $web = $this->checkRemoval($config, $queues, $http, $executionRole, $eventWeb, $config->web->isEvent() || $eventWebLeft);
+        // list is the sign (the switch's clean-up deletes it last), or the leftovers the caller saw in the tag listing
+        // when that function is already gone; no extra call is made without either.
+        $web = $this->checkRemoval($config, $queues, $http, $executionRole, $eventWeb, $config->web->isEvent() || $eventWebLeft || $eventWebSeen);
         $webExists = $web !== null;
         // Read with the ownership check, while the Web Function still carries it; released once the functions are gone.
         // With the Web Function gone (a remove stopped half way), the endpoints carrying the environment's usage tag.

@@ -272,10 +272,14 @@ final class FakeEventAws
                     'State' => 'Active',
                     'LastUpdateStatus' => 'Successful',
                     'Environment' => ['Variables' => $function['environment']],
+                    'VpcConfig' => ['SubnetIds' => $function['subnets'] ?? [], 'SecurityGroupIds' => []],
                 ]);
             case 'UpdateFunctionConfiguration':
                 if (isset($params['Environment']['Variables'])) {
                     $function['environment'] = $params['Environment']['Variables'];
+                }
+                if (isset($params['VpcConfig'])) {
+                    $function['subnets'] = $params['VpcConfig']['SubnetIds'];
                 }
                 return new Result([]);
             case 'PublishVersion':

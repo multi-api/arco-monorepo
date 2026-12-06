@@ -33,6 +33,16 @@ final class EventWebFunctionTest extends TestCase
         );
     }
 
+    public function test_user_variables_never_override_the_ones_arco_sets(): void
+    {
+        $environment = EventWebFunction::environment($this->config(timeout: 25), ['ARCO_WEB_MODE' => 'function', 'ARCO_ORIGIN_SECRET' => 'mine', 'ARCO_TIMEOUT' => '1', 'APP_ENV' => 'x'], 's3cret');
+
+        self::assertSame('event', $environment['ARCO_WEB_MODE']);
+        self::assertSame('s3cret', $environment['ARCO_ORIGIN_SECRET']);
+        self::assertSame('25', $environment['ARCO_TIMEOUT']);
+        self::assertSame('x', $environment['APP_ENV']);
+    }
+
     public function test_origin_secret_kept_across_deploys(): void
     {
         $this->aws->handler->append(new Result(['Environment' => ['Variables' => ['ARCO_ORIGIN_SECRET' => 'kept', 'A' => '1']]]));

@@ -1712,8 +1712,8 @@ as usual, the CloudFront stack, the DNS records and the rest. Queues, buckets of
 named like the assets bucket but without the `arco:managed=web-assets` tag is not the assets bucket and is kept. The
 bucket errors are `remove.web_assets_not_owned` and `remove.web_assets_remove_stuck` (`{bucket}`; an object lock or a
 policy that denies deletes). When event mode left resources but `arco.php` now says `web('function')` and the function
-is already gone, `remove` stops with `remove.event_web_leftovers` (`{resources}`): set `web('event')` and run
-`arco remove` again, or deploy once.
+is already gone (a remove that stopped half way), `remove` still finds the API, the rule and the bucket by their tags
+and deletes them.
 
 ### Switching web modes
 

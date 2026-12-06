@@ -1917,6 +1917,21 @@ final class DeployPipelineTest extends TestCase
         self::assertContains('deploy.web_api_removed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
     }
 
+    public function test_event_mode_a_failed_undo_is_a_warning_and_the_verification_failure_stays(): void
+    {
+        foreach ([null, '6'] as $previous) {
+            $deployer = new FakeDeployer($previous, consoleVersion: '1');
+            $deployer->rollbackError = new \RuntimeException('no delete');
+            $steps = [];
+
+            $outcome = $this->pipeline()->deploy($this->eventConfig(domains: false), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(false), function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+            self::assertFalse($outcome->verification->ok);
+            self::assertFalse($outcome->rolledBack);
+            self::assertContains(['deploy.web_undo_failed', ['function' => 'shop-production-web', 'error' => 'no delete']], $steps);
+        }
+    }
+
     public function test_event_mode_a_failed_deploy_puts_the_previous_version_back(): void
     {
         $deployer = new FakeDeployer('6', consoleVersion: '7');

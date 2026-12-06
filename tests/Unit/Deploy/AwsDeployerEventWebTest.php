@@ -335,6 +335,37 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertNull($next->previousRevisionId, 'the next deploy is a first deploy again');
     }
 
+    public function test_event_without_vpc_takes_a_web_function_that_is_in_one_out_of_it(): void
+    {
+        $aws = new FakeEventAws();
+        self::existingWeb($aws, live: 3);
+        $aws->functions[self::WEB]['subnets'] = ['subnet-1'];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config();
+
+        $deployer->release($config, $this->prepare($deployer, $config), $this->step());
+
+        self::assertSame([], $aws->functions[self::WEB]['subnets'], 'the update sent an empty VpcConfig');
+    }
+
+    public function test_event_first_deploy_undo_deletes_the_alias_even_when_the_api_cannot_be_deleted(): void
+    {
+        $aws = new FakeEventAws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config();
+        $deployer->release($config, $this->prepare($deployer, $config), $this->step());
+        $aws->failures['DeleteApi'] = AwsMocks::error(\Aws\ApiGatewayV2\Exception\ApiGatewayV2Exception::class, 'DeleteApi', 'AccessDeniedException', 403, 'no delete');
+
+        try {
+            $deployer->rollback($config, null);
+            self::fail('the API error is reported');
+        } catch (\Aws\ApiGatewayV2\Exception\ApiGatewayV2Exception $e) {
+            self::assertSame('no delete', $e->getAwsErrorMessage());
+        }
+
+        self::assertNull($aws->functions[self::WEB]['alias'], 'no live alias on the unverified version');
+    }
+
     public function test_event_rollback_without_previous_keeps_an_api_this_deploy_did_not_create(): void
     {
         $aws = new FakeEventAws();
@@ -1191,6 +1222,20 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertNull($deployer->describe($this->config()), 'the web function is gone');
         $deployer->remove($this->config(), $this->step());
 
+        self::assertSame([], $aws->buckets);
+        self::assertContains(['remove.step_web', ['name' => self::BUCKET]], $this->steps);
+    }
+
+    public function test_function_mode_rerun_with_the_leftovers_seen_finishes_the_job_without_the_web_function(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->buckets[self::BUCKET] = ['tags' => self::OURS + ['arco:managed' => 'web-assets'], 'objects' => ['build/app.js' => 'js'], 'policy' => null];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove(self::functionConfig(false), $this->step());
+        self::assertNotSame([], $aws->buckets, 'unseen, nothing of event mode is read');
+
+        $deployer->remove(self::functionConfig(false), $this->step(), eventWebSeen: true);
         self::assertSame([], $aws->buckets);
         self::assertContains(['remove.step_web', ['name' => self::BUCKET]], $this->steps);
     }

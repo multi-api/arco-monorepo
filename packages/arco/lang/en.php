@@ -711,7 +711,6 @@ return [
     'remove.step_console' => 'Deleting console function {function}',
     'remove.step_function' => 'Deleting Web Function {function}',
     'remove.step_web' => 'Deleting {name} (event web mode)',
-    'remove.event_web_leftovers' => 'Event web mode left resources in AWS ({resources}), but arco.php sets the web to function mode, and arco remove finds them only by the event web function, which is already gone. Nothing was deleted. Set web(\'event\') in arco.php and run arco remove again, or deploy once to finish the switch.',
     'remove.web_assets_not_owned' => 'Bucket {bucket} is not managed by Arco for this app and environment: it holds no Arco web assets tag for them, or it belongs to another account. It was not deleted, nor was anything after it. Delete it yourself if it is no longer needed, then run arco remove again.',
     'remove.web_assets_remove_stuck' => 'Could not empty bucket {bucket}: some objects are still there after being deleted. Check the bucket for object locks or a policy that denies deletes, then run arco remove again.',
     'remove.step_vpc_interfaces' => 'Waiting for Lambda to delete the VPC network interfaces of {functions} before the execution role goes (usually a few minutes, up to about 20)',

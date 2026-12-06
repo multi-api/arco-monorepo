@@ -527,22 +527,38 @@ final class DeployPipeline
             } catch (Throwable $e) {
                 // Traffic already moved to an unverified revision: put it back before failing. The
                 // console's live alias has not moved yet, so it needs no rollback.
-                if ($result->previousRevisionId !== null) {
-                    $onStep('deploy.rolling_back', ['revision' => $result->previousRevisionId]);
-                    $deployer->rollback($config, $result->previousRevisionId);
-                } elseif ($config->web->isEvent()) {
-                    $this->removeFirstApi($config, $deployer, $onStep);
+                // In event mode a failed undo is a warning: the verification error is the one to report.
+                try {
+                    if ($result->previousRevisionId !== null) {
+                        $onStep('deploy.rolling_back', ['revision' => $result->previousRevisionId]);
+                        $deployer->rollback($config, $result->previousRevisionId);
+                    } elseif ($config->web->isEvent()) {
+                        $this->removeFirstApi($config, $deployer, $onStep);
+                    }
+                } catch (Throwable $undo) {
+                    if (! $config->web->isEvent()) {
+                        throw $undo;
+                    }
+                    $onStep('deploy.web_undo_failed', ['function' => $config->webFunctionName(), 'error' => self::errorMessage($undo)]);
                 }
                 throw $e;
             }
 
             $rolledBack = false;
-            if (! $verification->ok && $result->previousRevisionId !== null) {
-                $onStep('deploy.rolling_back', ['revision' => $result->previousRevisionId]);
-                $deployer->rollback($config, $result->previousRevisionId);
-                $rolledBack = true;
-            } elseif (! $verification->ok && $config->web->isEvent()) {
-                $this->removeFirstApi($config, $deployer, $onStep);
+            try {
+                if (! $verification->ok && $result->previousRevisionId !== null) {
+                    $onStep('deploy.rolling_back', ['revision' => $result->previousRevisionId]);
+                    $deployer->rollback($config, $result->previousRevisionId);
+                    $rolledBack = true;
+                } elseif (! $verification->ok && $config->web->isEvent()) {
+                    $this->removeFirstApi($config, $deployer, $onStep);
+                }
+            } catch (Throwable $undo) {
+                if (! $config->web->isEvent()) {
+                    throw $undo;
+                }
+                // The failed verification is still reported (the outcome says it was not rolled back).
+                $onStep('deploy.web_undo_failed', ['function' => $config->webFunctionName(), 'error' => self::errorMessage($undo)]);
             }
             // `arco command` and tinker follow the live alias: it moves only to a version whose web revision works.
             $consoleActivated = false;

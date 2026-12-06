@@ -41,7 +41,7 @@ the local end-to-end suite deploys it on Floci (the function, its check, the API
   warnings: `deploy.web_warm_failed`, `deploy.web_api_removed`, `deploy.web_undo_failed`,
   `deploy.web_assets_prune_failed`, `deploy.web_url_changed`, `deploy.web_switch_failed`, `deploy.web_switch_kept`,
   `deploy.web_switch_skipped`, `deploy.web_switch_unchecked`, `deploy.web_switch_stack_unreadable`. Remove:
-  `remove.step_web`, `remove.event_web_leftovers`, `remove.web_assets_not_owned`, `remove.web_assets_remove_stuck`.
+  `remove.step_web`, `remove.web_assets_not_owned`, `remove.web_assets_remove_stuck`.
   Info: `info.web`, `info.web_event`, `info.web_warm_every`, `info.web_warm_off`.
 - **Added: `multiapi/arco-laravel`** HTTP loop pieces for event mode: a trusted-proxy mode of the request translator,
   gzip of text bodies over 1 KB, the request attribute `arco.request_context` (the event's `requestContext`), a

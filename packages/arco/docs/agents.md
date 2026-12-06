@@ -877,7 +877,6 @@ not. The most common ones:
 | `deploy.web_name_taken` | A Web Function named `<app>-<env>-web` (not another environment's) blocks event mode's function; refused even with `--force` | Ask the user to delete it if unused, or rename the app or environment |
 | `deploy.web_assets_not_owned`, `remove.web_assets_not_owned` | The assets bucket name exists without this environment's `arco:managed=web-assets` tags, or in another account | Rename the app or environment, or the user removes that bucket. Never delete it yourself |
 | `deploy.web_switch_domain_left` | Switching to event mode while `domain()` left `arco.php` but its stack still serves the Web Function | Deploy the switch with `domain()` still set, or keep `web('function')` until `arco remove` deletes the stack |
-| `remove.event_web_leftovers` | Event mode left an API, rule or bucket, `arco.php` says `web('function')`, and the event function is gone | Set `web('event')` and run `arco remove` again, or deploy once |
 | `deploy.network_foreign` | A network connector named `<app>-<env>` with another operator role (refused even with `--force`) | Remove or rename it, or change the app/environment name |
 
 ### Build and package

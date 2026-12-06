@@ -45,10 +45,14 @@ final class EventWebFunction
      */
     public static function environment(AppConfig $config, array $variables, ?string $originSecret): array
     {
-        return $variables
-            + ['ARCO_WEB_MODE' => 'event', 'ARCO_TIMEOUT' => (string) $config->timeout]
-            + ($originSecret !== null && $originSecret !== '' ? ['ARCO_ORIGIN_SECRET' => $originSecret] : [])
-            + ($config->web->requestsPerProcess !== null ? ['ARCO_REQUESTS_PER_PROCESS' => (string) $config->web->requestsPerProcess] : []);
+        // Arco's own variables come last: a user variable of the same name must not turn the loop or the origin check off.
+        return [
+            ...$variables,
+            'ARCO_WEB_MODE' => 'event',
+            'ARCO_TIMEOUT' => (string) $config->timeout,
+            ...($originSecret !== null && $originSecret !== '' ? ['ARCO_ORIGIN_SECRET' => $originSecret] : []),
+            ...($config->web->requestsPerProcess !== null ? ['ARCO_REQUESTS_PER_PROCESS' => (string) $config->web->requestsPerProcess] : []),
+        ];
     }
 
     /**
@@ -71,6 +75,24 @@ final class EventWebFunction
         $variables = is_array($current['Environment'] ?? null) ? ($current['Environment']['Variables'] ?? null) : null;
         $secret = is_array($variables) ? Aws::string($variables['ARCO_ORIGIN_SECRET'] ?? null) : null;
         return $secret !== null && $secret !== '' ? $secret : bin2hex(random_bytes(32));
+    }
+
+    /**
+     * Whether the deployed web function is in a VPC: a deploy without vpc() must then take its functions out of it
+     * (an update without VpcConfig leaves them there). False for a function that does not exist or cannot be read.
+     */
+    public function inVpc(AppConfig $config): bool
+    {
+        try {
+            $current = Aws::call($this->lambda, 'GetFunctionConfiguration', ['FunctionName' => $config->webFunctionName()]);
+        } catch (LambdaException $e) {
+            if (in_array($e->getAwsErrorCode(), ['ResourceNotFoundException', 'AccessDeniedException'], true)) {
+                return false;
+            }
+            throw $e;
+        }
+        $vpc = is_array($current['VpcConfig'] ?? null) ? $current['VpcConfig'] : [];
+        return is_array($vpc['SubnetIds'] ?? null) && $vpc['SubnetIds'] !== [];
     }
 
     /**

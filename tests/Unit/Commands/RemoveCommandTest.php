@@ -656,7 +656,7 @@ final class RemoveCommandTest extends TestCase
         $project->restore();
     }
 
-    public function test_function_mode_refuses_event_leftovers_without_their_web_function(): void
+    public function test_function_mode_removes_event_leftovers_without_their_web_function(): void
     {
         $project = new ProjectFixture(ProjectFixture::standardConfig());
         $deployer = new FakeDeployer();
@@ -669,18 +669,21 @@ final class RemoveCommandTest extends TestCase
 
         $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);
 
-        self::assertSame(1, $tester->getStatusCode());
-        $display = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
-        self::assertStringContainsString('apigateway:apis a1b2c3, s3 shop-staging-assets-111111111111', $display);
-        self::assertStringContainsString("Set web('event') in arco.php", $display);
-        self::assertNotContains('remove', $deployer->calls, 'refused before any change');
+        self::assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        self::assertContains('remove', $deployer->calls);
+        self::assertTrue($deployer->removeEventWebSeen, 'the deployer is told about the leftovers the listing showed');
 
-        // With the web function listed, AwsDeployer::remove() deletes them all: no refusal.
-        $deployer->tagged[] = ['type' => 'lambda:function', 'name' => 'shop-staging-web', 'arn' => 'arn:aws:lambda:us-east-1:111111111111:function:shop-staging-web', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null];
+        // With the web function listed, the deployer finds them by it: nothing extra to say.
+        $deployer = new FakeDeployer();
+        $deployer->tagged = [
+            ...$deployer->tagged,
+            ['type' => 'lambda:function', 'name' => 'shop-staging-web', 'arn' => 'arn:aws:lambda:us-east-1:111111111111:function:shop-staging-web', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
+            ['type' => 'apigateway:apis', 'name' => 'a1b2c3', 'arn' => 'arn:aws:apigateway:us-east-1::/apis/a1b2c3', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
+        ];
         $tester = $project->tester($this->command($deployer));
         $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);
         self::assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
-        self::assertContains('remove', $deployer->calls);
+        self::assertFalse($deployer->removeEventWebSeen);
         $project->restore();
     }
 

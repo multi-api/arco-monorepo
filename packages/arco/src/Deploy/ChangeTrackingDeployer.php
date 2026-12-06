@@ -124,10 +124,10 @@ final class ChangeTrackingDeployer implements Deployer
         return $this->inner->hasDomainResources($config);
     }
 
-    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false): void
+    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false, bool $eventWebSeen = false): void
     {
         $this->change();
-        $this->inner->remove($config, $onStep, $waitInterfaces, $forceTenants);
+        $this->inner->remove($config, $onStep, $waitInterfaces, $forceTenants, $eventWebSeen);
     }
 
     public function tenantDomainsStatus(AppConfig $config): ?array

@@ -149,9 +149,14 @@ final class FakeDeployer implements Deployer
     /** event mode: whether rollback() without a previous version finds an API this deploy created (and deletes it) */
     public bool $apiCreated = true;
 
+    public ?\Throwable $rollbackError = null;
+
     public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = [], ?callable $onStep = null): void
     {
         $this->calls[] = 'rollback:' . ($revisionId ?? 'none') . ($consoleVersion === null ? '' : ":console=$consoleVersion");
+        if ($this->rollbackError !== null) {
+            throw $this->rollbackError;
+        }
         // Like AwsDeployer: the step only when the API was deleted.
         if ($revisionId === null && $config->web->isEvent() && $this->apiCreated && $onStep !== null) {
             $onStep('deploy.web_api_removed', ['function' => $config->webFunctionName()]);
@@ -243,12 +248,15 @@ final class FakeDeployer implements Deployer
         }
     }
 
+    public bool $removeEventWebSeen = false;
+
     public function hasDomainResources(AppConfig $config): bool { return $this->domainResources; }
-    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false): void
+    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false, bool $eventWebSeen = false): void
     {
         $this->calls[] = 'remove';
         $this->removeWaitedInterfaces = $waitInterfaces;
         $this->removeForcedTenants = $forceTenants;
+        $this->removeEventWebSeen = $eventWebSeen;
         foreach ($this->removeSteps as [$key, $params]) {
             $onStep !== null && $onStep($key, $params);
         }

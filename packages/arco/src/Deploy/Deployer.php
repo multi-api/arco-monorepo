@@ -165,8 +165,10 @@ interface Deployer
      *
      * @param (callable(string, array<string, string|int>): void)|null $onStep
      * @param bool $forceTenants the user explicitly authorized deleting the customer domains of the environment
+     * @param bool $eventWebSeen event web mode's API, rule or bucket are listed by tag although arco.php says function
+     *     mode and the event web function is gone (a remove of them stopped half way): they are removed too
      */
-    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false): void;
+    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false, bool $eventWebSeen = false): void;
 
     /**
      * The tenant domains of the environment (arco info): null without an owned tenant stack, or when it cannot be

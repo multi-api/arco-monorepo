@@ -469,6 +469,19 @@ final class AwsVerifierTest extends TestCase
         self::assertSame([], $this->steps);
     }
 
+    public function test_event_probe_tries_a_gateway_404_and_403_again(): void
+    {
+        $group = new FakeLogGroup(self::T0 + 10);
+        $verifier = new AwsVerifier($group->client(), new Client(['handler' => HandlerStack::create(new HttpMock([new Response(404), new Response(403), new Response(200)]))]), $group);
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production')->toArray(), 'production');
+        $result = new DeployResult('abc123.execute-api.us-east-1.amazonaws.com', '7', null, 'bucket', 'key');
+
+        $verification = $verifier->verify($config, $result, '/up', self::T0 * 1000);
+
+        self::assertTrue($verification->ok);
+        self::assertSame(200, $verification->httpStatus);
+    }
+
     public function test_event_probe_without_secret_sends_no_header_and_a_failure_tails_the_function_group(): void
     {
         $group = new FakeLogGroup(self::T0 + 10);
