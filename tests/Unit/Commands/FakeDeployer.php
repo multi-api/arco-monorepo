@@ -122,6 +122,11 @@ final class FakeDeployer implements Deployer
         if ($this->releaseError !== null) {
             throw $this->releaseError;
         }
+        if ($config->web->isEvent()) {
+            // Event mode: the HTTP API serves the classic web function.
+            return new DeployResult('a1b2c3.execute-api.us-east-1.amazonaws.com', $prepared->revisionId, $prepared->previousRevisionId, $prepared->bucket, $prepared->key, [], $prepared->consoleVersion, $prepared->previousConsoleVersion, $prepared->workerVersions, $prepared->httpVersions,
+                web: ['mode' => 'event', 'function' => $config->webFunctionName(), 'url' => 'https://a1b2c3.execute-api.us-east-1.amazonaws.com']);
+        }
         return new DeployResult('abc.on.aws', $prepared->revisionId, $prepared->previousRevisionId, $prepared->bucket, $prepared->key, [], $prepared->consoleVersion, $prepared->previousConsoleVersion, $prepared->workerVersions, $prepared->httpVersions);
     }
 
@@ -141,9 +146,21 @@ final class FakeDeployer implements Deployer
         }
     }
 
-    public function rollback(AppConfig $config, string $revisionId, ?string $consoleVersion = null, array $workerVersions = []): void
+    /** event mode: whether rollback() without a previous version finds an API this deploy created (and deletes it) */
+    public bool $apiCreated = true;
+
+    public ?\Throwable $rollbackError = null;
+
+    public function rollback(AppConfig $config, ?string $revisionId, ?string $consoleVersion = null, array $workerVersions = [], ?callable $onStep = null): void
     {
-        $this->calls[] = "rollback:$revisionId" . ($consoleVersion === null ? '' : ":console=$consoleVersion");
+        $this->calls[] = 'rollback:' . ($revisionId ?? 'none') . ($consoleVersion === null ? '' : ":console=$consoleVersion");
+        if ($this->rollbackError !== null) {
+            throw $this->rollbackError;
+        }
+        // Like AwsDeployer: the step only when the API was deleted.
+        if ($revisionId === null && $config->web->isEvent() && $this->apiCreated && $onStep !== null) {
+            $onStep('deploy.web_api_removed', ['function' => $config->webFunctionName()]);
+        }
     }
 
     public function syncWorkers(AppConfig $config, array $workerVersions, \Closure $onStep): void
@@ -189,12 +206,57 @@ final class FakeDeployer implements Deployer
         return $result->withDomains($config->domains);
     }
 
+    /** thrown by uploadAssets() */
+    public ?\Throwable $assetsError = null;
+    /** the console package uploadAssets() got */
+    public ?ConsoleArtifacts $assetsConsole = null;
+    public function uploadAssets(AppConfig $config, ?ConsoleArtifacts $console, \Closure $onStep): void
+    {
+        $this->calls[] = 'assets';
+        $this->assetsConsole = $console;
+        if ($this->assetsError !== null) {
+            throw $this->assetsError;
+        }
+    }
+
+    /** thrown by switchWeb() */
+    public ?\Throwable $switchError = null;
+    /** how many times switchWeb() ran (recorded in $calls in event mode only, like warm()) */
+    public int $switchLookups = 0;
+    public function switchWeb(AppConfig $config, DeployResult $result, \Closure $onStep): void
+    {
+        $this->switchLookups++;
+        if ($config->web->isEvent()) {
+            $this->calls[] = 'switch';
+        }
+        if ($this->switchError !== null) {
+            throw $this->switchError;
+        }
+    }
+
+    /** thrown by warm(), e.g. AWS refusing events:PutRule */
+    public ?\Throwable $warmError = null;
+    public function warm(AppConfig $config, DeployResult $result, \Closure $onStep): void
+    {
+        // Like AwsDeployer: nothing happens in function mode.
+        if (! $config->web->isEvent()) {
+            return;
+        }
+        $this->calls[] = 'warm';
+        if ($this->warmError !== null) {
+            throw $this->warmError;
+        }
+    }
+
+    public bool $removeEventWebSeen = false;
+
     public function hasDomainResources(AppConfig $config): bool { return $this->domainResources; }
-    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false): void
+    public function remove(AppConfig $config, ?callable $onStep = null, bool $waitInterfaces = true, bool $forceTenants = false, bool $eventWebSeen = false): void
     {
         $this->calls[] = 'remove';
         $this->removeWaitedInterfaces = $waitInterfaces;
         $this->removeForcedTenants = $forceTenants;
+        $this->removeEventWebSeen = $eventWebSeen;
         foreach ($this->removeSteps as [$key, $params]) {
             $onStep !== null && $onStep($key, $params);
         }
@@ -307,6 +369,15 @@ final class FakeDeployer implements Deployer
     {
         $this->resourcesConfirmed = $confirmed;
         return $this->taggedError !== null ? throw $this->taggedError : $this->tagged;
+    }
+    /** what webUrl() returns */
+    public ?string $webUrl = null;
+    /** thrown by webUrl() */
+    public ?\Throwable $webUrlError = null;
+    public function webUrl(AppConfig $config): ?string
+    {
+        $this->calls[] = 'webUrl';
+        return $this->webUrlError !== null ? throw $this->webUrlError : $this->webUrl;
     }
     public function describe(AppConfig $config): ?AppStatus { $this->calls[] = 'describe'; return $this->describeError !== null ? throw $this->describeError : $this->status; }
 }

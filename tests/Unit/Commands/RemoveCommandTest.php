@@ -67,7 +67,7 @@ final class RemoveCommandTest extends TestCase
         self::assertStringNotContainsString('plain-token', $tester->getDisplay());
         self::assertSame([
             'schema' => 1, 'type' => 'result', 'outcome' => 'removed', 'app' => 'shop', 'environment' => 'production',
-            'revision' => null, 'url' => null, 'domains' => [], 'rolled_back' => false, 'cold_start_ms' => null, 'cold_start_deferred' => null, 'error' => null, 'http' => [],
+            'revision' => null, 'url' => null, 'domains' => [], 'rolled_back' => false, 'cold_start_ms' => null, 'cold_start_deferred' => null, 'error' => null, 'http' => [], 'web' => null,
         ], $lines[count($lines) - 1]);
         self::assertSame('', $tester->getErrorOutput());
         $project->restore();
@@ -620,6 +620,84 @@ final class RemoveCommandTest extends TestCase
         $tester->assertCommandIsSuccessful();
         self::assertStringNotContainsString('aws-secret-key-value', $tester->getDisplay());
         self::assertSame('removed', $lines[count($lines) - 1]['outcome']);
+        $project->restore();
+    }
+
+    public function test_event_environment_is_removed(): void
+    {
+        $project = new ProjectFixture(str_replace(['->concurrency(48)', '->timeout(60)'], ["->concurrency(48)->web('event')", '->timeout(20)'], ProjectFixture::standardConfig()));
+        $deployer = new FakeDeployer(status: new AppStatus('shop-staging-web', 'Active', 'a1b2c3.execute-api.us-east-1.amazonaws.com', '3'));
+        $deployer->removeSteps = [
+            ['remove.step_web', ['name' => 'arco-shop-staging-web-warm']],
+            ['remove.step_web', ['name' => 'shop-staging (HTTP API)']],
+            ['remove.step_web', ['name' => 'shop-staging-web']],
+            ['remove.step_web', ['name' => 'shop-staging-assets-111111111111']],
+        ];
+        $tester = $project->tester($this->command($deployer));
+
+        $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);
+
+        $tester->assertCommandIsSuccessful();
+        self::assertContains('remove', $deployer->calls, 'an event environment is not "nothing to remove"');
+        $display = $tester->getDisplay();
+        self::assertStringContainsString('Deleting shop-staging (HTTP API) (event web mode)', $display);
+        self::assertStringContainsString('Deleting shop-staging-assets-111111111111 (event web mode)', $display);
+
+        $lines = $this->removeJson($tester, ['--env' => 'staging', '--yes' => true]);
+        self::assertNull($lines[count($lines) - 1]['web'], 'a remove has no web to report');
+
+        // Nothing deployed: the message names the event web function.
+        $deployer = new FakeDeployer();
+        $tester = $project->tester($this->command($deployer));
+        $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);
+        $tester->assertCommandIsSuccessful();
+        self::assertStringContainsString('shop-staging-web does not exist', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+        self::assertNotContains('remove', $deployer->calls);
+        $project->restore();
+    }
+
+    public function test_function_mode_removes_event_leftovers_without_their_web_function(): void
+    {
+        $project = new ProjectFixture(ProjectFixture::standardConfig());
+        $deployer = new FakeDeployer();
+        $deployer->tagged = [
+            ['type' => 'apigateway:apis', 'name' => 'a1b2c3', 'arn' => 'arn:aws:apigateway:us-east-1::/apis/a1b2c3', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
+            ['type' => 's3', 'name' => 'shop-staging-assets-111111111111', 'arn' => 'arn:aws:s3:::shop-staging-assets-111111111111', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
+            ['type' => 's3', 'name' => 'shop-staging-uploads', 'arn' => 'arn:aws:s3:::shop-staging-uploads', 'retained' => true, 'relations' => [], 'source' => null, 'options' => null],
+        ];
+        $tester = $project->tester($this->command($deployer));
+
+        $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);
+
+        self::assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        self::assertContains('remove', $deployer->calls);
+        self::assertTrue($deployer->removeEventWebSeen, 'the deployer is told about the leftovers the listing showed');
+
+        // With the web function listed, the deployer finds them by it: nothing extra to say.
+        $deployer = new FakeDeployer();
+        $deployer->tagged = [
+            ...$deployer->tagged,
+            ['type' => 'lambda:function', 'name' => 'shop-staging-web', 'arn' => 'arn:aws:lambda:us-east-1:111111111111:function:shop-staging-web', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
+            ['type' => 'apigateway:apis', 'name' => 'a1b2c3', 'arn' => 'arn:aws:apigateway:us-east-1::/apis/a1b2c3', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
+        ];
+        $tester = $project->tester($this->command($deployer));
+        $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);
+        self::assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        self::assertFalse($deployer->removeEventWebSeen);
+        $project->restore();
+    }
+
+    public function test_event_mode_rerun_with_only_the_assets_bucket_left_removes_it(): void
+    {
+        $project = new ProjectFixture(str_replace(['->concurrency(48)', '->timeout(60)'], ["->concurrency(48)->web('event')", '->timeout(20)'], ProjectFixture::standardConfig()));
+        $deployer = new FakeDeployer();
+        $deployer->tagged = [['type' => 's3', 'name' => 'shop-staging-assets-111111111111', 'arn' => 'arn:aws:s3:::shop-staging-assets-111111111111', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null]];
+        $tester = $project->tester($this->command($deployer));
+
+        $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);
+
+        $tester->assertCommandIsSuccessful();
+        self::assertContains('remove', $deployer->calls, 'describe() is null, but the listed bucket is still to remove');
         $project->restore();
     }
 }

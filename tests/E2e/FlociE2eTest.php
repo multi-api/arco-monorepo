@@ -2,10 +2,17 @@
 
 namespace Multiapi\Arco\Tests\E2e;
 
+use Aws\ApiGatewayV2\ApiGatewayV2Client;
 use Aws\CloudFormation\CloudFormationClient;
 use Aws\DynamoDb\DynamoDbClient;
+use Aws\EventBridge\EventBridgeClient;
+use Aws\EventBridge\Exception\EventBridgeException;
 use Aws\Iam\IamClient;
+use Aws\Lambda\Exception\LambdaException;
+use Aws\Lambda\LambdaClient;
 use Aws\Route53\Route53Client;
+use Multiapi\Arco\Deploy\LambdaChecks;
+use Multiapi\Arco\Deploy\WarmRule;
 use Multiapi\Arco\Tests\Support\TempPaths;
 use PHPUnit\Framework\Attributes\Depends;
 use PHPUnit\Framework\Attributes\Group;
@@ -18,7 +25,8 @@ use Symfony\Component\Process\Process;
  * this suite in Floci's network namespace and removes everything on exit. See docs/maintainers/e2e.md.
  *
  * A check that cannot pass because Floci lacks or breaks a whole feature is skipped with
- * "Known Floci gap: …" and the observed error; Arco gets no Floci-only code path. There are none now.
+ * "Known Floci gap: …" and the observed error; Arco gets no Floci-only code path. One now: API Gateway v2
+ * (test_event_web_mode), see docs/maintainers/e2e.md.
  */
 #[Group('e2e')]
 final class FlociE2eTest extends TestCase
@@ -359,6 +367,181 @@ final class FlociE2eTest extends TestCase
         }
         // Checked once the rest passed, so a failure above is not hidden by this one.
         self::assertStringNotContainsString($marker, $remove->getOutput() . $remove->getErrorOutput(), '[layer] arco remove printed a variable value');
+    }
+
+    /**
+     * ->web('event') in environment floci-event (its own copy of the example, apart from the main deploy): the
+     * classic function <app>-<env>-web, its HTTP API, the warm-up rule; info --json and remove.
+     *
+     * Floci serves API Gateway v2 (control plane, and execute-api requests routed by Host), but hands out
+     * ApiEndpoint https://<id>.execute-api.<region>.amazonaws.com, which does not lead to Floci, so the deploy's
+     * verification of <api url>/up cannot reach it and a first deploy fails there (and removes its API). The
+     * function, its pre-check, the API's creation, the warm-up answer and remove are checked anyway, then the
+     * check is skipped as a known Floci gap. Once a Floci image hands out a reachable URL the deploy passes and
+     * the whole check runs.
+     */
+    public function test_event_web_mode(): void
+    {
+        $env = 'floci-event';
+        $function = 'arco-example-floci-event-web';
+        $dir = self::copyExample();
+        $lambda = new LambdaClient(self::client());
+
+        $began = microtime(true);
+        $deploy = self::arco(['deploy', '--env=' . $env, '--yes', '--no-interaction', '--json'], 1800, $dir);
+        self::report('event deploy', $began, $deploy->isSuccessful() ? 'ok' : 'FAILED');
+        $gap = null;
+        try {
+            $events = self::ndjson($deploy->getOutput());
+            $result = $events === [] ? [] : $events[array_key_last($events)];
+            $context = "\n" . self::tail($deploy->getOutput(), 30) . "\n" . self::tail($deploy->getErrorOutput(), 20);
+            $started = static fn (string $key): array => array_values(array_filter($events, static fn (array $e): bool => $e['type'] === 'step' && ($e['key'] ?? null) === $key));
+
+            // The function was made and published, and its pre-check passed: prepare() moves on to traffic only then.
+            self::assertNotSame([], $started('deploy.step_web_function'), '[event] no deploy.step_web_function step' . $context);
+            foreach (['deploy.web_check_failed', 'deploy.web_check_failed_first'] as $refused) {
+                self::assertNotSame($refused, $result['error']['key'] ?? null, '[event] the pre-check failed' . $context);
+            }
+            self::assertNotSame([], $started('deploy.step_traffic'), '[event] the deploy did not get past the pre-check' . $context);
+            $gateway = $started('deploy.step_web_gateway');
+            self::assertNotSame([], $gateway, '[event] no HTTP API step' . $context);
+            $apiUrl = $gateway[0]['params']['url'] ?? null;
+            self::assertIsString($apiUrl, '[event] the HTTP API step carries no url' . $context);
+
+            // The function itself, invoked directly: its pre-check, /up and the warm-up.
+            $version = self::latestVersion($lambda, $function);
+            $check = self::invokeHttp($lambda, $function, $version, LambdaChecks::CHECK_PATH);
+            self::assertSame(404, $check['statusCode'] ?? null, '[event] /.arco-http-check: ' . json_encode($check));
+            self::assertSame('not-served', $check['headers']['x-arco-http'] ?? null, '[event] /.arco-http-check: ' . json_encode($check));
+            $up = self::invokeHttp($lambda, $function, $version, '/up');
+            self::assertSame(200, $up['statusCode'] ?? null, '[event] /up through the function: ' . E2eHttp::excerpt((string) json_encode($up)));
+            $warm = $lambda->invoke(['FunctionName' => $function, 'Qualifier' => $version, 'Payload' => WarmRule::INPUT]);
+            self::assertArrayNotHasKey('FunctionError', $warm->toArray(), '[event] the warm-up failed: ' . $warm['Payload']);
+            self::assertSame(['arco' => 'warm'], json_decode((string) $warm['Payload'], true), '[event] the warm-up answer');
+
+            if ($deploy->isSuccessful()) {
+                self::assertSame('deployed', $result['outcome'] ?? null);
+                self::assertSame(['mode' => 'event', 'function' => $function, 'url' => $apiUrl], $result['web'] ?? null, '[event] the result web' . $context);
+                $answer = $this->http->get('event', rtrim($apiUrl, '/') . '/up', deadlineSeconds: 180);
+                self::assertSame(200, $answer['status'], "[event] GET $apiUrl/up answered {$answer['status']}: " . E2eHttp::excerpt($answer['body']));
+                self::assertNotSame([], $started('deploy.step_web_warm'), '[event] no warm-up step' . $context);
+
+                $info = self::arco(['info', '--env=' . $env, '--json', '--no-interaction'], 120, $dir);
+                $data = json_decode($info->getOutput(), true);
+                self::assertIsArray($data, '[event] arco info --json: ' . E2eHttp::excerpt($info->getOutput() . $info->getErrorOutput()));
+                self::assertSame('event', $data['web']['mode'] ?? null, '[event] info --json web: ' . json_encode($data['web'] ?? null));
+                self::assertSame($function, $data['web']['function'] ?? null, '[event] info --json web: ' . json_encode($data['web'] ?? null));
+            } else {
+                // Only the documented gap may fail this deploy: verification of the API's AWS hostname.
+                $host = (string) parse_url($apiUrl, PHP_URL_HOST);
+                self::assertMatchesRegularExpression('/^[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/', $host, '[event] the deploy failed, and not on the API URL Floci hands out' . $context);
+                self::assertNotSame([], $started('deploy.verifying'), '[event] the deploy failed before verification' . $context);
+                self::assertSame('failed', $result['outcome'] ?? null, '[event] outcome' . $context);
+                $error = is_array($result['error'] ?? null) ? $result['error'] : [];
+                self::assertSame('deploy.verify_failed', $error['key'] ?? null, '[event] the deploy failed, and not on verification' . $context);
+                self::assertStringContainsString('Could not resolve host: ' . $host, (string) json_encode($error, JSON_UNESCAPED_SLASHES), '[event] verification failed, and not on the unresolvable API URL' . $context);
+                self::assertNotSame([], $started('deploy.web_api_removed'), '[event] the failed first deploy did not remove its HTTP API' . $context);
+                $gap = "Known Floci gap: API Gateway v2: Floci hands out the API URL $apiUrl, which does not lead to Floci, so the deploy's "
+                    . 'verification of /up cannot reach it (' . E2eHttp::excerpt((string) json_encode($result['error'] ?? null), 300) . '). '
+                    . 'Checked: the function deployed, its pre-check, /up and the warm-up through Lambda, the API created, and remove.';
+            }
+        } finally {
+            $began = microtime(true);
+            $remove = self::arco(['remove', '--env=' . $env, '--yes', '--no-interaction'], 900, $dir);
+            self::report('event remove', $began, $remove->isSuccessful() ? 'ok' : 'FAILED');
+        }
+        self::assertTrue($remove->isSuccessful(), "[event] arco remove failed:\n" . self::tail($remove->getOutput() . $remove->getErrorOutput(), 40));
+
+        // Nothing of event mode is left: the function, the API (named <app>-<env>) and the warm-up rule.
+        try {
+            $lambda->getFunction(['FunctionName' => $function]);
+            self::fail("[event] $function is still there after arco remove");
+        } catch (LambdaException $e) {
+            self::assertSame('ResourceNotFoundException', $e->getAwsErrorCode(), "[event] getFunction $function: " . $e->getMessage());
+        }
+        $apis = (new ApiGatewayV2Client(self::client()))->getApis()['Items'] ?? [];
+        $names = array_map(static fn (array $api): mixed => $api['Name'] ?? null, is_array($apis) ? $apis : []);
+        self::assertNotContains('arco-example-' . $env, $names, '[event] the HTTP API is still there after arco remove');
+        try {
+            (new EventBridgeClient(self::client()))->describeRule(['Name' => 'arco-arco-example-' . $env . '-web-warm']);
+            self::fail('[event] the warm-up rule is still there after arco remove');
+        } catch (EventBridgeException $e) {
+            self::assertSame('ResourceNotFoundException', $e->getAwsErrorCode(), '[event] describeRule: ' . $e->getMessage());
+        }
+
+        if ($gap !== null) {
+            self::markTestSkipped($gap);
+        }
+    }
+
+    /** @return array{region: string, endpoint: string, credentials: array{key: string, secret: string}} */
+    private static function client(): array
+    {
+        return [
+            'region' => self::REQUIRED_ENV['AWS_REGION'],
+            'endpoint' => self::REQUIRED_ENV['AWS_ENDPOINT_URL'],
+            'credentials' => ['key' => 'test', 'secret' => 'test'],
+        ];
+    }
+
+    /** @return list<array<string, mixed>> the JSON lines of an NDJSON stdout (other lines are left out) */
+    private static function ndjson(string $stdout): array
+    {
+        $events = [];
+        foreach (explode("\n", $stdout) as $line) {
+            $event = json_decode($line, true);
+            if (is_array($event) && is_string($event['type'] ?? null)) {
+                /** @var array<string, mixed> $event */
+                $events[] = $event;
+            }
+        }
+        return $events;
+    }
+
+    /** The highest published version of $function (what the deploy just made). */
+    private static function latestVersion(LambdaClient $lambda, string $function): string
+    {
+        $versions = [];
+        $marker = null;
+        do {
+            $page = $lambda->listVersionsByFunction(['FunctionName' => $function, ...($marker === null ? [] : ['Marker' => $marker])]);
+            foreach ($page['Versions'] ?? [] as $version) {
+                if (is_array($version) && is_string($version['Version'] ?? null) && ctype_digit($version['Version'])) {
+                    $versions[] = (int) $version['Version'];
+                }
+            }
+            $marker = is_string($page['NextMarker'] ?? null) && $page['NextMarker'] !== '' ? $page['NextMarker'] : null;
+        } while ($marker !== null);
+        self::assertNotSame([], $versions, "[event] $function has no published version");
+        return (string) max($versions);
+    }
+
+    /**
+     * Invokes $function:$version with an API Gateway 2.0 event for GET $path, as the HTTP API would.
+     *
+     * @return array<string, mixed> the function's answer (statusCode, headers, body)
+     */
+    private static function invokeHttp(LambdaClient $lambda, string $function, string $version, string $path): array
+    {
+        $event = (string) json_encode([
+            'version' => '2.0',
+            'routeKey' => '$default',
+            'rawPath' => $path,
+            'rawQueryString' => '',
+            'headers' => ['host' => 'event.arco-e2e.test', 'accept' => 'application/json'],
+            'requestContext' => [
+                'domainName' => 'event.arco-e2e.test',
+                'http' => ['method' => 'GET', 'path' => $path, 'protocol' => 'HTTP/1.1', 'sourceIp' => '127.0.0.1'],
+                'stage' => '$default',
+            ],
+            'isBase64Encoded' => false,
+        ]);
+        $answer = $lambda->invoke(['FunctionName' => $function, 'Qualifier' => $version, 'Payload' => $event]);
+        $payload = json_decode((string) $answer['Payload'], true);
+        self::assertArrayNotHasKey('FunctionError', $answer->toArray(), "[event] $path through the function failed: " . E2eHttp::excerpt((string) $answer['Payload']));
+        self::assertIsArray($payload, "[event] $path through the function: " . E2eHttp::excerpt((string) $answer['Payload']));
+        /** @var array<string, mixed> $payload */
+        return $payload;
     }
 
     private static function refuseUnlessFloci(): void

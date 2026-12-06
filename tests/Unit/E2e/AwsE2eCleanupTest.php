@@ -399,4 +399,87 @@ final class AwsE2eCleanupTest extends TestCase
         self::assertNotContains('DeleteLogGroup', $this->aws->calls);
         self::assertCount(4, $this->aws->logGroups, 'every log group is still there');
     }
+
+    private const RULE = 'arco-arco-e2e-0123abcd-e2e-web-warm';
+    private const ASSETS = 'arco-e2e-0123abcd-e2e-assets-111122223333';
+
+    /** What a failed `arco remove` of event web mode leaves: the HTTP API, the warm-up rule (with its target) and the assets bucket. */
+    private function eventLeftovers(): void
+    {
+        $tags = ['arco:app' => self::APP, 'arco:environment' => 'e2e'];
+        $this->aws->apis['a1b2c3'] = ['name' => 'arco-e2e-0123abcd-e2e', 'tags' => $tags];
+        $this->aws->rules[self::RULE] = ['tags' => $tags, 'targets' => ['arco-web-warm']];
+        $this->aws->bucket(self::ASSETS, $tags + ['arco:managed' => 'web-assets'], objects: 3);
+    }
+
+    public function test_plans_the_event_web_api_warm_rule_and_assets_bucket_and_deletes_the_rule_targets_first(): void
+    {
+        $this->eventLeftovers();
+        $cleanup = $this->cleanup();
+
+        $plan = $cleanup->plan(self::APP);
+        self::assertSame([], $this->aws->mutatingCalls(), 'plan() only reads');
+        self::assertSame([
+            ['type' => 'events-rule', 'name' => self::RULE],
+            ['type' => 'apigateway-api', 'name' => 'a1b2c3'],
+            ['type' => 's3-bucket', 'name' => self::ASSETS],
+        ], $plan);
+
+        $cleanup->apply($plan);
+
+        self::assertSame([], $this->aws->apis);
+        self::assertSame([], $this->aws->rules);
+        self::assertSame([], $this->aws->buckets);
+        self::assertSame(['RemoveTargets', 'DeleteRule', 'DeleteApi', 'DeleteObjects', 'DeleteObjects', 'DeleteBucket'], $this->aws->mutatingCalls());
+    }
+
+    public function test_an_api_or_warm_rule_without_the_run_tags_or_with_another_name_is_left_alone(): void
+    {
+        // The run's names, tagged for another environment or not at all; another app's API; an API with a run-like name.
+        $this->aws->apis['a1b2c3'] = ['name' => 'arco-e2e-0123abcd-e2e', 'tags' => ['arco:app' => self::APP, 'arco:environment' => 'production']];
+        $this->aws->apis['d4e5f6'] = ['name' => 'arco-e2e-0123abcd-e2e', 'tags' => []];
+        $this->aws->apis['other1'] = ['name' => 'arco-example-e2e', 'tags' => ['arco:app' => 'arco-example', 'arco:environment' => 'e2e']];
+        $this->aws->apis['other2'] = ['name' => 'arco-e2e-0123abcd-e2e-x', 'tags' => ['arco:app' => self::APP, 'arco:environment' => 'e2e']];
+        $this->aws->rules[self::RULE] = ['tags' => [], 'targets' => ['arco-web-warm']];
+        $cleanup = $this->cleanup();
+
+        $plan = $cleanup->plan(self::APP);
+        $cleanup->apply($plan);
+
+        self::assertSame([], $plan);
+        self::assertSame([], $this->aws->mutatingCalls());
+        self::assertCount(4, $this->aws->apis);
+        self::assertArrayHasKey(self::RULE, $this->aws->rules);
+        $skipped = array_map(static fn (array $s): string => "{$s['type']} {$s['name']}", $cleanup->skipped());
+        self::assertEqualsCanonicalizing(['apigateway-api a1b2c3', 'apigateway-api d4e5f6', 'events-rule ' . self::RULE], $skipped);
+    }
+
+    public function test_apply_checks_the_api_and_rule_again_before_deleting(): void
+    {
+        $this->eventLeftovers();
+        $cleanup = $this->cleanup();
+        $plan = $cleanup->plan(self::APP);
+        // Retagged and renamed between plan() and apply().
+        $this->aws->rules[self::RULE]['tags'] = ['arco:app' => 'arco-example', 'arco:environment' => 'e2e'];
+        $this->aws->apis['a1b2c3']['name'] = 'arco-example-e2e';
+
+        $cleanup->apply($plan);
+
+        self::assertArrayHasKey(self::RULE, $this->aws->rules);
+        self::assertArrayHasKey('a1b2c3', $this->aws->apis);
+        self::assertNotContains('DeleteRule', $this->aws->calls);
+        self::assertNotContains('DeleteApi', $this->aws->calls);
+    }
+
+    public function test_apply_refuses_a_rule_that_is_not_the_runs(): void
+    {
+        $this->aws->rules['arco-arco-example-e2e-web-warm'] = ['tags' => ['arco:app' => self::APP, 'arco:environment' => 'e2e'], 'targets' => []];
+        $cleanup = $this->cleanup();
+        $cleanup->plan(self::APP);
+
+        $cleanup->apply([['type' => 'events-rule', 'name' => 'arco-arco-example-e2e-web-warm']]);
+
+        self::assertArrayHasKey('arco-arco-example-e2e-web-warm', $this->aws->rules);
+        self::assertSame([], $this->aws->mutatingCalls());
+    }
 }

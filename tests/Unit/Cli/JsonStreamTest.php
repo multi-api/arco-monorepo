@@ -187,9 +187,16 @@ final class JsonStreamTest extends TestCase
         self::assertSame([
             'schema' => 1, 'type' => 'result', 'outcome' => 'deployed', 'app' => 'shop', 'environment' => 'production',
             'revision' => 'rev-2', 'url' => 'https://abc.on.aws', 'domains' => ['shop.example.com'], 'rolled_back' => false,
-            'cold_start_ms' => 812, 'cold_start_deferred' => null, 'error' => null, 'http' => [],
+            'cold_start_ms' => 812, 'cold_start_deferred' => null, 'error' => null, 'http' => [], 'web' => null,
         ], $lines[2]);
         self::assertTrue($stream->hasResult());
+    }
+
+    public function test_the_result_web_follows_http(): void
+    {
+        $stream = $this->stream();
+        $stream->result('deployed', 'shop', 'production', 'rev-2', 'https://a1.execute-api.us-east-1.amazonaws.com', web: ['mode' => 'event', 'function' => 'shop-production-web', 'url' => 'https://a1.execute-api.us-east-1.amazonaws.com']);
+        self::assertStringContainsString('"http":{},"web":{"mode":"event","function":"shop-production-web","url":"https://a1.execute-api.us-east-1.amazonaws.com"}}', $this->output->fetch());
     }
 
     public function test_the_result_http_is_an_object_even_when_empty(): void

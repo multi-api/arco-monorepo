@@ -14,6 +14,9 @@ final class PackageRequirements
      */
     public const ARCO_LARAVEL = 'multiapi/arco-laravel:^0.29';
 
+    /** `web('event')` needs the request loop of arco-laravel 0.30 (LoopOptions); the release bumps ARCO_LARAVEL to match. */
+    public const ARCO_LARAVEL_EVENT = 'multiapi/arco-laravel:^0.30';
+
     private const PROVIDER = 'vendor/multiapi/arco-laravel/src/ArcoServiceProvider.php';
 
     private const AWS_SDK = ['aws/aws-sdk-php', 'vendor/aws/aws-sdk-php/src/Sdk.php', null];
@@ -37,6 +40,9 @@ final class PackageRequirements
         if ($config->httpViaDomain() !== []) {
             // An older arco-laravel ignores the trusted-proxy argument and would serve behind CloudFront as a public URL.
             $features["http(via: 'domain')"] = [[self::ARCO_LARAVEL, 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy']];
+        }
+        if ($config->web->isEvent()) {
+            $features["web('event')"] = [[self::ARCO_LARAVEL_EVENT, 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]];
         }
         if ($config->storage !== []) {
             $features['storage()'] = [

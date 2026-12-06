@@ -191,7 +191,7 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         self::assertSame(['distribution' => 'ETENANT', 'connectionGroup' => 'cg_1', 'target' => 'routing.example.com', 'endpoint' => 'd222.cloudfront.net', 'tenants' => 42], $json['tenantDomains']);
-        self::assertSame(['tenantDomains', 'http'], array_slice(array_keys($json), -2), 'appended after the existing keys, http (0.27) after it');
+        self::assertSame(['tenantDomains', 'http', 'web'], array_slice(array_keys($json), -3), 'appended after the existing keys, http (0.27) after it, then web');
         putenv('AWS_PROFILE');
         $project->restore();
     }
@@ -209,7 +209,7 @@ final class InfoCommandTest extends TestCase
 
         $tester->assertCommandIsSuccessful();
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
-        self::assertSame(['schema', 'app', 'environment', 'group', 'resources', 'variables', 'config', 'schedules', 'scheduler', 'tenantDomains', 'http'], array_keys($json), 'tenantDomains appended, then http (0.28)');
+        self::assertSame(['schema', 'app', 'environment', 'group', 'resources', 'variables', 'config', 'schedules', 'scheduler', 'tenantDomains', 'http', 'web'], array_keys($json), 'tenantDomains appended, then http (0.28), then web');
         self::assertSame(['distribution' => 'ETENANT', 'connectionGroup' => 'cg_1', 'target' => 'routing.example.com', 'endpoint' => 'd222.cloudfront.net', 'tenants' => 42], $json['tenantDomains']);
         $item = array_values(array_filter($json['config'], fn (array $item) => $item['kind'] === 'tenantDomains'));
         self::assertSame([['kind' => 'tenantDomains', 'name' => 'tenantDomains', 'source' => 'arco.php', 'options' => ['target' => 'routing.example.com']]], $item);
@@ -260,7 +260,7 @@ final class InfoCommandTest extends TestCase
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         unset($json['schema']);
         self::assertSame(
-            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http'],
+            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http', 'web'],
             array_keys($json),
         );
         $tester->execute(['--env' => 'production'], ['interactive' => false]);
@@ -789,6 +789,7 @@ final class InfoCommandTest extends TestCase
             'schedules' => [],
             'scheduler' => null,
             'http' => [],
+            'web' => ['mode' => 'function', 'function' => 'shop-production', 'url' => null, 'memory' => null, 'timeout' => 60, 'warm' => null, 'requestsPerProcess' => null],
         ], json_decode($tester->getDisplay(), true));
         putenv('AWS_PROFILE');
         $project->restore();
@@ -819,7 +820,7 @@ final class InfoCommandTest extends TestCase
         $tester->assertCommandIsSuccessful();
         $json = json_decode($tester->getDisplay(), true);
         self::assertIsArray($json);
-        self::assertSame(['schema', 'app', 'environment', 'group', 'resources', 'variables', 'config', 'schedules', 'scheduler', 'http'], array_keys($json), 'schedules appended (0.20.3), then scheduler (0.20.5), then http (0.28)');
+        self::assertSame(['schema', 'app', 'environment', 'group', 'resources', 'variables', 'config', 'schedules', 'scheduler', 'http', 'web'], array_keys($json), 'schedules appended (0.20.3), then scheduler (0.20.5), then http (0.28), then web');
         self::assertIsArray($json['variables']);
         self::assertNotSame([], $json['variables'], 'the standard config declares variables');
         foreach ($json['variables'] as $variable) {
@@ -835,7 +836,7 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--resources' => true, '--json' => true], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true);
         self::assertIsArray($json);
-        self::assertSame(['schema', 'app', 'environment', 'group', 'resources', 'variables', 'config', 'schedules', 'scheduler', 'http', 'error'], array_keys($json), 'error stays last');
+        self::assertSame(['schema', 'app', 'environment', 'group', 'resources', 'variables', 'config', 'schedules', 'scheduler', 'http', 'web', 'error'], array_keys($json), 'error stays last');
         putenv('AWS_PROFILE');
         $project->restore();
     }
@@ -887,7 +888,7 @@ final class InfoCommandTest extends TestCase
         self::assertSame('schema', array_key_first($json), 'first key, as in info --resources');
         unset($json['schema']);
         self::assertSame(
-            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http'],
+            ['function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache', 'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http', 'web'],
             array_keys($json),
         );
         $project->restore();
@@ -1007,7 +1008,7 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--json' => true, '--permissions-boundary' => 'arn:aws:iam::123456789012:policy/flag'], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         self::assertSame('arn:aws:iam::123456789012:policy/flag', $json['permissions_boundary']);
-        self::assertSame(['permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http'], array_slice(array_keys($json), -6), 'appended after tables, then endpoint_auth (0.11.4), vpc (0.12), runtime and schedules (process runtime)');
+        self::assertSame(['permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http', 'web'], array_slice(array_keys($json), -7), 'appended after tables, then endpoint_auth (0.11.4), vpc (0.12), runtime and schedules (process runtime)');
         self::assertArrayNotHasKey('permissionsBoundary', $json['settings'], 'the top-level key carries it; settings keep their keys');
         $project->restore();
     }
@@ -1128,7 +1129,7 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--profile' => 'p', '--json' => true], ['interactive' => false]);
 
         $keys = array_keys(json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR));
-        self::assertSame(['tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http', 'error'], array_slice($keys, -8));
+        self::assertSame(['tables', 'permissions_boundary', 'endpoint_auth', 'vpc', 'runtime', 'schedules', 'http', 'web', 'error'], array_slice($keys, -9));
         $project->restore();
     }
 
@@ -1160,7 +1161,7 @@ final class InfoCommandTest extends TestCase
         self::assertSame([
             'schema', 'function', 'url', 'revision', 'domains', 'distribution', 'console', 'queues', 'storage', 'cache',
             'failedJobsTable', 'deployCommands', 'settings', 'dns', 'tables', 'permissions_boundary', 'endpoint_auth', 'vpc',
-            'runtime', 'schedules', 'http',
+            'runtime', 'schedules', 'http', 'web',
         ], array_keys($json));
         self::assertSame(['name', 'url', 'existing', 'dlq', 'worker', 'route'], array_keys($json['queues'][0]));
         self::assertNull($json['queues'][0]['route']);
@@ -1284,7 +1285,7 @@ final class InfoCommandTest extends TestCase
         $json = self::resourcesJsonWithScheduler($deployer);
 
         self::assertSame(['every' => 5, 'paused' => false], $json['scheduler']);
-        self::assertSame(['scheduler', 'http'], array_slice(array_keys($json), -2), 'appended (0.20.5), then http (0.28)');
+        self::assertSame(['scheduler', 'http', 'web'], array_slice(array_keys($json), -3), 'appended (0.20.5), then http (0.28), then web');
         self::assertNotContains('describe', $deployer->calls, 'only the scheduler rule, not the whole status');
     }
 
@@ -1321,7 +1322,7 @@ final class InfoCommandTest extends TestCase
 
         $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
         self::assertSame(['every' => 5, 'paused' => null], $json['scheduler']);
-        self::assertSame(['scheduler', 'http', 'error'], array_slice(array_keys($json), -3));
+        self::assertSame(['scheduler', 'http', 'web', 'error'], array_slice(array_keys($json), -4));
         $project->restore();
     }
 
@@ -1387,6 +1388,113 @@ final class InfoCommandTest extends TestCase
 
         self::assertStringContainsString('Runtime: php', $tester->getDisplay());
         self::assertStringNotContainsString('Schedules', $tester->getDisplay());
+        $project->restore();
+    }
+
+    private static function eventConfig(): string
+    {
+        return str_replace(['->concurrency(48)', '->timeout(60)'], ["->concurrency(48)->console()->web('event', memory: 2048, warm: 10, requestsPerProcess: 50)", '->timeout(20)'], ProjectFixture::standardConfig());
+    }
+
+    public function test_json_web_event(): void
+    {
+        $project = new ProjectFixture(self::eventConfig());
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production-web', 'Active', 'a1b2c3.execute-api.us-east-1.amazonaws.com', '7');
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+
+        $tester->assertCommandIsSuccessful();
+        $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame([
+            'mode' => 'event', 'function' => 'shop-production-web', 'url' => 'https://a1b2c3.execute-api.us-east-1.amazonaws.com',
+            'memory' => 2048, 'timeout' => 20, 'warm' => 10, 'requestsPerProcess' => 50,
+        ], $json['web']);
+        self::assertSame('NONE', $json['endpoint_auth'], 'API Gateway invokes the function; no Function URL auth');
+        self::assertSame('shop-production', $json['function'], 'existing keys keep their meaning');
+        self::assertSame('https://a1b2c3.execute-api.us-east-1.amazonaws.com', $json['url']);
+        self::assertSame('7', $json['revision']);
+        $keys = array_keys($json);
+        self::assertSame(['http', 'web'], array_slice($keys, -2), 'web follows http');
+
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        $display = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('shop-production-web behind the HTTP API https://a1b2c3.execute-api.us-east-1.amazonaws.com, warm-up every 10 min', $display);
+        putenv('AWS_PROFILE');
+        $project->restore();
+
+        // warm(false) reads as off, false in JSON.
+        $project = new ProjectFixture(str_replace('warm: 10', 'warm: false', self::eventConfig()));
+        putenv('AWS_PROFILE=p');
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        self::assertFalse(json_decode($tester->getDisplay(), true)['web']['warm']);
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        self::assertStringContainsString('warm-up off', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+        putenv('AWS_PROFILE');
+        $project->restore();
+    }
+
+    public function test_json_web_function_mode(): void
+    {
+        $project = new ProjectFixture(ProjectFixture::standardConfig());
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => throw new \LogicException('no AWS expected')));
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        $json = json_decode($tester->getDisplay(), true);
+        self::assertSame(['mode' => 'function', 'function' => 'shop-production', 'url' => null, 'memory' => null, 'timeout' => 60, 'warm' => null, 'requestsPerProcess' => null], $json['web']);
+        self::assertSame('ApplicationManaged', $json['endpoint_auth']);
+        $project->restore();
+
+        $project = new ProjectFixture(ProjectFixture::standardConfig());
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1');
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        self::assertSame('https://abc.on.aws', json_decode($tester->getDisplay(), true)['web']['url']);
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        self::assertStringNotContainsString('warm-up', $tester->getDisplay(), 'function mode: no event row');
+        putenv('AWS_PROFILE');
+        $project->restore();
+    }
+
+    public function test_resources_json_web(): void
+    {
+        $project = new ProjectFixture(self::eventConfig());
+        putenv('AWS_PROFILE=p');
+        $deployer = new FakeDeployer();
+        $deployer->webUrl = 'https://a1b2c3.execute-api.us-east-1.amazonaws.com';
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => $deployer));
+
+        $tester->execute(['--env' => 'production', '--resources' => true, '--json' => true], ['interactive' => false]);
+
+        $tester->assertCommandIsSuccessful();
+        $json = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame([
+            'mode' => 'event', 'function' => 'shop-production-web', 'url' => 'https://a1b2c3.execute-api.us-east-1.amazonaws.com',
+            'memory' => 2048, 'timeout' => 20, 'warm' => 10, 'requestsPerProcess' => 50,
+        ], $json['web']);
+        self::assertSame(['http', 'web'], array_slice(array_keys($json), -2));
+        self::assertNotContains('describe', $deployer->calls);
+        self::assertContains('webUrl', $deployer->calls);
+
+        // Unreadable: the entry stays, with a null url.
+        $deployer->webUrlError = new \RuntimeException('boom');
+        $tester->execute(['--env' => 'production', '--resources' => true, '--json' => true], ['interactive' => false]);
+        $tester->assertCommandIsSuccessful();
+        self::assertNull(json_decode($tester->getDisplay(), true)['web']['url']);
+        putenv('AWS_PROFILE');
+        $project->restore();
+
+        // Function mode: the Web Function and its endpoint URL.
+        $project = new ProjectFixture(ProjectFixture::standardConfig());
+        putenv('AWS_PROFILE=p');
+        $deployer = new FakeDeployer();
+        $deployer->webUrl = 'https://abc.lambda-web.us-east-1.on.aws';
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => $deployer));
+        $tester->execute(['--env' => 'production', '--resources' => true, '--json' => true], ['interactive' => false]);
+        self::assertSame(['mode' => 'function', 'function' => 'shop-production', 'url' => 'https://abc.lambda-web.us-east-1.on.aws', 'memory' => null, 'timeout' => 60, 'warm' => null, 'requestsPerProcess' => null], json_decode($tester->getDisplay(), true)['web']);
+        putenv('AWS_PROFILE');
         $project->restore();
     }
 }

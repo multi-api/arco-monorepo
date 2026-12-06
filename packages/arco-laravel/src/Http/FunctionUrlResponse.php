@@ -12,8 +12,11 @@ final class FunctionUrlResponse
     /** Content types that travel as text; anything else is base64. */
     private const TEXT_TYPES = ['application/json', 'application/xml', 'application/javascript', 'application/x-www-form-urlencoded'];
 
+    /** Smaller bodies are not worth compressing. */
+    private const GZIP_MIN_BYTES = 1024;
+
     /** @return array{statusCode: int, headers: array<string, string>, cookies: list<string>, body: string, isBase64Encoded: bool} */
-    public static function fromResponse(Response $response): array
+    public static function fromResponse(Response $response, ?string $acceptEncoding = null): array
     {
         $headers = [];
         $cookies = [];
@@ -37,6 +40,28 @@ final class FunctionUrlResponse
         }
 
         $body = self::body($response);
+        if (strlen($body) > self::GZIP_MIN_BYTES
+            && self::acceptsGzip($acceptEncoding)
+            && ! isset($headers['content-encoding'])
+            && ! isset($headers['content-range'])
+            && $response->getStatusCode() !== 206
+            && ! preg_match('/(^|[\s,])no-transform\s*(,|$)/i', $headers['cache-control'] ?? '')
+            && self::isText($headers['content-type'] ?? null, null, $body)
+        ) {
+            $compressed = gzencode($body, 6);
+            if ($compressed !== false) {
+                $body = $compressed;
+                $headers['content-encoding'] = 'gzip';
+                // A strong validator names exact bytes, which are no longer the ones sent.
+                if (isset($headers['etag']) && ! str_starts_with($headers['etag'], 'W/')) {
+                    $headers['etag'] = 'W/' . $headers['etag'];
+                }
+                $vary = $headers['vary'] ?? '';
+                if (! preg_match('/(^|,)\s*(accept-encoding|\*)\s*(,|$)/i', $vary)) {
+                    $headers['vary'] = $vary === '' ? 'Accept-Encoding' : "$vary,Accept-Encoding";
+                }
+            }
+        }
         $binary = $body !== '' && ! self::isText($headers['content-type'] ?? null, $headers['content-encoding'] ?? null, $body);
 
         return [
@@ -46,6 +71,19 @@ final class FunctionUrlResponse
             'body' => $binary ? base64_encode($body) : $body,
             'isBase64Encoded' => $binary,
         ];
+    }
+
+    private static function acceptsGzip(?string $acceptEncoding): bool
+    {
+        foreach (explode(',', strtolower((string) $acceptEncoding)) as $item) {
+            $parts = explode(';', $item);
+            if (trim($parts[0]) !== 'gzip') {
+                continue;
+            }
+            // "gzip;q=0" is a refusal.
+            return preg_match('/q\s*=\s*0(\.0*)?\s*$/', $parts[1] ?? '') !== 1;
+        }
+        return false;
     }
 
     /** A streamed or file response is buffered: Lambda answers with one document. */

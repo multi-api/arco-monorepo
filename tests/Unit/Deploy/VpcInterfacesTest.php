@@ -53,4 +53,26 @@ final class VpcInterfacesTest extends TestCase
         self::assertSame([], $left);
         self::assertSame(['DescribeNetworkInterfaces', 'ListFunctions', 'DescribeNetworkInterfaces'], $mocks->calls);
     }
+
+    public function test_event_mode_counts_the_web_function_as_the_environments(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production')->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $net = ['subnets' => ['subnet-1'], 'groups' => ['sg-1']];
+        $mocks->handler->append(
+            new Result(['NetworkInterfaces' => []]),
+            new Result(['NetworkInterfaces' => [['NetworkInterfaceId' => 'eni-1', 'SubnetId' => 'subnet-1', 'Groups' => [['GroupId' => 'sg-1']]]]]),
+            new Result(['Functions' => [['FunctionName' => 'shop-production-web', 'VpcConfig' => ['SubnetIds' => ['subnet-1'], 'SecurityGroupIds' => ['sg-1']]]]]),
+            new Result(['NetworkInterfaces' => []]),
+        );
+        $clients = $mocks->clients();
+        $interfaces = new VpcInterfaces($clients->ec2(), $clients->lambda(), AwsMocks::noSleep());
+
+        $interfaces->named($config);
+        self::assertContains('AWS Lambda VPC ENI-shop-production-web*', $mocks->params[0]['Filters'][0]['Values']);
+        self::assertStringEndsWith(', shop-production-web', VpcInterfaces::functions($config));
+        // Its own web function is not one of the "others": the interface is waited for.
+        self::assertSame([], $interfaces->waitGone($config, [$net]));
+        self::assertSame(['DescribeNetworkInterfaces', 'DescribeNetworkInterfaces', 'ListFunctions', 'DescribeNetworkInterfaces'], $mocks->calls);
+    }
 }

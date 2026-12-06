@@ -64,7 +64,7 @@ final class FunctionUrlEvent
             'HTTP_X_FORWARDED_HOST' => $host,
         ];
         foreach ($headers as $name => $value) {
-            if ($name === 'host' || $name === 'forwarded' || str_starts_with($name, 'x-forwarded-') || (! $trustedProxy && str_starts_with($name, 'cloudfront-')) || $name === 'content-length' || preg_match('/^[a-z0-9-]+$/D', $name) !== 1) {
+            if ($name === 'host' || $name === 'forwarded' || $name === 'x-arco-origin' || str_starts_with($name, 'x-forwarded-') || (! $trustedProxy && str_starts_with($name, 'cloudfront-')) || $name === 'content-length' || preg_match('/^[a-z0-9-]+$/D', $name) !== 1) {
                 continue;
             }
             $key = strtoupper(str_replace('-', '_', $name));
@@ -112,7 +112,10 @@ final class FunctionUrlEvent
             [$post, $files] = self::multipart($body, $headers['content-type'] ?? '');
         }
 
-        return new Request($get, $post, [], $cookies, $files, $server, $body);
+        $request = new Request($get, $post, [], $cookies, $files, $server, $body);
+        $request->attributes->set('arco.request_context', $context);
+
+        return $request;
     }
 
     /**

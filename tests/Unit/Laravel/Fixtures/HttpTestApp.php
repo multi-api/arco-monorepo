@@ -133,6 +133,12 @@ final class HttpTestApp
             echo 'two';
         }, 200, ['Content-Type' => 'text/plain']));
         $router->get('/file', static fn () => new BinaryFileResponse(__FILE__, 200, ['Content-Type' => 'text/plain']));
+        $router->get('/big', static fn () => new Response(str_repeat('abcdefgh', 400), 200, ['Content-Type' => 'text/plain']));
+        // Event mode serves every path: whatever no route above took ends here.
+        $router->any('{any}', function (Request $request) {
+            $this->hits[] = 'fallback:' . $request->getPathInfo();
+            return new JsonResponse(['ip' => $request->ip(), 'host' => $request->getHost(), 'path' => $request->getPathInfo()]);
+        })->where('any', '.*');
     }
 
     public function tearDown(): void

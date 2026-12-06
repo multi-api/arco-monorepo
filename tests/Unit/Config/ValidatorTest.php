@@ -879,4 +879,110 @@ final class ValidatorTest extends TestCase
             $this->vpcErrors(App::make('shop')->vpc(subnets: ['subnet-a1', 'subnet-a1', 'subnet-a1'], securityGroups: ['sg-b2', 'sg-b2'])),
         );
     }
+
+    /** @return array{list<string>, list<array{key: string, params: array<string, mixed>}>} */
+    private function webResult(App $app, string $env = 'production'): array
+    {
+        $result = (new Validator())->validate(ConfigResolver::resolve($app->toArray(), $env), sys_get_temp_dir());
+        return [array_map(fn (array $e) => $e['key'], $result->errors), $result->warnings];
+    }
+
+    /** @return list<array{key: string, params: array<string, mixed>}> */
+    private function webErrors(App $app, string $env = 'production'): array
+    {
+        $result = (new Validator())->validate(ConfigResolver::resolve($app->toArray(), $env), sys_get_temp_dir());
+        return array_values(array_filter($result->errors, fn (array $e): bool => str_starts_with($e['key'], 'config.web_')));
+    }
+
+    private function event(?int $memory = null, int|false|null $warm = null, ?int $requestsPerProcess = null): App
+    {
+        return App::make('shop')->region('us-east-1')->web('event', $memory, $warm, $requestsPerProcess)->environment('production');
+    }
+
+    public function test_web_mode_must_be_function_or_event(): void
+    {
+        $app = App::make('shop')->region('us-east-1')->web('lambda')->environment('production');
+        self::assertSame([['key' => 'config.web_mode_invalid', 'params' => ['mode' => 'lambda']]], $this->webErrors($app));
+        self::assertSame([], $this->webErrors(App::make('shop')->region('us-east-1')->web('function')->environment('production')));
+    }
+
+    public function test_event_timeout_above_29_is_refused(): void
+    {
+        self::assertSame([['key' => 'config.web_event_timeout', 'params' => ['timeout' => 30, 'max' => 29]]], $this->webErrors($this->event()->timeout(30)));
+        self::assertSame([], $this->webErrors($this->event()->timeout(29)));
+        self::assertSame([], $this->webErrors($this->event()));
+    }
+
+    public function test_event_memory_warm_and_requests_per_process_ranges(): void
+    {
+        self::assertSame([['key' => 'config.web_memory', 'params' => ['memory' => 127]]], $this->webErrors($this->event(memory: 127)));
+        self::assertSame([['key' => 'config.web_memory', 'params' => ['memory' => 10241]]], $this->webErrors($this->event(memory: 10241)));
+        self::assertSame([['key' => 'config.web_warm', 'params' => ['warm' => 0]]], $this->webErrors($this->event(warm: 0)));
+        self::assertSame([['key' => 'config.web_warm', 'params' => ['warm' => 61]]], $this->webErrors($this->event(warm: 61)));
+        self::assertSame([['key' => 'config.web_requests_per_process', 'params' => ['value' => 0]]], $this->webErrors($this->event(requestsPerProcess: 0)));
+        self::assertSame([], $this->webErrors($this->event(memory: 128, warm: false, requestsPerProcess: 1)));
+        self::assertSame([], $this->webErrors($this->event(memory: 10240, warm: 60)));
+    }
+
+    public function test_event_refuses_iam_auth(): void
+    {
+        self::assertSame([['key' => 'config.web_event_auth', 'params' => []]], $this->webErrors($this->event()->auth('iam')));
+    }
+
+    public function test_event_refuses_tenant_domains(): void
+    {
+        self::assertSame([['key' => 'config.web_event_tenant_domains', 'params' => []]], $this->webErrors($this->event()->tenantDomains('cname.example.com')));
+    }
+
+    public function test_event_refuses_http_functions_served_through_the_domain(): void
+    {
+        $app = $this->event()->domain('shop.example.com')->http('status', routes: ['/s'], via: 'domain');
+        self::assertSame([['key' => 'config.web_event_http_via_domain', 'params' => ['name' => 'status']]], $this->webErrors($app));
+        self::assertSame([], $this->webErrors($this->event()->domain('shop.example.com')->http('status', routes: ['/s'])));
+    }
+
+    public function test_event_refuses_process_apps(): void
+    {
+        $layer = new \Multiapi\Arco\Config\ConfigLayer('layer.json', 'shop', 'us-east-1', 'production', ['settings' => ['web' => ['mode' => 'event']]]);
+        $raw = ConfigResolver::layerOnly($layer);
+        $raw['process'] = ['language' => 'go'];
+        $config = ConfigResolver::resolve($raw, 'production', $layer);
+        $keys = array_map(fn (array $e): string => $e['key'], (new Validator())->validate($config, sys_get_temp_dir())->errors);
+        self::assertContains('config.web_event_requires_laravel', $keys);
+    }
+
+    public function test_event_ignores_concurrency_with_a_warning(): void
+    {
+        [$errors, $warnings] = $this->webResult($this->event()->concurrency(10));
+        self::assertSame([], $errors);
+        self::assertContains(['key' => 'config.web_event_ignored', 'params' => ['setting' => 'concurrency']], $warnings);
+        [, $plain] = $this->webResult($this->event());
+        self::assertNotContains('config.web_event_ignored', array_map(fn (array $w) => $w['key'], $plain));
+    }
+
+    public function test_event_name_collision_with_declared_environment(): void
+    {
+        $app = App::make('shop')->region('us-east-1')->environment('prod', fn (Environment $e) => $e->web('event'))->environment('prod-web');
+        self::assertSame([['key' => 'config.web_event_name_collision', 'params' => ['function' => 'shop-prod-web', 'environment' => 'prod-web']]], $this->webErrors($app, 'prod'));
+        $other = App::make('shop')->region('us-east-1')->environment('prod', fn (Environment $e) => $e->web('event'))->environment('staging');
+        self::assertSame([], $this->webErrors($other, 'prod'));
+    }
+
+    public function test_event_function_name_length(): void
+    {
+        $env = str_repeat('e', 56);
+        $app = App::make('shop')->region('us-east-1')->web('event')->environment($env);
+        $name = "shop-$env-web";
+        self::assertGreaterThan(64, strlen($name));
+        self::assertContains(['key' => 'validation.function_name_length', 'params' => ['name' => $name]], (new Validator())->validate(ConfigResolver::resolve($app->toArray(), $env), sys_get_temp_dir())->errors);
+    }
+
+    public function test_function_mode_ignores_event_only_rules(): void
+    {
+        $app = App::make('shop')->region('us-east-1')->timeout(60)->concurrency(10)->auth('iam')->tenantDomains('cname.example.com')->environment('production');
+        [$errors, $warnings] = $this->webResult($app);
+        self::assertSame([], $this->webErrors($app));
+        self::assertNotContains('config.web_event_ignored', array_map(fn (array $w) => $w['key'], $warnings));
+        self::assertNotContains('validation.function_name_length', $errors);
+    }
 }

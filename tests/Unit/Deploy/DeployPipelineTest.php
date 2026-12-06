@@ -55,7 +55,7 @@ final class DeployPipelineTest extends TestCase
             if (($command[1] ?? '') !== 'install') {
                 return;
             }
-            foreach (array_diff(self::VENDOR_FILES, $this->withoutVendor) as $file) {
+            foreach ([...array_diff(self::VENDOR_FILES, $this->withoutVendor), ...($this->eventVendor ? [self::LOOP_OPTIONS] : [])] as $file) {
                 @mkdir(dirname("$cwd/$file"), 0777, true);
                 file_put_contents("$cwd/$file", $file === self::PROVIDER ? self::PROVIDER_06 : '<?php');
             }
@@ -65,6 +65,9 @@ final class DeployPipelineTest extends TestCase
     /** @var list<string> */
     private array $withoutVendor = [];
 
+    /** event-mode tests: the fake vendor also has what web('event') needs */
+    private bool $eventVendor = false;
+
     private const QUEUE_FILES = ['vendor/multiapi/arco-laravel/src/Console/WorkCommand.php', 'vendor/aws/aws-sdk-php/src/Sdk.php'];
 
     private const FLYSYSTEM_S3 = 'vendor/league/flysystem-aws-s3-v3/AwsS3V3Adapter.php';
@@ -72,6 +75,9 @@ final class DeployPipelineTest extends TestCase
     private const PROVIDER = 'vendor/multiapi/arco-laravel/src/ArcoServiceProvider.php';
 
     private const HTTP_FILE = 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php';
+
+    /** What web('event') needs from arco-laravel. */
+    private const LOOP_OPTIONS = 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php';
 
     private const VENDOR_FILES = [...self::QUEUE_FILES, self::FLYSYSTEM_S3, self::PROVIDER, self::HTTP_FILE];
 
@@ -1835,5 +1841,199 @@ final class DeployPipelineTest extends TestCase
         self::assertSame('shop-production-tenants', DeployPipeline::variables($with, new PlainPhpPreset())['ARCO_TENANT_DOMAINS_FUNCTION']);
         self::assertArrayNotHasKey('ARCO_TENANT_DOMAINS_FUNCTION', DeployPipeline::injectedVariables($without));
         self::assertArrayNotHasKey('ARCO_TENANT_DOMAINS_FUNCTION', DeployPipeline::variables($without, new PlainPhpPreset()));
+    }
+
+    private function eventConfig(bool $domains = true, int|false $warm = 5): AppConfig
+    {
+        $this->eventVendor = true;
+        return ConfigResolver::resolve(
+            App::make('shop')->console()->region('us-east-1')
+                ->web('event', warm: $warm)
+                ->domain($domains ? ['shop.example.com'] : [])
+                ->queue('jobs')
+                ->http('reports', routes: ['/reports'])
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->environment('production')
+                ->toArray(),
+            'production',
+        );
+    }
+
+    public function test_event_mode_order(): void
+    {
+        $deployer = new FakeDeployer('6', consoleVersion: '7', previousConsoleVersion: '6');
+        $deployer->workerVersions = ['jobs' => ['version' => '3', 'previous' => '2']];
+        $deployer->httpVersions = ['reports' => ['version' => '4', 'previous' => null]];
+
+        $outcome = $this->pipeline()->deploy($this->eventConfig(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null, $this->plan($deployer, [new CommandResult(0, '')], ['migrate --force']));
+
+        self::assertTrue($outcome->verification->ok);
+        self::assertNotNull($deployer->console, 'the web function runs the console package: it is built in event mode');
+        self::assertSame(['resources', 'prepare', 'assets', 'console:migrate --force@7', 'release', 'live:7', 'scheduler:off', 'workers:jobs', 'http:reports', 'domains:', 'switch', 'warm', 'prune'], $deployer->calls);
+    }
+
+    public function test_event_mode_builds_the_console_package_even_without_console_queues_or_http(): void
+    {
+        $config = ConfigResolver::resolve(
+            App::make('shop')->console(false)->region('us-east-1')->web('event')
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->environment('production')->toArray(),
+            'production',
+        );
+        $this->eventVendor = true;
+        $deployer = new FakeDeployer('6');
+
+        $this->pipeline()->deploy($config, new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+
+        self::assertNotNull($deployer->console);
+        self::assertSame(['prepare', 'release', 'switch', 'warm', 'prune'], $deployer->calls, 'no domain: no assets bucket');
+    }
+
+    public function test_event_mode_a_failed_warm_up_is_a_warning(): void
+    {
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+        $deployer->warmError = new \RuntimeException('events:PutRule denied');
+        $steps = [];
+
+        $outcome = $this->pipeline()->deploy($this->eventConfig(domains: false), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+        self::assertTrue($outcome->verification->ok);
+        self::assertContains(['deploy.web_warm_failed', ['error' => 'events:PutRule denied']], $steps);
+        self::assertContains('deploy.web_warm_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+        self::assertContains('prune', $deployer->calls, 'the deploy still finishes');
+    }
+
+    public function test_event_mode_a_failed_first_deploy_removes_the_api_and_does_not_warm(): void
+    {
+        $deployer = new FakeDeployer(null, consoleVersion: '1');
+        $steps = [];
+
+        $outcome = $this->pipeline()->deploy($this->eventConfig(domains: false), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(false), function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+        self::assertFalse($outcome->verification->ok);
+        self::assertFalse($outcome->rolledBack, 'no earlier version serves');
+        self::assertSame(['resources', 'prepare', 'release', 'rollback:none'], $deployer->calls);
+        self::assertContains(['deploy.web_api_removed', ['function' => 'shop-production-web']], $steps);
+        self::assertContains('deploy.web_api_removed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_event_mode_a_failed_undo_is_a_warning_and_the_verification_failure_stays(): void
+    {
+        foreach ([null, '6'] as $previous) {
+            $deployer = new FakeDeployer($previous, consoleVersion: '1');
+            $deployer->rollbackError = new \RuntimeException('no delete');
+            $steps = [];
+
+            $outcome = $this->pipeline()->deploy($this->eventConfig(domains: false), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(false), function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+            self::assertFalse($outcome->verification->ok);
+            self::assertFalse($outcome->rolledBack);
+            self::assertContains(['deploy.web_undo_failed', ['function' => 'shop-production-web', 'error' => 'no delete']], $steps);
+        }
+    }
+
+    public function test_event_mode_a_failed_deploy_puts_the_previous_version_back(): void
+    {
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+
+        $outcome = $this->pipeline()->deploy($this->eventConfig(domains: false), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(false), fn () => null);
+
+        self::assertTrue($outcome->rolledBack);
+        self::assertSame(['resources', 'prepare', 'release', 'rollback:6'], $deployer->calls);
+    }
+
+    public function test_event_mode_a_failed_first_deploy_reports_no_removal_when_the_api_was_kept(): void
+    {
+        $deployer = new FakeDeployer(null, consoleVersion: '1');
+        $deployer->apiCreated = false;
+        $steps = [];
+
+        $this->pipeline()->deploy($this->eventConfig(domains: false), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(false), function (string $key) use (&$steps): void { $steps[] = $key; });
+
+        self::assertContains('rollback:none', $deployer->calls);
+        self::assertNotContains('deploy.web_api_removed', $steps);
+    }
+
+    public function test_assets_uploaded_before_commands(): void
+    {
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+
+        $this->pipeline()->deploy($this->eventConfig(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null, $this->plan($deployer, [new CommandResult(0, '')], ['migrate --force']));
+
+        self::assertSame(['prepare', 'assets', 'console:migrate --force@7', 'release'], array_slice($deployer->calls, 1, 4));
+        self::assertSame($deployer->console, $deployer->assetsConsole, 'the public/ files come from the console package');
+    }
+
+    public function test_event_mode_a_failed_asset_upload_stops_the_deploy_before_traffic_moves(): void
+    {
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+        $deployer->assetsError = DeployException::make('deploy.web_assets_not_owned', ['bucket' => 'b']);
+
+        try {
+            $this->pipeline()->deploy($this->eventConfig(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected the upload error');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_not_owned', $e->key);
+        }
+        self::assertSame(['resources', 'prepare', 'assets'], $deployer->calls);
+    }
+
+    public function test_event_mode_a_failed_switch_clean_up_is_a_warning(): void
+    {
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+        $deployer->switchError = new \RuntimeException('lambda-web:DeleteWebFunction denied');
+        $steps = [];
+
+        $outcome = $this->pipeline()->deploy($this->eventConfig(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), function (string $key, array $params = []) use (&$steps): void { $steps[] = [$key, $params]; });
+
+        self::assertTrue($outcome->verification->ok);
+        self::assertContains(['deploy.web_switch_failed', ['error' => 'lambda-web:DeleteWebFunction denied']], $steps);
+        self::assertContains('deploy.web_switch_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+        self::assertSame(['switch', 'warm', 'prune'], array_slice($deployer->calls, -3), 'the deploy still finishes');
+    }
+
+    public function test_event_mode_no_switch_and_no_prune_when_the_domains_fail_or_the_verify_does(): void
+    {
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+        $deployer->domainsError = new \RuntimeException('stack failed');
+        try {
+            $this->pipeline()->deploy($this->eventConfig(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected the domains error');
+        } catch (\RuntimeException) {
+        }
+        self::assertNotContains('switch', $deployer->calls, 'the old mode keeps serving: nothing of it is deleted');
+        self::assertNotContains('prune', $deployer->calls, 'the files of the live version stay');
+
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+        $this->pipeline()->deploy($this->eventConfig(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(false), fn () => null);
+        self::assertSame(['resources', 'prepare', 'assets', 'release', 'rollback:6'], $deployer->calls);
+    }
+
+    public function test_function_mode_still_looks_for_a_switch_once_verified(): void
+    {
+        $deployer = new FakeDeployer('6');
+
+        $this->pipeline()->deploy($this->config(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+
+        self::assertSame(1, $deployer->switchLookups, 'event to function cleans up after a verified deploy');
+        self::assertNotContains('assets', $deployer->calls);
+    }
+
+    public function test_event_mode_too_many_public_entries_are_refused_before_any_change(): void
+    {
+        for ($i = 0; $i <= \Multiapi\Arco\Deploy\Domains\DomainStack::MAX_BEHAVIORS; $i++) {
+            file_put_contents("$this->project/public/file$i.txt", 'x');
+        }
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+
+        try {
+            $this->pipeline()->deploy($this->eventConfig(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_too_many_paths', $e->key);
+            self::assertSame(['count' => 76, 'max' => 75], $e->params);
+        }
+        self::assertSame(0, $deployer->ownershipChecks, 'refused before any AWS call');
+        self::assertSame([], $deployer->calls);
     }
 }

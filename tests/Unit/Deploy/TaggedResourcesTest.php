@@ -516,4 +516,35 @@ final class TaggedResourcesTest extends TestCase
         self::assertSame([['iam:role', 'arco-shop-production-network', false]], array_map(fn (array $r) => [$r['type'], $r['name'], $r['retained']], $resources));
         self::assertSame('arco-shop-production-network', $mocks->params[2]['RoleName']);
     }
+
+    public function test_api_rule_and_assets_bucket_listed_and_marked_deleted(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production')->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(['ResourceTagMappingList' => [
+                self::mapping('arn:aws:apigateway:us-east-1::/apis/a1b2c3'),
+                self::mapping('arn:aws:events:us-east-1:111111111111:rule/arco-shop-production-web-warm'),
+                self::mapping('arn:aws:s3:::shop-production-assets-111111111111', extra: ['arco:managed' => 'web-assets']),
+                self::mapping('arn:aws:lambda:us-east-1:111111111111:function:shop-production-web'),
+                self::mapping('arn:aws:logs:us-east-1:111111111111:log-group:/aws/lambda/shop-production-web'),
+                self::mapping('arn:aws:s3:::shop-production-uploads-111111111111'),
+            ]]),
+            AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
+        );
+
+        $byName = [];
+        foreach (self::subject($mocks)->list($config) as $resource) {
+            $byName[$resource['type'] . ' ' . $resource['name']] = [$resource['retained'], $resource['source']];
+        }
+
+        self::assertSame([
+            'apigateway:apis a1b2c3' => [false, 'default'],
+            'events:rule arco-shop-production-web-warm' => [false, 'default'],
+            'lambda:function shop-production-web' => [false, 'default'],
+            'logs:log-group /aws/lambda/shop-production-web' => [true, 'default'],
+            's3 shop-production-assets-111111111111' => [false, 'default'],
+            's3 shop-production-uploads-111111111111' => [true, null],
+        ], $byName);
+    }
 }

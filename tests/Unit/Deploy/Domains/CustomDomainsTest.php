@@ -11,6 +11,9 @@ use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Config\Environment;
 use Multiapi\Arco\Deploy\DeployException;
 use Multiapi\Arco\Deploy\Domains\CustomDomains;
+use Multiapi\Arco\Deploy\Domains\DomainStack;
+use Multiapi\Arco\Deploy\Domains\StackOrigin;
+use Multiapi\Arco\Deploy\Domains\StackRoute;
 use Multiapi\Arco\Tests\Unit\Deploy\AwsMocks;
 use PHPUnit\Framework\TestCase;
 
@@ -590,6 +593,34 @@ final class CustomDomainsTest extends TestCase
         $this->domains($this->config())->remove($this->config(), $this->step());
 
         self::assertSame([], $this->steps);
+        self::assertSame([], $this->dnsAws->calls);
+    }
+
+    public function test_too_many_http_routes_without_a_default_origin_name_the_routes(): void
+    {
+        $routes = array_map(fn (int $i) => new StackRoute("/f$i", 'arco-assets', false, true), range(1, DomainStack::MAX_BEHAVIORS + 1));
+        try {
+            $this->domains($this->config())->deploy($this->config(), 'abc.lambda-url.us-east-1.on.aws', [], self::TAGS, $this->step(), null, [], $routes);
+            self::fail('Expected the deploy to refuse.');
+        } catch (DeployException $e) {
+            self::assertSame('config.http_via_domain_too_many_routes', $e->key);
+            self::assertSame(['count' => 76, 'max' => 75], $e->params);
+        }
+    }
+
+    public function test_too_many_behaviors_refused(): void
+    {
+        $assets = new StackOrigin('arco-assets', 'shop-production-assets-111.s3.us-east-1.amazonaws.com', StackOrigin::S3, 30);
+        $routes = array_map(fn (int $i) => new StackRoute("/f$i", 'arco-assets', false, true), range(1, DomainStack::MAX_BEHAVIORS - 1));
+        $api = new StackOrigin('arco-web', 'abc.execute-api.us-east-1.amazonaws.com', StackOrigin::NONE, 30, ['x-arco-origin' => 's']);
+        try {
+            $this->domains($this->config())->deploy($this->config(), 'abc.execute-api.us-east-1.amazonaws.com', ['/a/*', '/b/*'], self::TAGS, $this->step(), null, [$assets], $routes, $api);
+            self::fail('Expected the deploy to refuse.');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_too_many_paths', $e->key);
+            self::assertSame(['count' => 76, 'max' => 75], $e->params);
+        }
+        self::assertSame([], $this->aws->calls, 'refused before any AWS call');
         self::assertSame([], $this->dnsAws->calls);
     }
 }

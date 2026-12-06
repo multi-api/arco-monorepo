@@ -7,6 +7,9 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Config\Environment;
 use Multiapi\Arco\Deploy\Domains\DomainStack;
+use Multiapi\Arco\Deploy\Domains\StackOrigin;
+use Multiapi\Arco\Deploy\Domains\StackRoute;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class DomainStackTest extends TestCase
@@ -167,5 +170,88 @@ final class DomainStackTest extends TestCase
         $json = DomainStack::body($this->template());
         self::assertIsArray(json_decode($json, true));
         self::assertStringContainsString('"/build/*"', DomainStack::body($this->template(cachedPaths: ['/build/*'])), 'slashes are not escaped');
+    }
+
+    /** @return iterable<string, array{string, list<string>, bool}> */
+    public static function functionModeCases(): iterable
+    {
+        yield 'paths-oac' => ['paths-oac', ['/build/*', '/favicon.ico'], true];
+        yield 'paths-nooac' => ['paths-nooac', ['/build/*', '/favicon.ico'], false];
+        yield 'nopaths-oac' => ['nopaths-oac', [], true];
+        yield 'nopaths-nooac' => ['nopaths-nooac', [], false];
+    }
+
+    /**
+     * Function mode (the Web Function as default origin) renders byte for byte as before event mode.
+     *
+     * @param list<string> $cachedPaths
+     */
+    #[DataProvider('functionModeCases')]
+    public function test_function_mode_template_is_unchanged(string $case, array $cachedPaths, bool $originAccess): void
+    {
+        $fixture = __DIR__ . "/fixtures/event-base-$case.json";
+        $body = DomainStack::body(DomainStack::template($this->config(), 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, $cachedPaths, $originAccess));
+        self::assertSame(file_get_contents($fixture), $body);
+    }
+
+    public function test_event_mode_template(): void
+    {
+        $api = new StackOrigin('arco-web', 'abc.execute-api.us-east-1.amazonaws.com', StackOrigin::NONE, 32, ['x-arco-origin' => 's3cret']);
+        $assets = new StackOrigin('arco-assets', 'shop-production-assets-111.s3.us-east-2.amazonaws.com', StackOrigin::S3, 30);
+        $routes = [new StackRoute('/build/*', 'arco-assets', false, true), new StackRoute('/robots.txt', 'arco-assets', false, true)];
+        $template = DomainStack::template($this->config(), 'abc.execute-api.us-east-1.amazonaws.com', self::CERT, [], true, [$assets], $routes, $api);
+        $resources = $template['Resources'];
+        $distribution = $resources['Distribution']['Properties']['DistributionConfig'];
+
+        self::assertSame(['ForwardHost', 'OriginAccessS3', 'Distribution'], array_keys($resources), 'no lambda access control: API Gateway does not take OAC');
+        self::assertSame([
+            'Name' => 'arco-shop-production-oac-s3',
+            'Description' => 'Arco: signs requests to the S3 origins of shop/production',
+            'OriginAccessControlOriginType' => 's3',
+            'SigningBehavior' => 'always',
+            'SigningProtocol' => 'sigv4',
+        ], $resources['OriginAccessS3']['Properties']['OriginAccessControlConfig']);
+
+        self::assertSame([
+            [
+                'Id' => 'arco-web',
+                'DomainName' => 'abc.execute-api.us-east-1.amazonaws.com',
+                'CustomOriginConfig' => ['OriginProtocolPolicy' => 'https-only', 'HTTPSPort' => 443, 'OriginSSLProtocols' => ['TLSv1.2'], 'OriginReadTimeout' => 32, 'OriginKeepaliveTimeout' => 5],
+                'OriginCustomHeaders' => [['HeaderName' => 'x-arco-origin', 'HeaderValue' => 's3cret']],
+            ],
+            [
+                'Id' => 'arco-assets',
+                'DomainName' => 'shop-production-assets-111.s3.us-east-2.amazonaws.com',
+                'S3OriginConfig' => ['OriginAccessIdentity' => ''],
+                'OriginAccessControlId' => ['Fn::GetAtt' => ['OriginAccessS3', 'Id']],
+            ],
+        ], $distribution['Origins']);
+
+        $default = $distribution['DefaultCacheBehavior'];
+        self::assertSame('arco-web', $default['TargetOriginId']);
+        self::assertSame(['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'], $default['AllowedMethods']);
+        self::assertSame(DomainStack::CACHING_DISABLED, $default['CachePolicyId']);
+        self::assertSame(DomainStack::ALL_VIEWER_EXCEPT_HOST_HEADER, $default['OriginRequestPolicyId']);
+        self::assertSame([['EventType' => 'viewer-request', 'FunctionARN' => ['Fn::GetAtt' => ['ForwardHost', 'FunctionARN']]]], $default['FunctionAssociations']);
+
+        self::assertSame(['/build/*', '/robots.txt'], array_column($distribution['CacheBehaviors'], 'PathPattern'));
+        foreach ($distribution['CacheBehaviors'] as $behavior) {
+            self::assertSame('arco-assets', $behavior['TargetOriginId']);
+            self::assertSame(['GET', 'HEAD'], $behavior['AllowedMethods']);
+            self::assertSame(DomainStack::CACHING_OPTIMIZED, $behavior['CachePolicyId']);
+            self::assertArrayNotHasKey('OriginRequestPolicyId', $behavior);
+        }
+    }
+
+    public function test_event_mode_cached_paths_target_the_default_origin(): void
+    {
+        $api = new StackOrigin('arco-web', 'abc.execute-api.us-east-1.amazonaws.com', StackOrigin::NONE, 32, ['x-arco-origin' => 's3cret']);
+        $distribution = DomainStack::template($this->config(), 'abc.execute-api.us-east-1.amazonaws.com', self::CERT, ['/api/cached/*'], true, [], [], $api)['Resources']['Distribution']['Properties']['DistributionConfig'];
+        self::assertSame('arco-web', $distribution['CacheBehaviors'][0]['TargetOriginId']);
+    }
+
+    public function test_max_behaviors(): void
+    {
+        self::assertSame(75, DomainStack::MAX_BEHAVIORS, 'CloudFront\'s default quota: cache behaviors per distribution');
     }
 }

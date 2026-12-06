@@ -203,4 +203,12 @@ final class PolicyBuilderTest extends TestCase
 
         self::assertArrayNotHasKey('ArcoTenantDomains', array_column($doc['Statement'], null, 'Sid'));
     }
+
+    public function test_event_web_function_log_group(): void
+    {
+        // Event mode: the web function is a classic function, logging to /aws/lambda/<app>-<env>-web like the others.
+        $doc = PolicyBuilder::document('us-east-1', '111111111111', 'shop-production', [], [], null, [], ['shop-production-web']);
+
+        self::assertContains('arn:aws:logs:us-east-1:111111111111:log-group:/aws/lambda/shop-production-web:*', $doc['Statement'][0]['Resource']);
+    }
 }

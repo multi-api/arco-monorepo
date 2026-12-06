@@ -41,6 +41,15 @@ final class PackageRequirementsTest extends TestCase
         );
     }
 
+    public function test_event_mode_requires_loop_options(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        self::assertSame(
+            ["web('event')" => [['multiapi/arco-laravel:^0.30', 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]]],
+            PackageRequirements::forConfig($config),
+        );
+    }
+
     public function test_via_domain_needs_a_loop_that_knows_trusted_proxy(): void
     {
         $app = App::make('shop')->region('us-east-1')->domain('shop.example.com')->http('status', routes: ['/s'], via: 'domain');

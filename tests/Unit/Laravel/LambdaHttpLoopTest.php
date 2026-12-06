@@ -2,7 +2,10 @@
 
 namespace Multiapi\Arco\Tests\Unit\Laravel;
 
+use Multiapi\Arco\ConsoleRuntime\Telemetry;
+use Multiapi\Arco\Laravel\Http\BufferedResponseWriter;
 use Multiapi\Arco\Laravel\Http\LambdaHttpLoop;
+use Multiapi\Arco\Laravel\Http\LoopOptions;
 use Multiapi\Arco\Laravel\Queue\RuntimeApiClient;
 use Multiapi\Arco\Tests\Support\RuntimeApiEmulator;
 use Multiapi\Arco\Tests\Support\TempPaths;
@@ -488,5 +491,266 @@ final class LambdaHttpLoopTest extends TestCase
         ]));
 
         self::assertSame(['doc' => ['a.txt', $content]], self::json($response)['files']);
+    }
+
+    private function eventLoop(?string $secret = 's3cr3t', ?string $publicDir = null, ?int $requests = null, ?BufferedResponseWriter $writer = null, ?RuntimeApiClient $client = null, ?Telemetry $telemetry = null): LambdaHttpLoop
+    {
+        return new LambdaHttpLoop(
+            $this->test->app,
+            $client ?? new RuntimeApiClient('127.0.0.1:1'),
+            new LoopOptions(mode: LoopOptions::EVENT, originSecret: $secret, requestsPerProcess: $requests, publicDir: $publicDir),
+            $telemetry,
+            writer: $writer,
+        );
+    }
+
+    /** @return array<string, string> */
+    private static function origin(string $secret = 's3cr3t'): array
+    {
+        return ['x-arco-origin' => $secret];
+    }
+
+    private function publicDir(): string
+    {
+        $dir = TempPaths::path('arco-http-public-');
+        mkdir($dir . '/public', 0777, true);
+        file_put_contents($dir . '/public/robots.txt', 'User-agent: *');
+        file_put_contents($dir . '/public/.env', 'KEY=1');
+        file_put_contents($dir . '/public/index.php', '<?php');
+        return $dir . '/public';
+    }
+
+    public function test_warm_event_answers_without_laravel(): void
+    {
+        $loop = $this->eventLoop();
+
+        self::assertSame(['arco' => 'warm'], $loop->handle(['arco' => 'warm'], 'req-1', null));
+        self::assertSame([], $this->test->hits);
+        self::assertFalse($this->test->app->resolved(\Illuminate\Contracts\Http\Kernel::class));
+    }
+
+    public function test_origin_secret_required(): void
+    {
+        $loop = $this->eventLoop();
+
+        foreach ([[], ['x-arco-origin' => 'wrong']] as $headers) {
+            $response = $loop->handle(self::event('GET', '/usage', '', ['headers' => $headers]), 'req-1', null);
+            self::assertSame(403, $response['statusCode']);
+            self::assertSame('origin-denied', $response['headers']['x-arco-web']);
+        }
+        $check = $loop->handle(self::event('GET', '/.arco-http-check'), 'req-1', null);
+        self::assertSame(403, $check['statusCode']);
+        self::assertSame([], $this->test->hits);
+
+        $ok = $loop->handle(self::event('GET', '/usage', '', ['headers' => self::origin()]), 'req-1', null);
+        self::assertSame(200, $ok['statusCode']);
+    }
+
+    public function test_check_path_with_secret_is_not_served(): void
+    {
+        $loop = $this->eventLoop();
+        $response = $loop->handle(self::event('GET', '/.arco-http-check', '', ['headers' => self::origin()]), 'req-1', null);
+
+        self::assertSame(404, $response['statusCode']);
+        self::assertSame('not-served', $response['headers']['x-arco-http']);
+        self::assertSame([], $this->test->hits);
+    }
+
+    public function test_event_mode_serves_every_path(): void
+    {
+        $response = $this->eventLoop()->handle(self::event('GET', '/any/path', '', ['headers' => self::origin()]), 'req-1', null);
+
+        self::assertSame(200, $response['statusCode']);
+        self::assertSame('/any/path', self::json($response)['path']);
+    }
+
+    public function test_event_mode_without_secret_serves_without_trusting_proxies(): void
+    {
+        $loop = $this->eventLoop(null);
+        $json = self::json($loop->handle(self::event('GET', '/usage', '', ['headers' => ['cloudfront-viewer-address' => '9.9.9.9:1', 'x-forwarded-host' => 'evil.test']]), 'req-1', null));
+
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
+    }
+
+    public function test_event_mode_without_proof_ignores_the_trusted_proxy_flag(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), new LoopOptions(mode: LoopOptions::EVENT), null, true);
+        $json = self::json($loop->handle(self::event('GET', '/usage', '', ['headers' => ['cloudfront-viewer-address' => '9.9.9.9:1', 'x-forwarded-host' => 'evil.test']]), 'req-1', null));
+
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
+    }
+
+    public function test_static_file_before_app(): void
+    {
+        $public = $this->publicDir();
+        $loop = $this->eventLoop('s3cr3t', $public);
+        $headers = self::origin();
+
+        $robots = $loop->handle(self::event('GET', '/robots.txt', '', ['headers' => $headers]), 'req-1', null);
+        self::assertSame(200, $robots['statusCode']);
+        self::assertSame('User-agent: *', $robots['body']);
+        self::assertSame([], $this->test->hits);
+
+        $head = $loop->handle(self::event('HEAD', '/robots.txt', '', ['headers' => $headers]), 'req-1', null);
+        self::assertSame(200, $head['statusCode']);
+        self::assertSame('', $head['body']);
+
+        foreach (['/index.php', '/.env'] as $path) {
+            $response = $loop->handle(self::event('GET', $path, '', ['headers' => $headers]), 'req-1', null);
+            self::assertSame(200, $response['statusCode']);
+            self::assertSame($path, self::json($response)['path']);
+        }
+        self::assertSame(['fallback:/index.php', 'fallback:/.env'], $this->test->hits);
+
+        // Only GET and HEAD read files: a POST goes to the app.
+        $post = $loop->handle(self::event('POST', '/robots.txt', '', ['headers' => $headers]), 'req-1', null);
+        self::assertSame('/robots.txt', self::json($post)['path']);
+    }
+
+    public function test_static_file_still_needs_the_origin_secret(): void
+    {
+        $loop = $this->eventLoop('s3cr3t', $this->publicDir());
+        $response = $loop->handle(self::event('GET', '/robots.txt'), 'req-1', null);
+
+        self::assertSame(403, $response['statusCode']);
+    }
+
+    public function test_trusted_proxy_only_with_valid_secret(): void
+    {
+        $loop = $this->eventLoop();
+        $json = self::json($loop->handle(self::event('GET', '/usage', '', ['headers' => self::origin() + [
+            'cloudfront-viewer-address' => '9.9.9.9:4433',
+            'x-forwarded-host' => 'shop.example.test',
+        ]]), 'req-1', null));
+
+        self::assertSame('9.9.9.9', $json['ip']);
+        self::assertSame('shop.example.test', $json['host']);
+
+        $denied = $loop->handle(self::event('GET', '/usage', '', ['headers' => ['x-arco-origin' => 'nope', 'cloudfront-viewer-address' => '9.9.9.9:4433']]), 'req-1', null);
+        self::assertSame(403, $denied['statusCode']);
+    }
+
+    public function test_gzip_follows_accept_encoding(): void
+    {
+        $loop = $this->eventLoop();
+        $plain = $loop->handle(self::event('GET', '/big', '', ['headers' => self::origin()]), 'req-1', null);
+        self::assertArrayNotHasKey('content-encoding', $plain['headers']);
+
+        $gzip = $loop->handle(self::event('GET', '/big', '', ['headers' => self::origin() + ['accept-encoding' => 'gzip, br']]), 'req-1', null);
+        self::assertSame('gzip', $gzip['headers']['content-encoding']);
+        self::assertTrue($gzip['isBase64Encoded']);
+        self::assertSame(str_repeat('abcdefgh', 400), gzdecode((string) base64_decode((string) $gzip['body'], true)));
+    }
+
+    public function test_http_mode_does_not_gzip(): void
+    {
+        $response = $this->handle(self::event('GET', '/usage', '', ['headers' => ['accept-encoding' => 'gzip']]));
+
+        self::assertArrayNotHasKey('content-encoding', $response['headers']);
+    }
+
+    public function test_http_mode_unchanged(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage']);
+
+        $other = $loop->handle(self::event('GET', '/other'), 'req-1', null);
+        self::assertSame(404, $other['statusCode']);
+        self::assertSame('not-served', $other['headers']['x-arco-http']);
+        // No warm-up in http mode: such an event is just an unlisted path.
+        self::assertSame(404, $loop->handle(['arco' => 'warm'], 'req-1', null)['statusCode']);
+    }
+
+    public function test_response_too_large_is_500(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $client = new RuntimeApiClient("127.0.0.1:{$this->api->port}");
+        $logs = [];
+        $writer = new BufferedResponseWriter($client->respond(...), 500, static function (string $line) use (&$logs): void {
+            $logs[] = $line;
+        });
+        $id = $this->api->enqueue(self::event('GET', '/big', '', ['headers' => self::origin()]));
+
+        self::assertSame(1, $this->eventLoop(requests: 1, writer: $writer, client: $client)->serve());
+
+        $answer = json_decode($this->api->await($id)['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($answer);
+        self::assertSame(500, $answer['statusCode']);
+        self::assertStringContainsString('response_too_large', $logs[0]);
+    }
+
+    public function test_warm_events_are_answered_and_not_counted(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $client = new RuntimeApiClient("127.0.0.1:{$this->api->port}");
+        $packets = [];
+        $telemetry = Telemetry::fromRuntime(['AWS_REGION' => 'us-east-1'], ['arcoVersion' => '1.0.0'], 'laravel', 1.0, static function (string $packet) use (&$packets): void {
+            $packets[] = $packet;
+        });
+        $warm = $this->api->enqueue(['arco' => 'warm']);
+        $web = $this->api->enqueue(self::event('GET', '/usage', '', ['headers' => self::origin()]));
+
+        self::assertSame(1, $this->eventLoop(requests: 1, client: $client, telemetry: $telemetry)->serve());
+
+        self::assertSame('{"arco":"warm"}', $this->api->await($warm)['body']);
+        self::assertSame('response', $this->api->await($web)['type']);
+        self::assertCount(1, $packets);
+        self::assertStringContainsString(' i=1 ', $packets[0] . ' ');
+    }
+
+    public function test_requests_per_process_ends_serve(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $this->process = new Process([PHP_BINARY, __DIR__ . '/Fixtures/http-app.php'], null, [
+            'AWS_LAMBDA_RUNTIME_API' => "127.0.0.1:{$this->api->port}",
+            'ARCO_TEST_PACKETS' => TempPaths::path('arco-http-packets-', '.txt'),
+            'ARCO_TEST_BASE' => TempPaths::path('arco-http-base-'),
+            'ARCO_WEB_MODE' => 'event',
+            'ARCO_REQUESTS_PER_PROCESS' => '2',
+        ]);
+        $this->process->setTimeout(60);
+        $first = $this->api->enqueue(self::event('GET', '/usage'));
+        $second = $this->api->enqueue(self::event('GET', '/usage'));
+        $third = $this->api->enqueue(self::event('GET', '/usage'));
+        $this->process->start();
+
+        self::assertSame('response', $this->api->await($first)['type']);
+        self::assertSame('response', $this->api->await($second)['type']);
+        $this->process->wait();
+        self::assertSame(0, $this->process->getExitCode());
+        try {
+            $this->api->await($third, 1);
+            self::fail('The third event must stay queued.');
+        } catch (\RuntimeException) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    public function test_a_timeout_limits_each_request(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), new LoopOptions(mode: LoopOptions::EVENT, timeout: 7));
+        $loop->handle(self::event('GET', '/usage'), 'req-1', null);
+
+        self::assertSame('7', ini_get('max_execution_time'));
+        set_time_limit(0);
+    }
+
+    public function test_options_from_the_environment(): void
+    {
+        $event = LoopOptions::fromEnvironment(['ARCO_WEB_MODE' => 'event', 'ARCO_ORIGIN_SECRET' => 'x', 'ARCO_REQUESTS_PER_PROCESS' => '50', 'ARCO_TIMEOUT' => '28'], '/var/task');
+        self::assertSame(LoopOptions::EVENT, $event->mode);
+        self::assertSame('x', $event->originSecret);
+        self::assertSame(50, $event->requestsPerProcess);
+        self::assertSame(28, $event->timeout);
+        self::assertSame('/var/task/app/public', $event->publicDir);
+
+        $http = LoopOptions::fromEnvironment(['ARCO_HTTP_ROUTES' => '["/a","/b/*"]'], '/var/task');
+        self::assertSame(LoopOptions::HTTP, $http->mode);
+        self::assertSame(['/a', '/b/*'], $http->routes);
+        self::assertNull($http->originSecret);
+
+        $this->expectException(\InvalidArgumentException::class);
+        LoopOptions::fromEnvironment(['ARCO_HTTP_ROUTES' => '[]'], '/var/task');
     }
 }

@@ -6,6 +6,9 @@ use Multiapi\Arco\Config\Environment;
 // The real-AWS end-to-end run (composer test:e2e-aws) deploys under its own app name per run.
 $app = getenv('ARCO_E2E_APP') ?: 'arco-example';
 $e2eAccount = getenv('ARCO_E2E_ACCOUNT') ?: null;
+// Set only by the run's event web mode check (AwsE2eTest::test_event_web_mode_with_domain), for its own app name.
+$e2eWeb = getenv('ARCO_E2E_WEB') ?: null;
+$e2eDomain = getenv('ARCO_E2E_DOMAIN') ?: null;
 
 return App::make($app)
     ->region('us-east-1')
@@ -35,10 +38,19 @@ return App::make($app)
             'APP_DEBUG' => 'false',
             'APP_KEY' => 'base64:' . base64_encode(str_repeat('a', 32)),
         ]))
+    // Local end-to-end run of event web mode: a classic Lambda function behind an API Gateway HTTP API, with a
+    // warm-up rule. No domain(): the Floci check covers the function, its API and remove (bin/test-docker e2e).
+    ->environment('floci-event', fn (Environment $env) => $env
+        ->web('event', warm: 5)
+        ->variables([
+            'APP_ENV' => 'production',
+            'APP_DEBUG' => 'false',
+            'APP_KEY' => 'base64:' . base64_encode(str_repeat('a', 32)),
+        ]))
     // Real AWS, Lambda URL only: the manual real-AWS end-to-end run (composer test:e2e-aws,
     // docs/maintainers/e2e.md), which creates the APP_KEY parameter itself. With ARCO_E2E_ACCOUNT set,
     // every arco command also refuses credentials of any other account.
-    ->environment('e2e', function (Environment $env) use ($app, $e2eAccount) {
+    ->environment('e2e', function (Environment $env) use ($app, $e2eAccount, $e2eWeb, $e2eDomain) {
         $env->permissionsBoundary('arn:aws:iam::aws:policy/PowerUserAccess')
             ->console()
             ->scheduler(1)
@@ -59,6 +71,12 @@ return App::make($app)
             ]);
         if ($e2eAccount !== null) {
             $env->account($e2eAccount);
+        }
+        if ($e2eWeb === 'event') {
+            $env->web('event');
+        }
+        if ($e2eDomain !== null) {
+            $env->domain([$e2eDomain]);
         }
         return $env;
     });

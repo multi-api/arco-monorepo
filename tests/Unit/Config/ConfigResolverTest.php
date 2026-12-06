@@ -657,4 +657,42 @@ final class ConfigResolverTest extends TestCase
         self::assertNull(ConfigResolver::resolve($raw, 'local')->vpc);
         self::assertNull(ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production')->vpc);
     }
+
+    public function test_web_event_from_environment_overrides_app(): void
+    {
+        $raw = App::make('shop')->region('us-east-1')->web('function')
+            ->environment('production', fn (Environment $e) => $e->web('event', memory: 512))
+            ->toArray();
+
+        $c = ConfigResolver::resolve($raw, 'production');
+
+        self::assertSame('event', $c->web->mode);
+        self::assertSame(512, $c->web->memory);
+        self::assertSame(5, $c->web->warm);
+        self::assertSame('environment', $c->sources['web']);
+        self::assertSame('shop-production-web', $c->webFunctionName());
+    }
+
+    public function test_event_mode_defaults_timeout_to_28(): void
+    {
+        $event = fn (?int $timeout) => ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')->environment('production', function (Environment $e) use ($timeout) {
+                $e->web('event');
+                return $timeout === null ? $e : $e->timeout($timeout);
+            })->toArray(),
+            'production',
+        );
+
+        self::assertSame(28, $event(null)->timeout);
+        self::assertSame('default', $event(null)->sources['timeout']);
+        self::assertSame(20, $event(20)->timeout);
+        self::assertSame(30, ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production')->timeout);
+    }
+
+    public function test_declared_environments(): void
+    {
+        $raw = App::make('shop')->region('us-east-1')->environment('a')->environment('b-web')->toArray();
+
+        self::assertSame(['a', 'b-web'], ConfigResolver::resolve($raw, 'a')->declaredEnvironments);
+    }
 }
