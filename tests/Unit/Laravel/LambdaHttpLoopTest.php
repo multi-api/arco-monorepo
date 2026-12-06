@@ -500,7 +500,7 @@ final class LambdaHttpLoopTest extends TestCase
             $client ?? new RuntimeApiClient('127.0.0.1:1'),
             new LoopOptions(mode: LoopOptions::EVENT, originSecret: $secret, requestsPerProcess: $requests, publicDir: $publicDir),
             $telemetry,
-            $writer,
+            writer: $writer,
         );
     }
 
