@@ -43,6 +43,8 @@ final class AwsE2eTest extends TestCase
     private static bool $mayHaveCreated = false;
     /** @var array<string, mixed> arco info --json after the deploy */
     private static array $info = [];
+    /** ARCO_E2E_DOMAIN as the run started; taken out of this process's environment so no other deploy gets domain(). */
+    private static ?string $eventDomain = null;
     /** @var array<string, string|false> while set, the environment of every arco process instead of the run's app (false unsets) */
     private static array $envOverride = [];
 
@@ -64,7 +66,7 @@ final class AwsE2eTest extends TestCase
             return self::$envOverride;
         }
         \assert(self::$runApp !== null);
-        return ['ARCO_E2E_APP' => self::$runApp];
+        return ['ARCO_E2E_APP' => self::$runApp, ...self::WITHOUT_EVENT_KNOBS];
     }
 
     public static function setUpBeforeClass(): void
@@ -84,6 +86,12 @@ final class AwsE2eTest extends TestCase
         self::$runApp = AwsE2eCleanup::newAppName();
         // The config loader of this process (dry-run listing) reads arco.php the way the CLI does.
         self::setEnv('ARCO_E2E_APP', self::$runApp);
+        // The event web mode check's knobs reach arco.php only through its own processes, never the main deploy's
+        // (nor the dry run's in-process config load).
+        $domain = getenv('ARCO_E2E_DOMAIN');
+        self::$eventDomain = is_string($domain) && $domain !== '' ? $domain : null;
+        self::setEnv('ARCO_E2E_DOMAIN', null);
+        self::setEnv('ARCO_E2E_WEB', null);
         self::$app = self::copyExample();
         fwrite(STDERR, sprintf("\n[e2e-aws] account %s, profile %s, app %s, %s\n", $account, $profile, self::$runApp, self::$dryRun ? 'DRY RUN' : 'REAL RUN'));
 
@@ -176,8 +184,8 @@ final class AwsE2eTest extends TestCase
      */
     public function test_event_web_mode_with_domain(): void
     {
-        $domain = getenv('ARCO_E2E_DOMAIN');
-        if (! is_string($domain) || $domain === '') {
+        $domain = self::$eventDomain;
+        if ($domain === null) {
             self::markTestSkipped('Needs ARCO_E2E_DOMAIN, a name under a Route 53 hosted zone of the E2E account (docs/maintainers/e2e.md).');
         }
         \assert(self::$aws !== null && self::$cleanup !== null);

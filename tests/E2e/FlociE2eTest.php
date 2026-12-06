@@ -437,6 +437,9 @@ final class FlociE2eTest extends TestCase
                 self::assertMatchesRegularExpression('/^[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/', $host, '[event] the deploy failed, and not on the API URL Floci hands out' . $context);
                 self::assertNotSame([], $started('deploy.verifying'), '[event] the deploy failed before verification' . $context);
                 self::assertSame('failed', $result['outcome'] ?? null, '[event] outcome' . $context);
+                $error = is_array($result['error'] ?? null) ? $result['error'] : [];
+                self::assertSame('deploy.verify_failed', $error['key'] ?? null, '[event] the deploy failed, and not on verification' . $context);
+                self::assertStringContainsString('Could not resolve host: ' . $host, (string) json_encode($error, JSON_UNESCAPED_SLASHES), '[event] verification failed, and not on the unresolvable API URL' . $context);
                 self::assertNotSame([], $started('deploy.web_api_removed'), '[event] the failed first deploy did not remove its HTTP API' . $context);
                 $gap = "Known Floci gap: API Gateway v2: Floci hands out the API URL $apiUrl, which does not lead to Floci, so the deploy's "
                     . 'verification of /up cannot reach it (' . E2eHttp::excerpt((string) json_encode($result['error'] ?? null), 300) . '). '

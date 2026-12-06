@@ -14,6 +14,9 @@ use Symfony\Component\Process\Process;
  */
 trait E2eChecks
 {
+    /** arco.php's event web mode knobs, unset for every arco process but the event web mode check's. */
+    private const WITHOUT_EVENT_KNOBS = ['ARCO_E2E_WEB' => false, 'ARCO_E2E_DOMAIN' => false];
+
     /** The copy of examples/laravel the CLI runs in. */
     private static ?string $app = null;
     /** The function URL from arco info --json, without a trailing slash. */
@@ -30,10 +33,15 @@ trait E2eChecks
     /** The IAM client of the account the suite deploys to. */
     abstract protected static function iam(): IamClient;
 
-    /** @return array<string, string|false> extra environment for every arco process (false unsets a variable) */
+    /**
+     * Extra environment for every arco process (false unsets a variable). The event web mode knobs of arco.php
+     * (ARCO_E2E_WEB, ARCO_E2E_DOMAIN) are always unset here: only the check that owns them passes them on.
+     *
+     * @return array<string, string|false>
+     */
     protected static function processEnv(): array
     {
-        return [];
+        return self::WITHOUT_EVENT_KNOBS;
     }
 
     protected function setUp(): void
