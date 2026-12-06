@@ -11,6 +11,30 @@ composer require multiapi/arco-laravel:^0.28
 vendor/bin/arco info --env=staging     # validation runs here: errors and deprecations name the fix
 ```
 
+## Unreleased: event web mode (experimental)
+
+Existing configurations need no change: function mode, the default, deploys as before. To use `web('event')` (see
+[Event web mode](configuration.md#event-web-mode)):
+
+- Upgrade `multiapi/arco-laravel` to the same version as `multiapi/arco`; `arco deploy` refuses `web('event')` with an
+  older one (`deploy.needs_packages`).
+- Add the API Gateway, Lambda (`*-web`), EventBridge and, with `domain()`, S3 actions of
+  [Permissions for event web mode](getting-started.md#permissions-for-event-web-mode) to the deploy profile.
+- In event mode `timeout()` is at most 29 seconds (28 when not set), and `auth('iam')` and `tenantDomains()` are
+  refused. Responses are limited to 6 MB and are not streamed.
+- Switch an environment that has `domain()` with `domain()` still set: the same distribution moves to the new origin
+  without downtime. Without `domain()` the web address changes.
+- Moving from Bref: [Migrating from Bref](migrating-from-bref.md).
+
+Also in this release, for every app:
+
+- An HTTP function answer over 6 MB is now a clear `500` with the header `x-arco-error: response-too-large` (and a
+  `response_too_large` log line) instead of an opaque Lambda error. Nothing to change.
+- `arco deploy --json` and `arco remove --json` results gain `web` (`null` for `remove`), and `arco info --json` and
+  `arco info --resources --json` gain `web`. Tools that read these documents need no change (keys are only added).
+- Every verified function-mode deploy reads `lambda:GetFunctionConfiguration` on `<app>-<env>-web` to clean up after
+  a switch back from event mode. A profile without that permission skips it silently: nothing to add.
+
 ## Upgrading to 0.28.1
 
 These refusals only catch configurations that were already broken or dangerous:
