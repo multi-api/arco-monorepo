@@ -300,8 +300,11 @@ final class AssetsBucket
         return count($delete);
     }
 
-    /** Empties (every version) and deletes the bucket; a bucket that is already gone is fine, one that is not ours is refused. */
-    /** @param array<string, string> $tags the arco:app and arco:environment tags the bucket must carry */
+    /**
+     * Empties (every version) and deletes the bucket; a bucket that is already gone is fine, one that is not ours is refused.
+     *
+     * @param array<string, string> $tags the arco:app and arco:environment tags the bucket must carry
+     */
     public function remove(string $bucket, array $tags): void
     {
         try {
