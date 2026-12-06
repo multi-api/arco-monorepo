@@ -24,6 +24,11 @@ final class StaticFilesTest extends TestCase
         file_put_contents($this->public . '/index.php', '<?php echo 1;');
         file_put_contents($this->public . '/data.bin', "\x00\x01");
         file_put_contents($this->public . '/data.unknownext', 'x');
+        foreach (['page.phtml', 'tool.phar', 'config.inc'] as $name) {
+            file_put_contents($this->public . '/' . $name, 'x');
+        }
+        mkdir($this->public . '/build/.vite');
+        file_put_contents($this->public . '/build/.vite/manifest.json', '{}');
         symlink($this->root . '/secret.txt', $this->public . '/link.txt');
     }
 
@@ -68,6 +73,10 @@ final class StaticFilesTest extends TestCase
             'dotfile' => ['/.env'],
             'php' => ['/index.php'],
             'php uppercase' => ['/INDEX.PHP'],
+            'phtml' => ['/page.phtml'],
+            'phar' => ['/tool.phar'],
+            'inc' => ['/config.inc'],
+            'dotted directory' => ['/build/.vite/manifest.json'],
             'missing' => ['/nope.txt'],
             'directory' => ['/build'],
             'root' => ['/'],
@@ -79,6 +88,20 @@ final class StaticFilesTest extends TestCase
     public function test_it_refuses(string $path): void
     {
         self::assertNull(StaticFiles::response($this->public, $path));
+    }
+
+    public function test_a_file_over_the_cap_is_a_clear_500(): void
+    {
+        $handle = fopen($this->public . '/big.bin', 'wb');
+        self::assertNotFalse($handle);
+        ftruncate($handle, StaticFiles::MAX_BYTES + 1);
+        fclose($handle);
+
+        $response = StaticFiles::response($this->public, '/big.bin');
+
+        self::assertNotNull($response);
+        self::assertSame(500, $response->getStatusCode());
+        self::assertSame('static-file-too-large', $response->headers->get('x-arco-error'));
     }
 
     public function test_a_missing_public_dir_serves_nothing(): void

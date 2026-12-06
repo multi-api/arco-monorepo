@@ -36,7 +36,7 @@ final class BufferedResponseWriter implements ResponseWriter
 
     public function write(string $requestId, array $answer): void
     {
-        $json = json_encode($answer, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
+        $json = json_encode($answer, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $bytes = strlen($json);
         if ($bytes > $this->limit) {
             ($this->log)(json_encode(['arco' => 'error', 'type' => 'response_too_large', 'bytes' => $bytes, 'requestId' => $requestId], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));

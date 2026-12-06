@@ -26,6 +26,18 @@ final class BufferedResponseWriterTest extends TestCase
         self::assertSame(self::answer('hi'), json_decode($sent[0][1], true));
     }
 
+    public function test_non_ascii_text_is_not_escaped(): void
+    {
+        $sent = [];
+        $writer = new BufferedResponseWriter(static function (string $id, string $json) use (&$sent): void {
+            $sent[] = $json;
+        });
+        $writer->write('r1', self::answer('café 日本'));
+
+        self::assertStringContainsString('café 日本', $sent[0]);
+        self::assertSame('café 日本', json_decode($sent[0], true)['body']);
+    }
+
     public function test_too_large_answer_becomes_500(): void
     {
         $sent = [];

@@ -80,6 +80,16 @@ final class FunctionUrlEventTest extends TestCase
         self::assertNotSame('shop.example.com', $request->headers->get('x-forwarded-host'));
     }
 
+    public function test_the_origin_secret_never_reaches_the_app(): void
+    {
+        foreach ([false, true] as $trusted) {
+            $request = FunctionUrlEvent::toRequest(self::event(['x-arco-origin' => 's3cr3t', 'x-other' => 'kept']), trustedProxy: $trusted);
+
+            self::assertFalse($request->headers->has('x-arco-origin'));
+            self::assertSame('kept', $request->headers->get('x-other'));
+        }
+    }
+
     public function test_request_context_attribute(): void
     {
         $request = FunctionUrlEvent::toRequest(self::event());

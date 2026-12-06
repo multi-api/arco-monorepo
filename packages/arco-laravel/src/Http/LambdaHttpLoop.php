@@ -119,7 +119,8 @@ final class LambdaHttpLoop
         }
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
         $path = rawurldecode(FunctionUrlEvent::path($event));
-        $trusted = $this->trustedProxy;
+        // Event mode trusts the viewer headers only on proof (the origin secret), whatever the constructor was told.
+        $trusted = $this->options->mode === LoopOptions::EVENT ? false : $this->trustedProxy;
         if ($this->options->mode === LoopOptions::EVENT) {
             $secret = $this->options->originSecret;
             if ($secret !== null) {

@@ -573,6 +573,15 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
     }
 
+    public function test_event_mode_without_proof_ignores_the_trusted_proxy_flag(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), new LoopOptions(mode: LoopOptions::EVENT), null, true);
+        $json = self::json($loop->handle(self::event('GET', '/usage', '', ['headers' => ['cloudfront-viewer-address' => '9.9.9.9:1', 'x-forwarded-host' => 'evil.test']]), 'req-1', null));
+
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $json['host']);
+    }
+
     public function test_static_file_before_app(): void
     {
         $public = $this->publicDir();

@@ -1,7 +1,7 @@
 <?php declare(strict_types=1);
 
 // Arco HTTP loop: the process http.php execs. Boots the app once, in web mode like public/index.php, and serves
-// Function URL events through multiapi/arco-laravel's LambdaHttpLoop until the Runtime API fails.
+// Function URL and API Gateway (payload 2.0) events through multiapi/arco-laravel's LambdaHttpLoop until the Runtime API fails.
 
 use Multiapi\Arco\ConsoleRuntime\Preparation;
 use Multiapi\Arco\ConsoleRuntime\RuntimeApi;
