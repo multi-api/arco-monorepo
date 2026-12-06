@@ -1390,14 +1390,21 @@ to you does not send the header described below.
     body,
   });
   ```
+
+  Laravel's CSRF protection also applies to a POST route that lives in `routes/web.php`: exempt it (or serve it from
+  `routes/api.php`), or it answers `419`.
 - **Trusted proxy.** Arco sets `ARCO_HTTP_BEHIND_CLOUDFRONT=1` on the function. It then takes the host from
   `X-Forwarded-Host` (set by Arco's viewer function on the distribution) and the client IP from `CloudFront-Viewer-Address`
   (the distribution forwards it through the managed `AllViewerExceptHostHeader` origin request policy); other forwarded
   headers are still dropped. A function with `via: 'url'` ignores these headers and drops any `CloudFront-*` header a caller sends.
+  The trust boundary is IAM: an AWS principal in your account allowed `lambda:InvokeFunctionUrl` on the function can call
+  its Function URL directly with a signed request, set those headers and reach any route of the app. Grant that
+  permission only to roles you trust as much as CloudFront (the deploy profile needs it for its check).
 - **Sessions must live in a shared store** (`database`, `redis` or `dynamodb`, not `file` or `array`) when the Web
   Function and the HTTP function both use them: they are different Lambda instances with different disks.
 - **Switching** a function between `'url'` and `'domain'` is a deploy. The Web Function keeps serving the paths until
-  CloudFront moves them. The function's Lambda permissions for CloudFront are `ArcoHttpCloudFrontUrl-<distributionId>`
+  CloudFront moves them. Switching to `'domain'` makes the Function URL IAM-only first (direct callers of the old public
+  URL get `403` from then on), then the stack routes the paths to it. The function's Lambda permissions for CloudFront are `ArcoHttpCloudFrontUrl-<distributionId>`
   and `ArcoHttpCloudFrontInvoke-<distributionId>` (principal `cloudfront.amazonaws.com`, `AWS:SourceArn` the
   distribution, on the `live` alias); the public permission is removed only after a SigV4-signed check of the URL
   passes, and if that check fails CloudFront stays as it was. Switching back to `'url'` makes the URL public first, then the stack

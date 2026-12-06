@@ -3,7 +3,11 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.29.0
+
+Released 2026-12-05. Public suffix list `VERSION: 2026-12-05_07-17-00_UTC`. The real-AWS end-to-end run passed for the base suite (0.27.0) and a
+dedicated real-AWS run of `via: 'domain'` passed on a test subdomain (GET, 403 on the direct URL, forged headers,
+POST body hash, switching both ways, prefix routes, removal, shared session). Use `multiapi/arco-laravel` `^0.29`.
 
 - **Added:** `http(..., via: 'domain')` (and `"via": "domain"` in the config layer): the HTTP function is served through
   the environment's `domain()` instead of its own public Function URL. CloudFront routes the function's paths to it

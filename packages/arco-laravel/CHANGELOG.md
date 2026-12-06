@@ -3,7 +3,7 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.29.0
 
 - **Added: trusted proxy mode for HTTP functions behind CloudFront.** `LambdaHttpLoop(..., trustedProxy)` (turned on by
   Arco with `ARCO_HTTP_BEHIND_CLOUDFRONT=1` for `http(via: 'domain')`) takes the request host from `X-Forwarded-Host`
