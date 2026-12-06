@@ -170,10 +170,12 @@ resources:
       UpdateReplacePolicy: Retain
 ```
 
-For a resource the framework or a plugin generates, the Serverless Framework sets these through
-`resources.extensions` on the resource's logical id (the CloudFormation console shows it). Check the deployed
-template (`aws cloudformation get-template --stack-name shop-prod`) before going on. A certificate the stack created
-is a resource too: retain it if Arco is to use it.
+For a resource the Serverless Framework generates itself, `resources.extensions` accepts `DeletionPolicy` and
+`UpdateReplacePolicy` on the resource's logical id (`serverless package` writes the ids to
+`.serverless/cloudformation-template-update-stack.json`). Packaging stops with an error if the id does not exist.
+A resource that a plugin such as Lift adds to the template may not be reachable that way: whichever way you set the
+policies, check the deployed template (`aws cloudformation get-template --stack-name shop-prod`) before going on.
+A certificate the stack created is a resource too: retain it if Arco is to use it.
 
 A queue holds work in flight, not data, so it is often simpler to let Arco create its own (`queue('jobs')`) and
 remove the Bref stack once the old queue and its dead-letter queue are empty. To keep the old queue, retain it and use
@@ -227,16 +229,26 @@ before Arco's can take it.
 
 CloudFront can move an alternate domain name from one distribution to another in the same account. Arco does not do
 this for you and the steps below were not run by Arco's tests: follow AWS's guide,
-[Move an alternate domain name to a different distribution](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/alternate-domain-names-move.html).
-In outline:
+[Move an alternate domain name](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/alternate-domain-names-move.html)
+(its "Migrate a live domain without downtime" section). In outline:
 
 1. Deploy Arco with a test hostname (step 3) and a `certificate()` that covers the real domains too: the distribution
    that receives a name must have a certificate for it.
-2. For each domain, create the TXT record AWS's guide asks for (`_shop.example.com` with the Arco distribution's
-   `*.cloudfront.net` name), then move the name to Arco's distribution
-   (`aws cloudfront associate-alias --target-distribution-id <id> --alias shop.example.com`; the id is in the
-   CloudFormation stack `arco-shop-production`). CloudFront serves the name from Arco's distribution from then on,
-   whatever the DNS still points at.
+2. For each domain, move the name to Arco's distribution. AWS recommends `update-domain-association`, which only
+   moves a name if the target's certificate covers it and, within one account, needs no DNS record:
+
+   ```bash
+   aws cloudfront get-distribution --id <id>      # its ETag
+   aws cloudfront update-domain-association --domain shop.example.com \
+     --target-resource DistributionId=<id> --if-match <ETag>
+   ```
+
+   The distribution id is in the CloudFormation stack `arco-shop-production`. The older `associate-alias` also
+   works for standard distributions, but needs a TXT record (`_shop.example.com` with the Arco distribution's
+   `*.cloudfront.net` name) even within one account. Once the change reaches the edge locations, CloudFront serves the
+   name from Arco's distribution, whatever the DNS still points at; moving it back is the same command with the old
+   distribution as the target. The Arco distribution's aliases now include a name its stack does not list: deploy
+   only after step 3, or the deploy removes it.
 3. Add the real domains to `domain()` and deploy with `--force-dns`: Arco makes them part of its stack and points
    the DNS records at its distribution.
 4. Remove the domains from `serverless.yml`, so a later `serverless deploy` does not try to take them back.

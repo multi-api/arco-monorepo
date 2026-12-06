@@ -1453,9 +1453,11 @@ The other settings in event mode:
 - **`maxInstances()`** is the function's reserved concurrency, taken from the account's unreserved Lambda concurrency.
   Not setting it lifts any reserved concurrency the function has, as for `http()`'s `maxInstances:`.
 - **`rateLimit()`** throttles the HTTP API's `$default` stage: the value is both the rate and the burst. API
-  Gateway's account limits still apply above it (by default 10,000 requests per second with a burst of 5,000 per
-  region). Removing `rateLimit()` deletes and recreates the stage, because API Gateway cannot reliably clear stage
-  limits in place: the API answers 404 for a few seconds during that deploy.
+  Gateway's account limits still apply above it: by default 10,000 requests per second with a bucket of 5,000
+  across all the account's APIs in a region (2,500 and 1,250 in newer regions such as Milan, Jakarta and Zurich;
+  AWS lists them in [Amazon API Gateway quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html)),
+  and a higher rate can be requested from AWS. Removing `rateLimit()` deletes and recreates the stage, because API
+  Gateway cannot reliably clear stage limits in place: the API answers 404 for a few seconds during that deploy.
 - **`concurrency()`** has no meaning (one request at a time per instance): a validation warning says it is ignored
   (`config.web_event_ignored`, `{setting}`).
 - **`auth('iam')`** is refused (`config.web_event_auth`); the web is public, or reachable only through CloudFront

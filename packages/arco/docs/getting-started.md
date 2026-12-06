@@ -970,10 +970,13 @@ what to add to your own `role()`) are in [Queue permissions](configuration.md#qu
 Only when `arco.php` or the config layer has `web('event')` (experimental, see
 [Event web mode](configuration.md#event-web-mode)); on top of the minimal permissions:
 
-- **API Gateway** (the HTTP API `<app>-<env>`): `apigateway:GET`, `apigateway:POST`, `apigateway:PATCH` and
-  `apigateway:DELETE` on `arn:aws:apigateway:*::/apis` and `arn:aws:apigateway:*::/apis/*`, and `apigateway:POST`
-  and `apigateway:TagResource` on `arn:aws:apigateway:*::/tags/*` (tags). API Gateway's IAM names an API by its id,
-  not its name, so these cannot be limited to the app's APIs; they do not let an API invoke a function, which takes
+- **API Gateway** (the HTTP API `<app>-<env>`): `apigateway:GET`, `apigateway:POST`, `apigateway:PUT`,
+  `apigateway:PATCH` and `apigateway:DELETE` on `arn:aws:apigateway:*::/apis` and `arn:aws:apigateway:*::/apis/*`
+  (`PUT` is one of the two actions AWS lists for creating a stage). Taking over an API that has no Arco tags with
+  `deploy --force` also tags it, and AWS authorizes that call (`TagResource`) with `apigateway:POST`,
+  `apigateway:PUT` and `apigateway:PATCH` on `arn:aws:apigateway:*::/tags/*`; there is no `apigateway:TagResource`
+  action in IAM. A new API is tagged by the create call itself. API Gateway's IAM names an API by its id, not its
+  name, so these cannot be limited to the app's APIs; they do not let an API invoke a function, which takes
   `lambda:AddPermission` on that function (below)
 - **Lambda** on the function (`arn:aws:lambda:*:*:function:*-web` and `...:*-web:*`): the actions of the HTTP
   functions without the Function URL ones, `lambda:CreateFunction`, `lambda:UpdateFunctionCode`,
