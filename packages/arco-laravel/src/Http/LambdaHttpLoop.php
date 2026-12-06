@@ -15,9 +15,11 @@ use Throwable;
 /**
  * The loop of an HTTP function: Laravel boots once per execution environment (in web mode, as public/index.php
  * does, not through artisan) and every invocation, an API Gateway payload 2.0 event (a Lambda Function URL's has the
- * same shape), runs through the app's HTTP kernel. In http mode only the listed routes reach the app. In event mode
- * every path does, after the loop answered warm-ups, checked the origin secret CloudFront adds and served public
- * files. Arco's http runtime starts it (runtime/http-loop.php).
+ * same shape), runs through the app's HTTP kernel. In http mode only the listed routes reach the app, except behind
+ * CloudFront (`$trustedProxy`: a function only CloudFront reaches, `ARCO_HTTP_BEHIND_CLOUDFRONT=1`), where its
+ * behaviors decide what arrives. In event mode every path does, after the loop answered warm-ups, checked the origin
+ * secret CloudFront adds and served public files. Behind CloudFront the viewer's host and address come from the
+ * headers CloudFront sets, see FunctionUrlEvent. Arco's http runtime starts it (runtime/http-loop.php).
  */
 final class LambdaHttpLoop
 {
@@ -42,6 +44,7 @@ final class LambdaHttpLoop
         private readonly RuntimeApiClient $api,
         array|LoopOptions $options,
         private readonly ?Telemetry $telemetry = null,
+        private readonly bool $trustedProxy = false,
         ?ResponseWriter $writer = null,
     ) {
         $this->options = $options instanceof LoopOptions ? $options : new LoopOptions(LoopOptions::HTTP, $options);
@@ -116,7 +119,7 @@ final class LambdaHttpLoop
         }
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
         $path = rawurldecode(FunctionUrlEvent::path($event));
-        $trusted = false;
+        $trusted = $this->trustedProxy;
         if ($this->options->mode === LoopOptions::EVENT) {
             $secret = $this->options->originSecret;
             if ($secret !== null) {
@@ -132,7 +135,8 @@ final class LambdaHttpLoop
             if ($static !== null) {
                 return $static;
             }
-        } elseif (RouteMatcher::matches([self::CHECK_PATH], $path) || ! RouteMatcher::matches($this->options->routes, $path)) {
+        } elseif (RouteMatcher::matches([self::CHECK_PATH], $path) || (! $this->trustedProxy && ! RouteMatcher::matches($this->options->routes, $path))) {
+            // Behind CloudFront its behaviors are the route gate: whatever arrives through the domain goes to the app.
             return self::notServed();
         }
 

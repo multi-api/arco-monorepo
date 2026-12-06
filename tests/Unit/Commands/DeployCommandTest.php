@@ -133,6 +133,27 @@ final class DeployCommandTest extends TestCase
         self::assertGreaterThan(strpos($display, '[OK]'), strpos($display, 'HTTP reports:'));
     }
 
+    public function test_a_via_domain_http_function_prints_its_served_urls_and_not_its_iam_only_function_url(): void
+    {
+        $this->aws->append(new Result(['Account' => '222222222222']));
+        $deployer = new FakeDeployer();
+        file_put_contents("$this->project/composer.json", '{"require": {"multiapi/arco-laravel": "^0.29"}}');
+        file_put_contents("$this->project/arco.php", str_replace('->console()', "->console()->domain('example.com')->http('status', routes: ['/_status/*', '/ping'], via: 'domain')->http('reports', routes: ['/r'])", (string) file_get_contents("$this->project/arco.php")));
+        $deployer->httpUrls = [
+            'status' => ['function' => 'shop-production-http-status', 'url' => 'https://iam.lambda-url.us-east-1.on.aws/'],
+            'reports' => ['function' => 'shop-production-http-reports', 'url' => 'https://abc.lambda-url.us-east-1.on.aws/'],
+        ];
+        $tester = $this->tester($deployer);
+
+        $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true]);
+
+        $display = $tester->getDisplay();
+        self::assertStringContainsString('HTTP status: https://example.com/_status/* (via domain)', $display);
+        self::assertStringContainsString('HTTP status: https://example.com/ping (via domain)', $display);
+        self::assertStringNotContainsString('iam.lambda-url', $display);
+        self::assertStringContainsString('HTTP reports: https://abc.lambda-url.us-east-1.on.aws/', $display);
+    }
+
     public function test_tenant_domains_proceed_to_the_deployer(): void
     {
         $path = "$this->project/arco.php";

@@ -126,8 +126,8 @@ The main options:
 | `accessLog()` | off | One JSON line per HTTP request (status, method, path, ms, request id) in the web function's log |
 | `permissions([...])` | — | Extra IAM statements for the function's role |
 | `domain(...)` / `dns(...)` | — | Custom domains and where their DNS zone is |
-| `http(name, routes:, timeout:, memory:, maxInstances:)` | — | A plain Lambda with a public Function URL that serves only the listed routes of the app; Laravel apps only (needs `multiapi/arco-laravel` `^0.27`) |
-| `web('event', memory:, warm:, requestsPerProcess:)` | `function` | Experimental: serve the web from a classic Lambda behind an API Gateway HTTP API, kept warm by a scheduled ping, instead of a Web Function; `domain()` keeps working, `public/` goes to S3; Laravel apps only (needs `multiapi/arco-laravel` of the same version). See [Event web mode](docs/configuration.md#event-web-mode) and [Migrating from Bref](docs/migrating-from-bref.md) |
+| `http(name, routes:, timeout:, memory:, maxInstances:, via:)` | — | A plain Lambda with a public Function URL that serves only the listed routes of the app; `via: 'domain'` serves it through `domain()` instead; Laravel apps only (needs `multiapi/arco-laravel` `^0.27`, `^0.29` for `via: 'domain'`) |
+| `web('event', memory:, warm:, requestsPerProcess:)` | `function` | Experimental: serve the web from a classic Lambda behind an API Gateway HTTP API, kept warm by a scheduled ping, instead of a Web Function; `domain()` keeps working, `public/` goes to S3; Laravel apps only (needs `multiapi/arco-laravel` `^0.30`). See [Event web mode](docs/configuration.md#event-web-mode) and [Migrating from Bref](docs/migrating-from-bref.md) |
 | `tenantDomains(target:)` | — | Experimental: the hostname customers point their own domains at; the app adds them at runtime (needs `domain()`; `arco.php` only) |
 | `profile()` / `account()` | — | AWS profile for the environment (without it, the first deploy asks and remembers the answer in `.arco/local.php`), and an account lock so a wrong profile can't deploy (offered after the first deploy) |
 | `auth('public'\|'iam')` | `public` | `iam` requires signed requests |

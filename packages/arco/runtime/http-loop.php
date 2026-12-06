@@ -38,7 +38,7 @@ try {
     $optionsClass = 'Multiapi\\Arco\\Laravel\\Http\\LoopOptions';
     $event = ($env['ARCO_WEB_MODE'] ?? null) === 'event';
     if ($event && (! class_exists($loop) || ! class_exists($optionsClass))) {
-        $fail('This app\'s multiapi/arco-laravel cannot serve web(\'event\'): update multiapi/arco-laravel to ^0.29.');
+        $fail('This app\'s multiapi/arco-laravel cannot serve web(\'event\'): update multiapi/arco-laravel to ^0.30.');
     }
     if (! class_exists($loop)) {
         $fail('This app\'s multiapi/arco-laravel cannot serve http() functions: update multiapi/arco-laravel to ^0.27.');
@@ -50,7 +50,7 @@ try {
             $fail($e->getMessage());
         }
     } else {
-        // An arco-laravel before 0.29 serves http() functions with a plain list of routes.
+        // An arco-laravel before 0.30 serves http() functions with a plain list of routes.
         $routes = json_decode($env['ARCO_HTTP_ROUTES'] ?? '', true);
         if (! is_array($routes) || $routes === [] || array_filter($routes, static fn (mixed $route): bool => ! is_string($route)) !== []) {
             $fail('ARCO_HTTP_ROUTES is not a JSON list of paths (deploy again with arco deploy).');
@@ -77,7 +77,7 @@ try {
     }
 
     $runtimeApiClient = 'Multiapi\\Arco\\Laravel\\Queue\\RuntimeApiClient';
-    $server = new $loop($app, new $runtimeApiClient($endpoint), $options, $telemetry);
+    $server = new $loop($app, new $runtimeApiClient($endpoint), $options, $telemetry, ($env['ARCO_HTTP_BEHIND_CLOUDFRONT'] ?? '') === '1');
 } catch (\Throwable $e) {
     $fail($e::class . ': ' . $e->getMessage());
 }

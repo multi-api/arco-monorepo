@@ -48,7 +48,8 @@ final class CustomDomains
      * @param callable(string, array<string, string|int>): void $step
      * @param (callable(string, string): void)|null $onDistribution runs with the distribution id and domain once the
      *     stack is complete, before any DNS change: AwsDeployer locks the endpoint to the distribution there
-     * @param list<StackOrigin> $extraOrigins origins besides the default one (event web mode: the assets bucket)
+     * @param list<StackOrigin> $extraOrigins origins besides the default one: the HTTP functions served through the
+     *     domain (DomainStack::httpOrigins()), and in event web mode the assets bucket
      * @param list<StackRoute> $extraRoutes their behaviors (event web mode: one per top-level entry of public/)
      * @param StackOrigin|null $default the default origin; null for the Web Function at $endpointDomain
      * @return list<string> the domains now served

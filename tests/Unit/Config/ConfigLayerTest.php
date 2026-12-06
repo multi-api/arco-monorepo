@@ -225,6 +225,8 @@ final class ConfigLayerTest extends TestCase
         $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'maxInstances' => true]]]), "$base/r/maxInstances");
         $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'adopt' => 'yes']]]), "$base/r/adopt");
         $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'url' => 'x']]]), "$base/r/url");
+        $this->invalid($this->layer(['http' => ['r' => ['routes' => ['/a'], 'via' => 5]]]), "$base/r/via");
+        self::assertSame('domain', ConfigLayer::load($this->write($this->layer(['http' => ['r' => ['routes' => ['/a'], 'via' => 'domain']]])))->entry['http']['r']['via'] ?? null);
         $this->invalid($this->layer(['http' => ['r' => false]]), "$base/r");
         $this->invalid($this->layer(['http' => ['routes' => ['/a']]]), "$base/routes");
     }

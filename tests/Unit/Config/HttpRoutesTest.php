@@ -53,4 +53,67 @@ final class HttpRoutesTest extends TestCase
     {
         self::assertSame($expected, HttpRoutes::valid($route));
     }
+
+    /** @return iterable<string, array{list<string>, list<string>}> */
+    public static function patterns(): iterable
+    {
+        yield 'exact' => [['/x'], ['/x', '/x/']];
+        yield 'exact with trailing slash' => [['/x/'], ['/x', '/x/']];
+        yield 'root' => [['/'], ['/']];
+        yield 'prefix excludes the bare prefix path' => [['/p/*'], ['/p/?*']];
+        yield 'mixed, deduplicated' => [['/x', '/p/*', '/x/', '/'], ['/x', '/x/', '/p/?*', '/']];
+    }
+
+    /**
+     * @param list<string> $routes
+     * @param list<string> $expected
+     */
+    #[DataProvider('patterns')]
+    public function test_path_patterns(array $routes, array $expected): void
+    {
+        self::assertSame($expected, HttpRoutes::pathPatterns($routes));
+    }
+
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function overlaps(): iterable
+    {
+        yield 'same exact' => ['/a', '/a/', true];
+        yield 'different exact' => ['/a', '/b', false];
+        yield 'prefix over exact' => ['/a/*', '/a/b', true];
+        yield 'exact is not below its own prefix path' => ['/a/*', '/a', false];
+        yield 'prefix over prefix' => ['/a/*', '/a/x/*', true];
+        yield 'prefix under prefix' => ['/a/x/*', '/a/*', true];
+        yield 'sibling prefixes' => ['/a/*', '/b/*', false];
+        yield 'similar prefixes' => ['/a/*', '/ab/*', false];
+    }
+
+    #[DataProvider('overlaps')]
+    public function test_overlap(string $a, string $b, bool $expected): void
+    {
+        self::assertSame($expected, HttpRoutes::overlap($a, $b));
+        self::assertSame($expected, HttpRoutes::overlap($b, $a));
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function domainRoutes(): iterable
+    {
+        yield 'exact' => ['/api/usage', true];
+        yield 'prefix' => ['/hooks/*', true];
+        yield 'root' => ['/', true];
+        yield 'catch-all prefix' => ['/*', false];
+        yield 'comma' => ['/a,b', false];
+        yield 'parenthesis' => ['/a(b)', false];
+        yield 'equals' => ['/a=b', false];
+        yield 'exclamation' => ['/a!', false];
+        yield 'semicolon' => ['/a;b', false];
+        yield 'allowed punctuation' => ['/a_b-c.d~e$f@g:h+i&j', true];
+        yield 'too long' => ['/' . str_repeat('a', 254), false];
+        yield 'longest exact' => ['/' . str_repeat('a', 253), true];
+    }
+
+    #[DataProvider('domainRoutes')]
+    public function test_valid_for_domain(string $route, bool $expected): void
+    {
+        self::assertSame($expected, HttpRoutes::validForDomain($route));
+    }
 }

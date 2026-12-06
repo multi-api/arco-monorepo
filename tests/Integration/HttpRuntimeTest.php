@@ -82,7 +82,7 @@ final class HttpRuntimeTest extends TestCase
         self::assertNull($this->api?->initError());
     }
 
-    public function test_event_mode_without_arco_laravel_0_29_is_init_error(): void
+    public function test_event_mode_without_arco_laravel_0_30_is_init_error(): void
     {
         $task = $this->task();
         unlink("$task/app/vendor/multiapi/arco-laravel/src/Http/LoopOptions.php");
@@ -98,7 +98,29 @@ final class HttpRuntimeTest extends TestCase
         }
         self::assertNotNull($error, $this->logs());
         self::assertStringContainsString('Arco.HttpInit', json_encode($error, JSON_THROW_ON_ERROR));
-        self::assertStringContainsString('^0.29', json_encode($error, JSON_THROW_ON_ERROR));
+        self::assertStringContainsString('^0.30', json_encode($error, JSON_THROW_ON_ERROR));
+    }
+
+    public function test_behind_cloudfront_the_viewer_host_and_address_reach_the_app(): void
+    {
+        $this->start($this->task(), ['ARCO_HTTP_BEHIND_CLOUDFRONT' => '1']);
+        $event = self::event('/arco-mode');
+        $event['headers']['x-forwarded-host'] = 'shop.example.com';
+        $event['headers']['cloudfront-viewer-address'] = '2001:db8::1:443';
+        $body = json_decode($this->invoke($event)['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('shop.example.com', $body['host'], $this->logs());
+        self::assertSame('2001:db8::1', $body['ip']);
+    }
+
+    public function test_without_the_flag_the_viewer_headers_are_ignored(): void
+    {
+        $this->start($this->task());
+        $event = self::event('/arco-mode');
+        $event['headers']['x-forwarded-host'] = 'shop.example.com';
+        $event['headers']['cloudfront-viewer-address'] = '198.51.100.1:443';
+        $body = json_decode($this->invoke($event)['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('abc.lambda-url.us-east-1.on.aws', $body['host']);
+        self::assertSame('203.0.113.9', $body['ip']);
     }
 
     /** @return array<string, mixed> */
@@ -166,6 +188,7 @@ final class HttpRuntimeTest extends TestCase
             'AWS_DEFAULT_REGION' => 'us-east-1', 'AWS_ACCESS_KEY_ID' => 'AKIDTEST', 'AWS_SECRET_ACCESS_KEY' => 'secret', 'AWS_SESSION_TOKEN' => 'token',
             'ARCO' => '1', 'ARCO_HTTP_FUNCTION' => 'reports', 'ARCO_HTTP_ROUTES' => json_encode(['/up', '/arco-mode'], JSON_UNESCAPED_SLASHES),
             'APP_ENV' => 'production', 'APP_DEBUG' => 'false', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('a', 32)),
+            ...$extraEnv,
         ];
         foreach ($override as $name => $value) {
             if ($value === null) {

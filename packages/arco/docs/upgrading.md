@@ -6,8 +6,8 @@ Upgrade one minor version at a time when you can, read its section below and the
 `multiapi/arco-laravel` release of the same minor, and from 1.0 any 1.x of one works with any 1.x of the other.
 
 ```bash
-composer require --dev multiapi/arco:^0.28
-composer require multiapi/arco-laravel:^0.28
+composer require --dev multiapi/arco:^0.29
+composer require multiapi/arco-laravel:^0.29
 vendor/bin/arco info --env=staging     # validation runs here: errors and deprecations name the fix
 ```
 
@@ -16,12 +16,12 @@ vendor/bin/arco info --env=staging     # validation runs here: errors and deprec
 Existing configurations need no change: function mode, the default, deploys as before. To use `web('event')` (see
 [Event web mode](configuration.md#event-web-mode)):
 
-- Upgrade `multiapi/arco-laravel` to the same version as `multiapi/arco`; `arco deploy` refuses `web('event')` with an
+- Upgrade `multiapi/arco-laravel` to `^0.30` together with `multiapi/arco`; `arco deploy` refuses `web('event')` with an
   older one (`deploy.needs_packages`).
 - Add the API Gateway, Lambda (`*-web`), EventBridge and, with `domain()`, S3 actions of
   [Permissions for event web mode](getting-started.md#permissions-for-event-web-mode) to the deploy profile.
-- In event mode `timeout()` is at most 29 seconds (28 when not set), and `auth('iam')` and `tenantDomains()` are
-  refused. Responses are limited to 6 MB and are not streamed.
+- In event mode `timeout()` is at most 29 seconds (28 when not set), and `auth('iam')`, `tenantDomains()` and
+  `http(via: 'domain')` are refused. Responses are limited to 6 MB and are not streamed.
 - Switch an environment that has `domain()` with `domain()` still set: the same distribution moves to the new origin
   without downtime. Without `domain()` the web address changes.
 - Moving from Bref: [Migrating from Bref](migrating-from-bref.md).
@@ -34,6 +34,23 @@ Also in this release, for every app:
   `arco info --resources --json` gain `web`. Tools that read these documents need no change (keys are only added).
 - Every verified function-mode deploy reads `lambda:GetFunctionConfiguration` on `<app>-<env>-web` to clean up after
   a switch back from event mode. A profile without that permission skips it silently: nothing to add.
+
+## Upgrading to 0.29.0
+
+Existing configurations need no change. To serve an HTTP function through your domain (`via: 'domain'`, see
+[Serving through the domain](configuration.md#serving-through-the-domain)):
+
+- Upgrade `multiapi/arco-laravel` to `^0.29` together with `multiapi/arco`; `arco deploy` refuses `via: 'domain'`
+  with an older one.
+- Add `lambda:InvokeFunctionUrl` on `*-http-*` functions to the deploy profile, and let `lambda:UpdateFunctionUrlConfig`
+  set `AuthType AWS_IAM` where a `lambda:FunctionUrlAuthType` condition guards it.
+- POST and PUT requests through the domain need the `x-amz-content-sha256` header; keep webhook receivers on
+  `via: 'url'`.
+- Use a shared session store (`database`, `redis` or `dynamodb`) if the HTTP function and the Web Function share
+  sessions.
+- Arco Cloud: the connect template must be version 20 or later, which allows `AWS_IAM` Function URLs and the
+  CloudFront permissions this needs; update the connection before deploying a `via: 'domain'` function.
+- A public Function URL (`via: 'url'`) now ignores `CloudFront-*` request headers; nothing to do.
 
 ## Upgrading to 0.28.1
 

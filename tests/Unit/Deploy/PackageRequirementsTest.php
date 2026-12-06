@@ -19,14 +19,14 @@ final class PackageRequirementsTest extends TestCase
 
     public function test_features(): void
     {
-        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.28', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
+        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.29', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
         self::assertSame(
-            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.28']],
+            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.29']],
             self::requirements(App::make('shop')->storage('files')),
         );
         self::assertSame(['cache()' => ['aws/aws-sdk-php']], self::requirements(App::make('shop')->cache()));
         self::assertSame(
-            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.28']],
+            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.29']],
             self::requirements(App::make('shop')->failedJobsTable()),
         );
         self::assertSame([], self::requirements(App::make('shop')));
@@ -36,7 +36,7 @@ final class PackageRequirementsTest extends TestCase
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('usage', routes: ['/api/usage'])->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         self::assertSame(
-            ['http()' => [['multiapi/arco-laravel:^0.28', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]]],
+            ['http()' => [['multiapi/arco-laravel:^0.29', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]]],
             PackageRequirements::forConfig($config),
         );
     }
@@ -45,9 +45,34 @@ final class PackageRequirementsTest extends TestCase
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         self::assertSame(
-            ["web('event')" => [['multiapi/arco-laravel:^0.29', 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]]],
+            ["web('event')" => [['multiapi/arco-laravel:^0.30', 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]]],
             PackageRequirements::forConfig($config),
         );
+    }
+
+    public function test_via_domain_needs_a_loop_that_knows_trusted_proxy(): void
+    {
+        $app = App::make('shop')->region('us-east-1')->domain('shop.example.com')->http('status', routes: ['/s'], via: 'domain');
+        $config = ConfigResolver::resolve($app->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        $features = PackageRequirements::forConfig($config);
+        self::assertSame(
+            ['multiapi/arco-laravel:^0.29', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy'],
+            $features["http(via: 'domain')"][0],
+        );
+        self::assertArrayHasKey('http()', $features);
+
+        $url = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('status', routes: ['/s'])->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        self::assertArrayNotHasKey("http(via: 'domain')", PackageRequirements::forConfig($url));
+    }
+
+    public function test_the_via_domain_marker_is_in_the_real_loop_file(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->domain('shop.example.com')->http('status', routes: ['/s'], via: 'domain')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        [, , $marker] = PackageRequirements::forConfig($config)["http(via: 'domain')"][0];
+        self::assertNotNull($marker);
+        $file = dirname(__DIR__, 3) . '/packages/arco-laravel/src/Http/LambdaHttpLoop.php';
+        self::assertFileExists($file);
+        self::assertStringContainsString($marker, (string) file_get_contents($file));
     }
 
     public function test_paths_are_relative_to_the_app_root(): void

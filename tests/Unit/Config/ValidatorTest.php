@@ -934,6 +934,13 @@ final class ValidatorTest extends TestCase
         self::assertSame([['key' => 'config.web_event_tenant_domains', 'params' => []]], $this->webErrors($this->event()->tenantDomains('cname.example.com')));
     }
 
+    public function test_event_refuses_http_functions_served_through_the_domain(): void
+    {
+        $app = $this->event()->domain('shop.example.com')->http('status', routes: ['/s'], via: 'domain');
+        self::assertSame([['key' => 'config.web_event_http_via_domain', 'params' => ['name' => 'status']]], $this->webErrors($app));
+        self::assertSame([], $this->webErrors($this->event()->domain('shop.example.com')->http('status', routes: ['/s'])));
+    }
+
     public function test_event_refuses_process_apps(): void
     {
         $layer = new \Multiapi\Arco\Config\ConfigLayer('layer.json', 'shop', 'us-east-1', 'production', ['settings' => ['web' => ['mode' => 'event']]]);

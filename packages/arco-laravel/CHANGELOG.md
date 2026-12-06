@@ -3,6 +3,14 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## 0.29.0
+
+- **Added: trusted proxy mode for HTTP functions behind CloudFront.** `LambdaHttpLoop(..., trustedProxy)` (turned on by
+  Arco with `ARCO_HTTP_BEHIND_CLOUDFRONT=1` for `http(via: 'domain')`) takes the request host from `X-Forwarded-Host`
+  and the client IP from `CloudFront-Viewer-Address`; other forwarded headers are still dropped. Without it (a public
+  Function URL) every `cloudfront-*` header a caller sends is dropped. `multiapi/arco` asks for `^0.29` for
+  `via: 'domain'`.
+
 ## 0.27.0
 
 - **Added: HTTP functions runtime.** `LambdaHttpLoop` runs the application in web mode inside an HTTP function

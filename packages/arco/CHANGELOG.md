@@ -5,7 +5,7 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 ## Unreleased
 
-Use `multiapi/arco-laravel` of the same version with it. Event web mode has not yet been run end to end on real AWS:
+Use `multiapi/arco-laravel` `^0.30` with it. Event web mode has not yet been run end to end on real AWS:
 the local end-to-end suite deploys it on Floci (the function, its check, the API and the remove). See
 [Upgrading](docs/upgrading.md#unreleased-event-web-mode-experimental).
 
@@ -32,7 +32,7 @@ the local end-to-end suite deploys it on Floci (the function, its check, the API
   `info --resources` lists the HTTP API as type `apigateway:apis`, and the rule and the assets bucket.
 - **Added: keys.** Validation: `config.web_mode_invalid`, `config.web_memory`, `config.web_warm`,
   `config.web_requests_per_process`, `config.web_event_timeout`, `config.web_event_auth`,
-  `config.web_event_tenant_domains`, `config.web_event_requires_laravel`, `config.web_event_name_collision` and the
+  `config.web_event_tenant_domains`, `config.web_event_http_via_domain`, `config.web_event_requires_laravel`, `config.web_event_name_collision` and the
   warning `config.web_event_ignored`. Deploy steps: `deploy.step_web_function`, `deploy.step_web_assets`,
   `deploy.step_web_gateway`, `deploy.step_web_warm`, `deploy.step_web_switch`, `deploy.success_web_event`. Deploy
   errors: `deploy.web_check_failed`, `deploy.web_check_failed_first`, `deploy.web_package_too_large`,
@@ -56,6 +56,37 @@ the local end-to-end suite deploys it on Floci (the function, its check, the API
 - **Fixed:** an HTTP function (`http()`) answer over Lambda's 6 MB limit is now a `500` with the header
   `x-arco-error: response-too-large` and a `{"arco":"error","type":"response_too_large"}` log line, instead of an
   opaque Lambda error.
+
+## 0.29.0
+
+Released 2026-12-05. Public suffix list `VERSION: 2026-12-05_07-17-00_UTC`. The real-AWS end-to-end run passed for the base suite (0.27.0) and a
+dedicated real-AWS run of `via: 'domain'` passed on a test subdomain (GET, 403 on the direct URL, forged headers,
+POST body hash, switching both ways, prefix routes, removal, shared session). Use `multiapi/arco-laravel` `^0.29`.
+
+- **Added:** `http(..., via: 'domain')` (and `"via": "domain"` in the config layer): the HTTP function is served through
+  the environment's `domain()` instead of its own public Function URL. CloudFront routes the function's paths to it
+  (an exact route as `/x` and `/x/`, a prefix `/p/*` as `/p/?*`), its Function URL becomes `AWS_IAM` and only the
+  distribution may invoke it (Lambda statements `ArcoHttpCloudFrontUrl-<distributionId>` and
+  `ArcoHttpCloudFrontInvoke-<distributionId>`); with `tenantDomains()` the tenant distribution gets the same routes.
+  The deploy checks the new version, then the IAM URL with a SigV4-signed request, and only then moves CloudFront; a
+  failed check leaves CloudFront as it was. The routes share CloudFront's default quota of 75 cache behaviors per
+  distribution with the cached paths (an exact route takes two, a prefix one). POST and PUT through the domain need the `x-amz-content-sha256` header
+  (Lambda's rule for origin access control), so webhook receivers keep `via: 'url'`; a shared session store is needed
+  to share sessions with the Web Function. Needs `domain()` and `multiapi/arco-laravel` `^0.29`, and the deploy profile
+  needs `lambda:InvokeFunctionUrl` on `*-http-*` (see
+  [Serving through the domain](docs/configuration.md#serving-through-the-domain)). New keys:
+  `config.http_via_invalid`, `config.http_via_domain_needs_domain`, `config.http_via_domain_too_many_routes`,
+  `config.http_route_taken`, `config.http_route_cached`, `deploy.http_linked`, `deploy.http_unlinked`,
+  `deploy.http_link_failed`, `deploy.http_url_unreadable`, `deploy.success_http_domain`, `info.http_status_domain`,
+  `info.http_served_domain_denied` and `info.http_served_domain_unknown`. `arco info --json` and
+  `arco info --resources --json` `http` entries gain `via` and `served`, the `deploy --json` result `http` entries gain
+  `via`, and `arco info --resources --json` options of an `http` item gain `via`.
+- **Added:** `multiapi/arco-laravel` `^0.29`: a function behind CloudFront (Arco sets `ARCO_HTTP_BEHIND_CLOUDFRONT=1`)
+  takes the host from `X-Forwarded-Host` and the client IP from `CloudFront-Viewer-Address`.
+- **Changed:** `PackageRequirements` asks for `multiapi/arco-laravel` `^0.29` (it was `^0.28`) for the features that
+  need the package, and `http(via: 'domain')` is refused with an older one.
+- **Changed:** a public Function URL (`via: 'url'`) now drops any `CloudFront-*` header a caller sends, so
+  `CloudFront-Viewer-Address` cannot be forged where no CloudFront is in front.
 
 ## 0.28.2
 

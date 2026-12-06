@@ -69,15 +69,15 @@ unless the user explicitly says otherwise for the case at hand.
 - **Go apps** have `arco.json` instead of `arco.php` (both at once is an error) and run a binary that listens on
   `PORT`. Queues and schedules POST to routes of the app under `/_arco/`, which the public endpoint never serves.
   See [Go apps](#go-apps-arcojson).
-- **HTTP functions:** `http('reports', routes: ['/api/v1/usage'], timeout:, memory:, maxInstances:)` (Laravel apps
+- **HTTP functions:** `http('reports', routes: ['/api/v1/usage'], timeout:, memory:, maxInstances:, via:)` (Laravel apps
   only; `arco.php` or a [config layer](config-layer.md#http-functions)'s `http`, not `arco.json`) deploys `<app>-<env>-http-<name>` behind a public Function URL on the
   `live` alias that serves only the listed routes (other paths answer 404 with `x-arco-http: not-served`); the user
   must authenticate in the app. Config errors: `config.http_requires_laravel`, `config.http_name_invalid`,
   `config.http_name_too_long`, `config.http_routes_missing`, `config.http_route_invalid` (a route that is not a string, or has `%` or other characters that are not valid in a decoded path), `config.http_timeout_invalid`,
-  `config.http_memory_invalid`, `config.http_max_instances_invalid`. `deploy --json` and `remove --json` results always
-  carry `"http"` (`{}` when none): name to `{function, url}`, only for functions that passed this deploy's check.
-  `deploy.http_failed` also covers the pre-check: a new version is invoked itself with a `GET /.arco-http-check` event before the alias moves, and a version that fails it never takes the alias and a new function never gets its URL. `info --json` and `info --resources --json` (0.28) have `http`: name to `{function, url (or null), routes, memory, timeout, maxInstances}`, and an entry may
-  carry an `error` code when the URL could not be read (`info.http_denied` names `lambda:GetFunctionUrlConfig`).
+  `config.http_memory_invalid`, `config.http_max_instances_invalid`. `via: 'domain'` (0.29; needs `domain()` and `multiapi/arco-laravel` `^0.29`) serves the function only through the environment's domain (its Function URL becomes `AWS_IAM`, CloudFront invokes it); routes then follow CloudFront path-pattern rules and share its 75 cache behaviors (CloudFront's default quota): `config.http_via_invalid`, `config.http_via_domain_needs_domain`, `config.http_via_domain_too_many_routes`, `config.http_route_taken`, `config.http_route_cached`. POST/PUT through the domain need an `x-amz-content-sha256` header, so webhook receivers keep `via: 'url'` ([details](configuration.md#serving-through-the-domain)). `deploy --json` and `remove --json` results always
+  carry `"http"` (`{}` when none): name to `{function, url, via}`, only for functions that passed this deploy's check.
+  `deploy.http_failed` also covers the pre-check: a new version is invoked itself with a `GET /.arco-http-check` event before the alias moves, and a version that fails it never takes the alias and a new function never gets its URL. `info --json` and `info --resources --json` (0.28) have `http`: name to `{function, url (or null), routes, memory, timeout, maxInstances, via, served}` (`served`: the URLs through the domain, `[]` for `via` `url`), and an entry may
+  carry an `error` code when the URL could not be read (`info.http_denied` names `lambda:GetFunctionUrlConfig`). In the `arco info` text, a `via: 'domain'` function shows `info.http_status_domain`, or `info.http_served_domain_denied` / `info.http_served_domain_unknown` (the served URLs, when the Function URL could not be read).
   Steps and warnings: `deploy.step_http`, `deploy.http_ready` (`{name, function, version, url}`), `deploy.http_failed`
   (`{name, function, error}`: a failed check, an AWS error while activating, or a missing URL; the previous version
   stays live, a new function loses its URL), `deploy.http_cleanup_failed` (`{name, function, error}`: the URL may still
@@ -85,16 +85,16 @@ unless the user explicitly says otherwise for the case at hand.
   (`{name, function, error}`: warning; the function is live and its URL works but its reserved concurrency could not be
   set or lifted, check `lambda:*FunctionConcurrency`), `deploy.http_removed` (`{name, function}`),
   `deploy.http_remove_failed` (`{name, function, error}`), `deploy.http_missing` (`{function}`),
-  `deploy.http_update_failed` (`{function, reason}`), `deploy.success_http` (`{name, url}`), `deploy.http_scan_failed` and `deploy.http_sync_failed` (`{error}`),
+  `deploy.http_update_failed` (`{function, reason}`), `deploy.success_http` (`{name, url}`), `deploy.success_http_domain` (`{name, url}`, one line per served URL), `deploy.http_linked` and `deploy.http_unlinked` (`{name, function}`, emitted once the CloudFront statements were added or removed), `deploy.http_link_failed` (`{name, function, error}`: warning; the CloudFront statements could not be updated, allow `lambda:GetPolicy`, `lambda:AddPermission`, `lambda:RemovePermission` and deploy again), `deploy.http_url_unreadable` (`{name, function, error}`: warning; the function is not routed through the domain in this deploy), `deploy.http_scan_failed` and `deploy.http_sync_failed` (`{error}`),
   `deploy.http_package_too_large` (`{max}`), `deploy.http_url_missing` (`{function}`), `remove.step_http` and
   `remove.http_scan_failed`. The URL needs `lambda:*FunctionUrlConfig`, `lambda:AddPermission`, `lambda:GetPolicy` and
-  `lambda:RemovePermission`, `lambda:InvokeFunction` (the pre-check of a new version) plus `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` on every deploy (`lambda:PutFunctionConcurrency` with `maxInstances:`) ([permissions](getting-started.md#permissions-for-http-functions)).
+  `lambda:RemovePermission`, `lambda:InvokeFunction` (the pre-check of a new version), `lambda:InvokeFunctionUrl` (the signed check of a `via: 'domain'` function) plus `lambda:GetFunctionConcurrency` and `lambda:DeleteFunctionConcurrency` on every deploy (`lambda:PutFunctionConcurrency` with `maxInstances:`) ([permissions](getting-started.md#permissions-for-http-functions)).
 - **Event web mode (experimental):** `web('event', memory:, warm:, requestsPerProcess:)` (Laravel apps only;
   `arco.php` or a layer's `settings.web`, not `arco.json`) serves the environment's web from the classic Lambda
   `<app>-<env>-web` (alias `live`) behind the API Gateway HTTP API `<app>-<env>` (stage `$default`), warmed by the
   EventBridge rule `arco-<app>-<env>-web-warm` (`{"arco":"warm"}` every `warm` minutes, default 5; `false` = none).
   There is no Web Function. `web('function')` is the default. It was not yet run on real AWS: prefer staging and tell
-  the user. Needs `multiapi/arco-laravel` of the same version as `multiapi/arco`. In event mode `timeout()` is 3 to 29
+  the user. Needs `multiapi/arco-laravel` `^0.30`. In event mode `timeout()` is 3 to 29
   (default 28), `maxInstances()` is reserved concurrency, `rateLimit()` throttles the stage, `concurrency()` is
   ignored with a warning. With `domain()`, CloudFront's origin is the API, protected by a secret `x-arco-origin`
   header (a request without it answers 403 `x-arco-web: origin-denied`; never read or print the secret), and
@@ -106,7 +106,7 @@ unless the user explicitly says otherwise for the case at hand.
   switching (no downtime then; without it the URL changes, `deploy.web_url_changed`).
   Config errors: `config.web_mode_invalid`, `config.web_memory`, `config.web_warm`, `config.web_requests_per_process`,
   `config.web_event_timeout` (`{timeout, max}`), `config.web_event_auth`, `config.web_event_tenant_domains`,
-  `config.web_event_requires_laravel`, `config.web_event_name_collision` (`{function, environment}`), and the warning
+  `config.web_event_http_via_domain` (`{name}`), `config.web_event_requires_laravel`, `config.web_event_name_collision` (`{function, environment}`), and the warning
   `config.web_event_ignored` (`{setting}`). Steps: `deploy.step_web_function` (`{function}`), `deploy.step_web_assets`
   (`{count}`), `deploy.step_web_gateway` (`{url}`), `deploy.step_web_warm` (`{minutes}`), `deploy.step_web_switch`
   (`{from, to}`), `deploy.success_web_event` (`{url}`), `remove.step_web` (`{name}`). Warnings (the deploy is live):
@@ -596,7 +596,7 @@ naming the `composer require` to run. In `require`, not `require-dev` (the build
 | `cache()`, `table()` | `aws/aws-sdk-php` |
 | `failedJobsTable()` | `aws/aws-sdk-php`, `multiapi/arco-laravel` 0.6+ |
 | `arco tinker` | `laravel/tinker`, `multiapi/arco-laravel` |
-| `web('event')` | `multiapi/arco-laravel` of the same version as `multiapi/arco` |
+| `web('event')` | `multiapi/arco-laravel:^0.30` |
 
 `multiapi/arco` itself goes in `require-dev`.
 
@@ -842,7 +842,7 @@ not. The most common ones:
 | `validation.scheduler_needs_console` | `scheduler()` with `console(false)` | Remove one of them |
 | `validation.boundary_with_custom_role` | `permissionsBoundary()` (or the flag/variable) with `role()` | Drop one; put the boundary on the custom role in IAM |
 | `config.web_mode_invalid`, `config.web_memory`, `config.web_warm`, `config.web_requests_per_process` | A `web()` value out of range | Fix the value the message names |
-| `config.web_event_timeout`, `config.web_event_auth`, `config.web_event_tenant_domains`, `config.web_event_requires_laravel` | `web('event')` with `timeout()` over 29, `auth('iam')`, `tenantDomains()`, or in a process app | Lower the timeout, drop the setting, or keep `web('function')` |
+| `config.web_event_timeout`, `config.web_event_auth`, `config.web_event_tenant_domains`, `config.web_event_http_via_domain`, `config.web_event_requires_laravel` | `web('event')` with `timeout()` over 29, `auth('iam')`, `tenantDomains()`, an `http(via: 'domain')` function, or in a process app | Lower the timeout, drop the setting, or keep `web('function')` |
 | `config.web_event_name_collision` | Event mode's `<app>-<env>-web` would be the function of another environment named `<env>-web` | Rename that environment or keep `web('function')`; ask the user |
 | `config.web_event_ignored` (warning) | `concurrency()` in event mode | Nothing to do, or remove it |
 | `binary.unknown_php`, `binary.unknown_build`, `binary.build_and_version` | Runtime selection this Arco version does not know, or `build()` mixed with `php()` | Use a PHP minor or build the message lists; upgrade Arco for newer ones |

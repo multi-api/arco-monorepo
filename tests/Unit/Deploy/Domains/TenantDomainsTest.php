@@ -178,6 +178,25 @@ final class TenantDomainsTest extends TestCase
         self::assertArrayHasKey('OriginAccess', $template['Resources']);
     }
 
+    public function test_a_new_tenant_stack_routes_the_http_functions_and_reports_its_distribution_before_dns(): void
+    {
+        $this->aws->handler->append(self::missing(), self::missing(), self::missing(), new Result([]), self::stack('CREATE_COMPLETE'));
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('status', routes: ['/_status'], via: 'domain')->environment('production', function (Environment $e): void {
+            $e->domain('arco.acmeapp.io')->tenantDomains(self::TARGET);
+        })->toArray(), 'production');
+        [$origins, $routes] = \Multiapi\Arco\Deploy\Domains\DomainStack::httpOrigins($config, ['status' => 'aaa.lambda-url.us-east-1.on.aws']);
+
+        $this->tenants()->deploy($config, self::ORIGIN, [], self::TAGS,
+            function (string $key, array $params): void { $this->log[] = $key; },
+            function (string $distributionId): void { $this->log[] = "distribution $distributionId"; }, true, $origins, $routes);
+
+        self::assertSame(['check routing.acmeapp.io -', 'domains.step_tenant_distribution', 'distribution E123', 'domains.step_tenant_dns', 'publish routing.acmeapp.io d111.cloudfront.net -'], $this->log, 'the link point comes after the stack and before DNS');
+        $template = json_decode($this->aws->params[3]['TemplateBody'], true, 512, JSON_THROW_ON_ERROR);
+        $distribution = $template['Resources']['Distribution']['Properties']['DistributionConfig'];
+        self::assertSame('http-status', $distribution['Origins'][1]['Id']);
+        self::assertContains('/_status', array_column($distribution['CacheBehaviors'], 'PathPattern'));
+    }
+
     public function test_redeploy_updates_through_a_protected_change_set_and_only_trusts_its_own_endpoint(): void
     {
         $this->aws->handler->append(self::stack(), ...self::unchanged());
