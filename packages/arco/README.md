@@ -187,6 +187,7 @@ Messages are in English or Spanish (`--lang=es` or `ARCO_LANG=es`).
 - [Getting started](docs/getting-started.md)
 - [Configuration reference](docs/configuration.md)
 - [Config layer](docs/config-layer.md)
+- [Migrating from Bref](docs/migrating-from-bref.md): Serverless Framework and Bref to `arco.php`, keeping the data, moving the domain
 - [Upgrading](docs/upgrading.md): every breaking change per version, and what 1.x keeps stable
 - [Try it locally with Floci](docs/local-floci.md)
 - [Telemetry](docs/telemetry.md): what the anonymous invocation count sends, and how to turn it off

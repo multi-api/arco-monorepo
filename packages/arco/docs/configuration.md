@@ -1623,9 +1623,13 @@ There is no web server in front of PHP in event mode, so `public/` is served ano
 
 - The deploy uploads every file of `public/` to the assets bucket after the function's check and before the deploy
   commands, so new pages never point at files that are not there yet (`deploy.step_web_assets`, `{count}`). Unchanged
-  files are skipped. Not uploaded: `*.php` files, any path with a segment starting with a dot (`.htaccess`,
-  `.well-known/...`) and, at the top level, the `storage` link and Vite's `hot` file. Paths under `.well-known/` reach
-  the app: serve them with a route if you need them.
+  files are skipped. Not uploaded: PHP files (`php`, `phtml`, `phar`, `inc`), any path with a segment starting with a dot
+  (`.htaccess`, `.well-known/...`), at the top level the `storage` link and Vite's `hot` file, and a top-level name
+  with a character CloudFront cannot take in a path pattern (anything but letters, digits and `_ - . $ ~ " ' @ : + &`:
+  a space, `*`, `?`, `%`, parentheses...). The function serves the files that stay out of the bucket, up to about
+  4.5 MB each (a larger one answers `500` with `x-arco-error: static-file-too-large`). Paths under `.well-known/`
+  reach the app: serve them with a route if you need them. A request for a file that is not in the bucket answers
+  `403` from S3, not `404`.
 - `Content-Type` comes from the extension; `Cache-Control` is `public, max-age=31536000, immutable` under `build/`
   and `public, max-age=300` elsewhere, so a changed unhashed file may be served from a cache for up to 5 minutes.
 - The bucket is private (public access blocked, encrypted) and only the environment's distribution may read it,

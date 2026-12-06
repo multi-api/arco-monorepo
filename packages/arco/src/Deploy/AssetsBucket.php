@@ -182,8 +182,8 @@ final class AssetsBucket
     }
 
     /**
-     * The files of public/ worth serving from S3, as keys relative to public/: no PHP, no dotfiles or
-     * dot directories, and no top-level storage (the storage:link symlink) or hot (Vite's dev marker).
+     * The files of public/ worth serving from S3, as keys relative to public/: no PHP (php, phtml, phar, inc), no dotfiles or
+     * dot directories, no top-level name CloudFront cannot take in a path pattern (space, `*`, `?`, `%`...), and no top-level storage (the storage:link symlink) or hot (Vite's dev marker).
      *
      * @return list<string>
      */
@@ -345,7 +345,12 @@ final class AssetsBucket
     private static function servable(string $key): bool
     {
         $segments = explode('/', $key);
-        if (in_array($segments[0], ['storage', 'hot'], true) || str_ends_with(strtolower($key), '.php')) {
+        if (in_array($segments[0], ['storage', 'hot'], true) || preg_match('/\.(php\d?|phtml|phar|inc)$/i', $key) === 1) {
+            return false;
+        }
+        // The top-level name becomes a CloudFront path pattern: only its literal characters, so no wildcard
+        // captures other paths and CloudFormation does not refuse the stack. The function serves what stays out.
+        if (preg_match('#^[A-Za-z0-9_.$~"\'@:+&-]+$#', $segments[0]) !== 1 || strlen($segments[0]) > 250) {
             return false;
         }
         foreach ($segments as $segment) {

@@ -596,6 +596,18 @@ final class CustomDomainsTest extends TestCase
         self::assertSame([], $this->dnsAws->calls);
     }
 
+    public function test_too_many_http_routes_without_a_default_origin_name_the_routes(): void
+    {
+        $routes = array_map(fn (int $i) => new StackRoute("/f$i", 'arco-assets', false, true), range(1, DomainStack::MAX_BEHAVIORS + 1));
+        try {
+            $this->domains($this->config())->deploy($this->config(), 'abc.lambda-url.us-east-1.on.aws', [], self::TAGS, $this->step(), null, [], $routes);
+            self::fail('Expected the deploy to refuse.');
+        } catch (DeployException $e) {
+            self::assertSame('config.http_via_domain_too_many_routes', $e->key);
+            self::assertSame(['count' => 76, 'max' => 75], $e->params);
+        }
+    }
+
     public function test_too_many_behaviors_refused(): void
     {
         $assets = new StackOrigin('arco-assets', 'shop-production-assets-111.s3.us-east-1.amazonaws.com', StackOrigin::S3, 30);

@@ -924,7 +924,7 @@ not. The most common ones:
 | `deploy.endpoint_tag_limit` | About 47 environments already share the endpoint (EC2's 50-tag limit) | Remove stale `arco:uses:*` tags, or name another endpoint |
 | `deploy.web_check_failed`, `deploy.web_check_failed_first` | Event mode: the new version of `<app>-<env>-web` did not answer the boot check; nothing public changed | `arco logs --source web`, fix the app, deploy again |
 | `deploy.web_package_too_large` | Event mode runs the console package, over Lambda's 250 MB | `->exclude([...])` large folders, or `web('function')` |
-| `deploy.web_assets_too_many_paths` | More top-level entries in `public/` than CloudFront behaviors (`{count, max}`, 75) | Move top-level files of `public/` into a directory |
+| `deploy.web_assets_too_many_paths` | More top-level entries in `public/` than CloudFront behaviors (`{count, max}`, 75; an `http(via: 'domain')` overflow is `config.http_via_domain_too_many_routes`) | Move top-level files of `public/` into a directory |
 | `deploy.web_assets_remove_stuck`, `remove.web_assets_remove_stuck` | The assets bucket could not be emptied (object lock or a deny policy) | The user checks the bucket; run again |
 | `deploy.web_missing`, `deploy.web_update_failed` | The event function disappeared or Lambda refused the update (`{function, reason}`) | Read the reason; deploy again |
 | `deploy.boundary_denied` | IAM denied a role write under a permissions boundary | The boundary passed must be exactly the one the account requires; ask the account owner |

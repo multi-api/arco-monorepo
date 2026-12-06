@@ -34,7 +34,7 @@ return [
     'config.web_event_auth' => 'web("event"): auth("iam") necesita la Function URL del modo por defecto. Usa auth("public") o web("function").',
     'config.web_event_tenant_domains' => 'web("event"): tenantDomains() aún no está soportado en modo event. Quítalo o usa web("function").',
     'config.web_event_requires_laravel' => 'web("event"): el modo event necesita una app Laravel; las apps de proceso (arco.json o go.mod) no pueden usarlo.',
-    'config.web_event_name_collision' => 'web("event"): la función web {function} chocaría con la función del ambiente "{environment}". Renombra ese ambiente o usa web("function").',
+    'config.web_event_name_collision' => 'web("event"): la función web {function} chocaría con la función del entorno "{environment}". Renombra ese entorno o usa web("function").',
     'config.web_event_http_via_domain' => 'web("event"): http("{name}") con via: \'domain\' aún no está soportado en modo event, porque las rutas de la distribución van a la API y al bucket. Usa via: \'url\' o web("function").',
     'config.web_event_ignored' => 'web("event"): {setting} no tiene efecto en modo event y se ignora.',
     'config.http_requires_laravel' => 'http("{name}"): las funciones HTTP necesitan una app Laravel; las apps de proceso (arco.json o go.mod) no pueden usarlas.',

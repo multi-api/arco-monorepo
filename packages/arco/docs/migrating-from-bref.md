@@ -28,8 +28,7 @@ compare both with your traffic ([When to use it](configuration.md#when-to-use-it
 ## Before you start
 
 - Install Arco and run `arco init` as in [Getting started](getting-started.md). The Laravel preset needs
-  `laravel/octane` and `multiapi/arco-laravel` in `require`; event mode needs `multiapi/arco-laravel` of the same
-  version as `multiapi/arco`.
+  `laravel/octane` and `multiapi/arco-laravel` in `require`; event mode needs `multiapi/arco-laravel` `^0.30`.
 - Do the Arco work on a branch without Bref's packages (`composer remove bref/bref bref/laravel-bridge`, and the
   extra layers' packages), so the Bref bridge's service provider is not part of the Arco deploy. Run the Serverless
   deploys of the steps below from the branch you deploy Bref from today, which still has them.

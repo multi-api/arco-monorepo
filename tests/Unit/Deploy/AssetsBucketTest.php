@@ -89,6 +89,17 @@ final class AssetsBucketTest extends TestCase
         self::assertSame(['build/app.js', 'img/storage/keep.png', 'robots.txt'], self::sorted(AssetsBucket::entries($zip)));
     }
 
+    public function test_entries_exclude_names_cloudfront_cannot_take_in_a_path_pattern(): void
+    {
+        $zip = self::zip([
+            'app/public/my file.txt' => 'x', 'app/public/a*b.js' => 'x', 'app/public/q?.js' => 'x', 'app/public/100%.png' => 'x',
+            'app/public/dir (1)/a.png' => 'x', 'app/public/page.phtml' => 'x', 'app/public/tool.phar' => 'x',
+            'app/public/img/my photo.png' => 'x', 'app/public/ok-name_1.txt' => 'x',
+        ]);
+
+        self::assertSame(['img/my photo.png', 'ok-name_1.txt'], self::sorted(AssetsBucket::entries($zip)));
+    }
+
     /** @param list<string> $keys @return list<string> */
     private static function sorted(array $keys): array
     {

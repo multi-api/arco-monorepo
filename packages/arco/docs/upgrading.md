@@ -31,7 +31,8 @@ Also in this release, for every app:
 - An HTTP function answer over 6 MB is now a clear `500` with the header `x-arco-error: response-too-large` (and a
   `response_too_large` log line) instead of an opaque Lambda error. Nothing to change.
 - `arco deploy --json` and `arco remove --json` results gain `web` (`null` for `remove`), and `arco info --json` and
-  `arco info --resources --json` gain `web`. Tools that read these documents need no change (keys are only added).
+  `arco info --resources --json` gain `web`. Tools that read these documents need no change (keys are only added);
+  `endpoint_auth` is `NONE` in event mode, a value to handle if you switch on it.
 - Every verified function-mode deploy reads `lambda:GetFunctionConfiguration` on `<app>-<env>-web` to clean up after
   a switch back from event mode. A profile without that permission skips it silently: nothing to add.
 

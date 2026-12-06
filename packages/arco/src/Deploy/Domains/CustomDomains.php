@@ -59,7 +59,7 @@ final class CustomDomains
         // Refused before any AWS call: CloudFormation would only fail after the certificate wait.
         $behaviors = count($extraRoutes) + count($cachedPaths);
         if ($behaviors > DomainStack::MAX_BEHAVIORS) {
-            throw DeployException::make('deploy.web_assets_too_many_paths', ['count' => $behaviors, 'max' => DomainStack::MAX_BEHAVIORS]);
+            throw DeployException::make($default === null ? 'config.http_via_domain_too_many_routes' : 'deploy.web_assets_too_many_paths', ['count' => $behaviors, 'max' => DomainStack::MAX_BEHAVIORS]);
         }
         $stackName = DomainStack::stackName($config);
         $stack = $this->stacks->describe($stackName);
