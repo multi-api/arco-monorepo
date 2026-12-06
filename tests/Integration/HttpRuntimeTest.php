@@ -188,7 +188,6 @@ final class HttpRuntimeTest extends TestCase
             'AWS_DEFAULT_REGION' => 'us-east-1', 'AWS_ACCESS_KEY_ID' => 'AKIDTEST', 'AWS_SECRET_ACCESS_KEY' => 'secret', 'AWS_SESSION_TOKEN' => 'token',
             'ARCO' => '1', 'ARCO_HTTP_FUNCTION' => 'reports', 'ARCO_HTTP_ROUTES' => json_encode(['/up', '/arco-mode'], JSON_UNESCAPED_SLASHES),
             'APP_ENV' => 'production', 'APP_DEBUG' => 'false', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('a', 32)),
-            ...$extraEnv,
         ];
         foreach ($override as $name => $value) {
             if ($value === null) {
