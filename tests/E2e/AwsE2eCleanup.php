@@ -31,7 +31,7 @@ use Multiapi\Arco\Logs\LogGroups;
  * - Event web mode (->web('event')): `arco remove` deletes its HTTP API, warm-up rule and assets bucket; if it
  *   failed, the API (named exactly <app>-e2e, planned by its id) and the rule (exactly arco-<app>-e2e-web-warm)
  *   are planned only with both run tags read from their own service. The assets bucket
- *   (<app>-e2e-assets-<account>) falls under the bucket rule above.
+ *   (arco-web-assets-<app>-e2e-<account>) is planned by the same rule, under that prefix.
  * - The APP_KEY parameter is the one exception to tags: it is deleted by its exact name,
  *   /<app>/e2e/app-key, which only this run's random app name produces.
  * - apply() deletes only items of the plan of the same instance's app and checks name and tags
@@ -115,8 +115,10 @@ final class AwsE2eCleanup
         $add = static function (string $type, string $name) use (&$candidates): void {
             $candidates["$type $name"] = ['type' => $type, 'name' => $name];
         };
-        foreach ($this->bucketsNamed($prefix) as $name) {
-            $add(self::BUCKET, $name);
+        foreach ([$prefix, $this->assetsPrefix()] as $bucketPrefix) {
+            foreach ($this->bucketsNamed($bucketPrefix) as $name) {
+                $add(self::BUCKET, $name);
+            }
         }
         foreach ($this->tablesNamed($prefix) as $name) {
             $add(self::TABLE, $name);
@@ -212,6 +214,12 @@ final class AwsE2eCleanup
         return $this->app . '-' . self::ENVIRONMENT . '-';
     }
 
+    /** The prefix of the assets bucket of event web mode (AssetsBucket::NAME_PREFIX). */
+    private function assetsPrefix(): string
+    {
+        return 'arco-web-assets-' . $this->prefix();
+    }
+
     /** The HTTP API of event web mode is named like the web function's <app>-<env>. */
     private function apiName(): string
     {
@@ -262,7 +270,7 @@ final class AwsE2eCleanup
         if (! in_array($type, [self::BUCKET, self::TABLE, self::QUEUE], true)) {
             return 'not a resource type the cleanup deletes';
         }
-        if (! str_starts_with($name, $this->prefix())) {
+        if (! str_starts_with($name, $this->prefix()) && ! ($type === self::BUCKET && str_starts_with($name, $this->assetsPrefix()))) {
             return 'name does not start with ' . $this->prefix();
         }
         $tags = $this->tagsOf($type, $name);

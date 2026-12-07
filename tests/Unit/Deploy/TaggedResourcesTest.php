@@ -525,7 +525,7 @@ final class TaggedResourcesTest extends TestCase
             new Result(['ResourceTagMappingList' => [
                 self::mapping('arn:aws:apigateway:us-east-1::/apis/a1b2c3'),
                 self::mapping('arn:aws:events:us-east-1:111111111111:rule/arco-shop-production-web-warm'),
-                self::mapping('arn:aws:s3:::shop-production-assets-111111111111', extra: ['arco:managed' => 'web-assets']),
+                self::mapping('arn:aws:s3:::arco-web-assets-shop-production-111111111111', extra: ['arco:managed' => 'web-assets']),
                 self::mapping('arn:aws:lambda:us-east-1:111111111111:function:shop-production-web'),
                 self::mapping('arn:aws:logs:us-east-1:111111111111:log-group:/aws/lambda/shop-production-web'),
                 self::mapping('arn:aws:s3:::shop-production-uploads-111111111111'),
@@ -543,7 +543,7 @@ final class TaggedResourcesTest extends TestCase
             'events:rule arco-shop-production-web-warm' => [false, 'default'],
             'lambda:function shop-production-web' => [false, 'default'],
             'logs:log-group /aws/lambda/shop-production-web' => [true, 'default'],
-            's3 shop-production-assets-111111111111' => [false, 'default'],
+            's3 arco-web-assets-shop-production-111111111111' => [false, 'default'],
             's3 shop-production-uploads-111111111111' => [true, null],
         ], $byName);
     }

@@ -401,7 +401,7 @@ final class AwsE2eCleanupTest extends TestCase
     }
 
     private const RULE = 'arco-arco-e2e-0123abcd-e2e-web-warm';
-    private const ASSETS = 'arco-e2e-0123abcd-e2e-assets-111122223333';
+    private const ASSETS = 'arco-web-assets-arco-e2e-0123abcd-e2e-111122223333';
 
     /** What a failed `arco remove` of event web mode leaves: the HTTP API, the warm-up rule (with its target) and the assets bucket. */
     private function eventLeftovers(): void
