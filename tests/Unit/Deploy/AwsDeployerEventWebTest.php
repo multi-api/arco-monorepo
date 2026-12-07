@@ -23,7 +23,7 @@ final class AwsDeployerEventWebTest extends TestCase
 {
     private const WEB = 'shop-production-web';
     private const CERTIFICATE = 'arn:aws:acm:us-east-1:111111111111:certificate/0a1b2c3d-1111-2222-3333-444455556666';
-    private const BUCKET = 'shop-production-assets-111111111111';
+    private const BUCKET = 'arco-web-assets-shop-production-111111111111';
     private const OURS = ['arco:app' => 'shop', 'arco:environment' => 'production'];
     private const WEB_FUNCTION_ARN = 'arn:aws:lambda:us-east-1:111111111111:web-function:shop-production';
 
@@ -1238,5 +1238,35 @@ final class AwsDeployerEventWebTest extends TestCase
         $deployer->remove(self::functionConfig(false), $this->step(), eventWebSeen: true);
         self::assertSame([], $aws->buckets);
         self::assertContains(['remove.step_web', ['name' => self::BUCKET]], $this->steps);
+    }
+
+    private const LEGACY_BUCKET = 'shop-production-assets-111111111111';
+
+    public function test_remove_also_deletes_the_bucket_0_30_0_named_when_it_is_arcos(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        $aws->buckets[self::LEGACY_BUCKET] = ['tags' => self::OURS + ['arco:managed' => 'web-assets'], 'objects' => ['build/app.js' => 'js'], 'policy' => null];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove($this->config(), $this->step());
+
+        self::assertSame([], $aws->buckets);
+        self::assertContains(['remove.step_web', ['name' => self::LEGACY_BUCKET]], $this->steps);
+    }
+
+    public function test_remove_leaves_a_bucket_with_the_old_name_that_is_not_arcos(): void
+    {
+        $aws = new FakeEventAws();
+        self::eventLeftovers($aws);
+        // storage('assets') makes <app>-<env>-assets-<account>: a bucket of the app's data, never Arco's.
+        $aws->buckets[self::LEGACY_BUCKET] = ['tags' => self::OURS, 'objects' => ['logo.png' => 'png'], 'policy' => null];
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+
+        $deployer->remove($this->config(), $this->step());
+
+        self::assertSame(['logo.png' => 'png'], $aws->buckets[self::LEGACY_BUCKET]['objects']);
+        self::assertNotContains(['remove.step_web', ['name' => self::LEGACY_BUCKET]], $this->steps);
+        self::assertArrayNotHasKey(self::BUCKET, $aws->buckets);
     }
 }

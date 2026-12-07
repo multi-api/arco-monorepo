@@ -124,10 +124,10 @@ final class ExistingResourcesTest extends TestCase
         self::assertSame('a1b2c3', $mocks->params[0]['ApiId']);
         self::assertFalse($this->gone($api, [new Result(['ApiId' => 'a1b2c3'])]), 'still there');
 
-        $bucket = self::resource('s3', 'shop-production-assets-111111111111', 'arn:aws:s3:::shop-production-assets-111111111111');
+        $bucket = self::resource('s3', 'arco-web-assets-shop-production-111111111111', 'arn:aws:s3:::arco-web-assets-shop-production-111111111111');
         self::assertTrue($this->gone($bucket, [AwsMocks::error(\Aws\S3\Exception\S3Exception::class, 'HeadBucket', 'NotFound', 404)], $mocks));
         self::assertSame(['HeadBucket'], $mocks->calls);
-        self::assertSame('shop-production-assets-111111111111', $mocks->params[0]['Bucket']);
+        self::assertSame('arco-web-assets-shop-production-111111111111', $mocks->params[0]['Bucket']);
         self::assertFalse($this->gone($bucket, [new Result([])]), 'still there');
         self::assertFalse($this->gone($bucket, [AwsMocks::error(\Aws\S3\Exception\S3Exception::class, 'HeadBucket', 'Forbidden', 403)]), 'denied: not gone');
 

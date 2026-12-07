@@ -631,7 +631,7 @@ final class RemoveCommandTest extends TestCase
             ['remove.step_web', ['name' => 'arco-shop-staging-web-warm']],
             ['remove.step_web', ['name' => 'shop-staging (HTTP API)']],
             ['remove.step_web', ['name' => 'shop-staging-web']],
-            ['remove.step_web', ['name' => 'shop-staging-assets-111111111111']],
+            ['remove.step_web', ['name' => 'arco-web-assets-shop-staging-111111111111']],
         ];
         $tester = $project->tester($this->command($deployer));
 
@@ -641,7 +641,7 @@ final class RemoveCommandTest extends TestCase
         self::assertContains('remove', $deployer->calls, 'an event environment is not "nothing to remove"');
         $display = $tester->getDisplay();
         self::assertStringContainsString('Deleting shop-staging (HTTP API) (event web mode)', $display);
-        self::assertStringContainsString('Deleting shop-staging-assets-111111111111 (event web mode)', $display);
+        self::assertStringContainsString('Deleting arco-web-assets-shop-staging-111111111111 (event web mode)', $display);
 
         $lines = $this->removeJson($tester, ['--env' => 'staging', '--yes' => true]);
         self::assertNull($lines[count($lines) - 1]['web'], 'a remove has no web to report');
@@ -662,7 +662,7 @@ final class RemoveCommandTest extends TestCase
         $deployer = new FakeDeployer();
         $deployer->tagged = [
             ['type' => 'apigateway:apis', 'name' => 'a1b2c3', 'arn' => 'arn:aws:apigateway:us-east-1::/apis/a1b2c3', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
-            ['type' => 's3', 'name' => 'shop-staging-assets-111111111111', 'arn' => 'arn:aws:s3:::shop-staging-assets-111111111111', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
+            ['type' => 's3', 'name' => 'arco-web-assets-shop-staging-111111111111', 'arn' => 'arn:aws:s3:::arco-web-assets-shop-staging-111111111111', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null],
             ['type' => 's3', 'name' => 'shop-staging-uploads', 'arn' => 'arn:aws:s3:::shop-staging-uploads', 'retained' => true, 'relations' => [], 'source' => null, 'options' => null],
         ];
         $tester = $project->tester($this->command($deployer));
@@ -691,7 +691,7 @@ final class RemoveCommandTest extends TestCase
     {
         $project = new ProjectFixture(str_replace(['->concurrency(48)', '->timeout(60)'], ["->concurrency(48)->web('event')", '->timeout(20)'], ProjectFixture::standardConfig()));
         $deployer = new FakeDeployer();
-        $deployer->tagged = [['type' => 's3', 'name' => 'shop-staging-assets-111111111111', 'arn' => 'arn:aws:s3:::shop-staging-assets-111111111111', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null]];
+        $deployer->tagged = [['type' => 's3', 'name' => 'arco-web-assets-shop-staging-111111111111', 'arn' => 'arn:aws:s3:::arco-web-assets-shop-staging-111111111111', 'retained' => false, 'relations' => [], 'source' => 'default', 'options' => null]];
         $tester = $project->tester($this->command($deployer));
 
         $tester->execute(['--env' => 'staging', '--profile' => 'p', '--yes' => true], ['interactive' => false]);

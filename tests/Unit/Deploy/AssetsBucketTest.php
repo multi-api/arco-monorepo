@@ -360,14 +360,25 @@ final class AssetsBucketTest extends TestCase
         self::assertNotContains('PutBucketTagging', $mocks->calls);
     }
 
+    public function test_a_storage_named_assets_never_gets_the_assets_bucket(): void
+    {
+        $config = self::config('shop');
+        $storage = StorageConfig::managedBucketName('shop', 'production', 'assets', '123456789012');
+
+        self::assertSame('shop-production-assets-123456789012', $storage);
+        self::assertNotSame($storage, AssetsBucket::name($config, '123456789012'));
+        self::assertStringStartsNotWith(AssetsBucket::NAME_PREFIX, $storage);
+    }
+
     public function test_name_shortened_to_63(): void
     {
-        self::assertSame('shop-production-assets-123456789012', AssetsBucket::name(self::config('shop'), '123456789012'));
+        self::assertSame('arco-web-assets-shop-production-123456789012', AssetsBucket::name(self::config('shop'), '123456789012'));
 
         $long = AssetsBucket::name(self::config(str_repeat('x', 40)), '123456789012');
         self::assertLessThanOrEqual(63, strlen($long));
         self::assertTrue(StorageConfig::isBucketName($long));
-        self::assertStringEndsWith('-assets-123456789012', $long);
+        self::assertStringStartsWith('arco-web-assets-', $long);
+        self::assertStringEndsWith('-123456789012', $long);
         self::assertSame($long, AssetsBucket::name(self::config(str_repeat('x', 40)), '123456789012'));
         self::assertNotSame($long, AssetsBucket::name(self::config(str_repeat('x', 39) . 'y'), '123456789012'));
     }
