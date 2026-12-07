@@ -3,7 +3,11 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.30.1
+
+Released 2026-12-07. Public suffix list unchanged (`VERSION: 2026-12-07_07-21-30_UTC`). The real-AWS end-to-end run of
+event web mode with `domain()` passed again on 2026-12-07 with the new bucket name (`test_event_web_mode_with_domain`); the
+base real-AWS suite was not run again. `multiapi/arco-laravel` has no change in this release (`^0.30` stays).
 
 - **Changed:** the assets bucket of event web mode is named `arco-web-assets-<app>-<env>-<account>` (it was
   `<app>-<env>-assets-<account>` in 0.30.0). The old name is what `storage('assets')` creates, so a policy that allowed
