@@ -3,6 +3,21 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## 0.30.0
+
+- **Added: the request loop of event web mode.** `LoopOptions` (http mode with a route list, or event mode, read from
+  `ARCO_WEB_MODE`, `ARCO_ORIGIN_SECRET`, `ARCO_REQUESTS_PER_PROCESS` and `ARCO_TIMEOUT`) and `ResponseWriter` /
+  `BufferedResponseWriter` for `LambdaHttpLoop`; `multiapi/arco` asks for `^0.30` for `web('event')`. In event mode
+  the loop answers `{"arco":"warm"}` warm-ups without touching the app, answers `403` with `x-arco-web: origin-denied`
+  to a request without the origin secret (when one is set), serves the files of `public/` itself (`StaticFiles`: no
+  dotted path, no PHP, nothing outside `public/`, at most about 4.5 MB), gzips text bodies over 1 KB, warns in the log
+  when response headers pass 9.5 KB, and sets the request attribute `arco.request_context`. Viewer headers
+  (`X-Forwarded-Host`, `CloudFront-Viewer-Address`) are trusted only once the origin secret matched, and
+  `x-arco-origin` itself is never passed on to the app. `LambdaHttpLoop`'s fifth argument is still `$trustedProxy`; the
+  writer is the sixth.
+- **Fixed:** an `http()` answer over Lambda's 6 MB limit is a `500` with `x-arco-error: response-too-large` and a
+  `response_too_large` log line.
+
 ## 0.29.0
 
 - **Added: trusted proxy mode for HTTP functions behind CloudFront.** `LambdaHttpLoop(..., trustedProxy)` (turned on by

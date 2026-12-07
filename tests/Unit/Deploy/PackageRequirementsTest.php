@@ -19,14 +19,14 @@ final class PackageRequirementsTest extends TestCase
 
     public function test_features(): void
     {
-        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.29', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
+        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.30', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
         self::assertSame(
-            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.29']],
+            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.30']],
             self::requirements(App::make('shop')->storage('files')),
         );
         self::assertSame(['cache()' => ['aws/aws-sdk-php']], self::requirements(App::make('shop')->cache()));
         self::assertSame(
-            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.29']],
+            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.30']],
             self::requirements(App::make('shop')->failedJobsTable()),
         );
         self::assertSame([], self::requirements(App::make('shop')));
@@ -36,7 +36,7 @@ final class PackageRequirementsTest extends TestCase
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('usage', routes: ['/api/usage'])->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         self::assertSame(
-            ['http()' => [['multiapi/arco-laravel:^0.29', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]]],
+            ['http()' => [['multiapi/arco-laravel:^0.30', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]]],
             PackageRequirements::forConfig($config),
         );
     }
@@ -56,7 +56,7 @@ final class PackageRequirementsTest extends TestCase
         $config = ConfigResolver::resolve($app->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         $features = PackageRequirements::forConfig($config);
         self::assertSame(
-            ['multiapi/arco-laravel:^0.29', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy'],
+            ['multiapi/arco-laravel:^0.30', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy'],
             $features["http(via: 'domain')"][0],
         );
         self::assertArrayHasKey('http()', $features);

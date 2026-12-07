@@ -12,10 +12,7 @@ final class PackageRequirements
      * below find what a feature needs by its files (WorkCommand since 0.5, the storage disks and table wiring
      * since 0.6), so an older install that has them still passes; this is only what `composer require` gets.
      */
-    public const ARCO_LARAVEL = 'multiapi/arco-laravel:^0.29';
-
-    /** `web('event')` needs the request loop of arco-laravel 0.30 (LoopOptions); the release bumps ARCO_LARAVEL to match. */
-    public const ARCO_LARAVEL_EVENT = 'multiapi/arco-laravel:^0.30';
+    public const ARCO_LARAVEL = 'multiapi/arco-laravel:^0.30';
 
     private const PROVIDER = 'vendor/multiapi/arco-laravel/src/ArcoServiceProvider.php';
 
@@ -42,7 +39,7 @@ final class PackageRequirements
             $features["http(via: 'domain')"] = [[self::ARCO_LARAVEL, 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy']];
         }
         if ($config->web->isEvent()) {
-            $features["web('event')"] = [[self::ARCO_LARAVEL_EVENT, 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]];
+            $features["web('event')"] = [[self::ARCO_LARAVEL, 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]];
         }
         if ($config->storage !== []) {
             $features['storage()'] = [

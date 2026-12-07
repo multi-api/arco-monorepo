@@ -3,11 +3,14 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.30.0
 
-Use `multiapi/arco-laravel` `^0.30` with it. Event web mode has not yet been run end to end on real AWS:
-the local end-to-end suite deploys it on Floci (the function, its check, the API and the remove). See
-[Upgrading](docs/upgrading.md#unreleased-event-web-mode-experimental).
+Released 2026-12-07. Public suffix list `VERSION: 2026-12-07_07-21-30_UTC`. The real-AWS end-to-end run of event web
+mode with `domain()` passed on 2026-12-06 (`test_event_web_mode_with_domain`: the site through CloudFront, a `build/`
+file from the assets bucket, the API refusing a request without the origin header, the switch to function mode and
+back, and the removal); the base real-AWS suite was not run again. Event web mode without `domain()` and with `vpc()`
+has not been run on real AWS. Use `multiapi/arco-laravel` `^0.30`. See
+[Upgrading](docs/upgrading.md#upgrading-to-0300-event-web-mode-experimental).
 
 - **Added: event web mode (experimental).** `->web('event', memory: 1024, warm: 5, requestsPerProcess: null)` (app or
   environment level, options merged per key; `web('function')` is the default) serves the environment's web from a

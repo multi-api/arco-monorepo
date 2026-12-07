@@ -6,12 +6,12 @@ Upgrade one minor version at a time when you can, read its section below and the
 `multiapi/arco-laravel` release of the same minor, and from 1.0 any 1.x of one works with any 1.x of the other.
 
 ```bash
-composer require --dev multiapi/arco:^0.29
-composer require multiapi/arco-laravel:^0.29
+composer require --dev multiapi/arco:^0.30
+composer require multiapi/arco-laravel:^0.30
 vendor/bin/arco info --env=staging     # validation runs here: errors and deprecations name the fix
 ```
 
-## Unreleased: event web mode (experimental)
+## Upgrading to 0.30.0: event web mode (experimental)
 
 Existing configurations need no change: function mode, the default, deploys as before. To use `web('event')` (see
 [Event web mode](configuration.md#event-web-mode)):
