@@ -14,6 +14,7 @@ use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Facades\Facade;
+use Multiapi\Arco\Laravel\Database\DatabaseConnections;
 use Multiapi\Arco\Laravel\Env;
 use Multiapi\Arco\Laravel\Log\LogContext;
 use Throwable;
@@ -48,6 +49,8 @@ final class LambdaWorker
     private readonly ?string $workerQueue;
     /** Whether this worker's queue keeps running jobs while the app is down (`maintenance: 'run'`). */
     private readonly bool $runsInMaintenance;
+    /** releaseDatabaseConnections() (ARCO_RELEASE_DB_CONNECTIONS=1): the connections close after each invocation. */
+    private readonly bool $releasesConnections;
     /** @var array<string, string> */
     private readonly array $queues;
     /** @var array<string, true> job id => the failed-jobs store could not take the job of this delivery */
@@ -73,6 +76,7 @@ final class LambdaWorker
         $this->maxReceives = $maxReceives !== null && ctype_digit($maxReceives) && (int) $maxReceives > 0 ? (int) $maxReceives : null;
         $this->workerQueue = Env::get('ARCO_WORKER_QUEUE');
         $this->runsInMaintenance = Env::get('ARCO_QUEUE_MAINTENANCE') === 'run';
+        $this->releasesConnections = DatabaseConnections::releaseEnabled();
         $this->queues = ArcoSqsQueue::queuesFromEnv(Env::get('ARCO_QUEUES'));
         $this->worker = new TimedWorker($manager, $events, $exceptions, $this->isDown(...));
         if ($app->bound('cache')) {
@@ -178,6 +182,15 @@ final class LambdaWorker
             }
         } finally {
             $this->worker->endInvocation();
+            if ($this->releasesConnections) {
+                // releaseDatabaseConnections(): an idle database (Aurora Serverless v2 at 0 ACU) can pause while this
+                // function stays warm. A failure to close must never change the batch's answer.
+                try {
+                    DatabaseConnections::release($this->app);
+                } catch (Throwable $e) {
+                    $this->exceptions->report($e);
+                }
+            }
         }
         $failures = [];
         foreach ($ids as $id) {

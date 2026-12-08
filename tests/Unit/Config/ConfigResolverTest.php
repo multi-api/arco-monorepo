@@ -403,6 +403,26 @@ final class ConfigResolverTest extends TestCase
         self::assertTrue(ConfigResolver::resolve($app, 'staging')->accessLog);
     }
 
+    public function test_release_database_connections_is_off_unless_switched_on(): void
+    {
+        $raw = App::make('shop')->region('us-east-1')
+            ->environment('production')
+            ->environment('staging', fn (Environment $e) => $e->releaseDatabaseConnections())
+            ->toArray();
+
+        self::assertFalse(ConfigResolver::resolve($raw, 'production')->releaseDatabaseConnections);
+        self::assertSame('default', ConfigResolver::resolve($raw, 'production')->sources['releaseDatabaseConnections']);
+        self::assertTrue(ConfigResolver::resolve($raw, 'staging')->releaseDatabaseConnections);
+        self::assertSame('environment', ConfigResolver::resolve($raw, 'staging')->sources['releaseDatabaseConnections']);
+
+        $app = App::make('shop')->region('us-east-1')->releaseDatabaseConnections()
+            ->environment('production', fn (Environment $e) => $e->releaseDatabaseConnections(false))
+            ->environment('staging')
+            ->toArray();
+        self::assertFalse(ConfigResolver::resolve($app, 'production')->releaseDatabaseConnections);
+        self::assertTrue(ConfigResolver::resolve($app, 'staging')->releaseDatabaseConnections);
+    }
+
     public function test_console_defaults_unset(): void
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production');

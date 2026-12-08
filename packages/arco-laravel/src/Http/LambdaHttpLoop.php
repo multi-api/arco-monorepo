@@ -8,6 +8,7 @@ use Illuminate\Contracts\Routing\ResponseFactory;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Facade;
 use Multiapi\Arco\ConsoleRuntime\Telemetry;
+use Multiapi\Arco\Laravel\Database\DatabaseConnections;
 use Multiapi\Arco\Laravel\Log\LogContext;
 use Multiapi\Arco\Laravel\Queue\RuntimeApiClient;
 use Throwable;
@@ -33,6 +34,9 @@ final class LambdaHttpLoop
 
     private readonly ResponseWriter $writer;
 
+    /** releaseDatabaseConnections() (ARCO_RELEASE_DB_CONNECTIONS=1): the connections close after each request. */
+    private readonly bool $releasesConnections;
+
     /** Above this many bytes of headers API Gateway may refuse the answer. */
     private const HEADERS_WARNING_BYTES = 9500;
 
@@ -51,6 +55,7 @@ final class LambdaHttpLoop
         $this->writer = $writer ?? BufferedResponseWriter::forApi($api);
         $locale = $app->getLocale();
         $this->locale = $locale !== '' ? $locale : null;
+        $this->releasesConnections = DatabaseConnections::releaseEnabled();
     }
 
     /** Serves invocations until the Runtime API fails; the exception ends the process and Lambda starts a new one. */
@@ -263,6 +268,19 @@ final class LambdaHttpLoop
         Facade::clearResolvedInstances();
         $this->restoreLocale();
         $this->rollBackTransactions();
+        if ($this->releasesConnections) {
+            $this->releaseConnections();
+        }
+    }
+
+    /** releaseDatabaseConnections(): an idle database (Aurora Serverless v2 at 0 ACU) can pause while this function stays warm. */
+    private function releaseConnections(): void
+    {
+        try {
+            DatabaseConnections::release($this->app);
+        } catch (Throwable $e) {
+            $this->report($e);
+        }
     }
 
     private function restoreLocale(): void

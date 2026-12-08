@@ -22,7 +22,7 @@ final class ArcoServiceProviderTest extends TestCase
             $_SERVER['ARCO'], $_SERVER['AWS_ACCESS_KEY_ID'], $_SERVER['AWS_SECRET_ACCESS_KEY'], $_SERVER['AWS_SESSION_TOKEN'],
             $_SERVER['AWS_REGION'], $_SERVER['AWS_DEFAULT_REGION'], $_SERVER['ARCO_STORAGE'], $_SERVER['ARCO_CACHE_TABLE'],
             $_SERVER['ARCO_FAILED_JOBS_TABLE'], $_SERVER['AWS_USE_PATH_STYLE_ENDPOINT'],
-            $_SERVER['ARCO_REQUEST_ID'], $_SERVER['_X_AMZN_TRACE_ID'],
+            $_SERVER['ARCO_REQUEST_ID'], $_SERVER['_X_AMZN_TRACE_ID'], $_SERVER['ARCO_RELEASE_DB_CONNECTIONS'],
         );
     }
 
@@ -350,5 +350,47 @@ final class ArcoServiceProviderTest extends TestCase
         $log = $app->make('log');
         self::assertInstanceOf(LogManager::class, $log);
         self::assertSame([], $log->sharedContext());
+    }
+
+    /** @return object{disconnects: int} the one connection of a database manager bound in $app */
+    private static function fakeDatabase(Application $app): object
+    {
+        $connection = new class () {
+            public int $disconnects = 0;
+            public function disconnect(): void { $this->disconnects++; }
+        };
+        $app->instance('db', new class ($connection) {
+            public function __construct(public readonly object $connection) {}
+            /** @return array<string, object> */
+            public function getConnections(): array { return ['mysql' => $this->connection]; }
+        });
+        return $connection;
+    }
+
+    public function test_with_release_database_connections_octane_closes_the_connections_after_each_request(): void
+    {
+        $_SERVER['ARCO'] = '1';
+        $_SERVER['ARCO_RELEASE_DB_CONNECTIONS'] = '1';
+        $app = new Application(sys_get_temp_dir());
+        $app->instance('config', new Repository([]));
+        $connection = self::fakeDatabase($app);
+
+        (new ArcoServiceProvider($app))->boot();
+        $app->make('events')->dispatch('Laravel\\Octane\\Events\\RequestTerminated');
+
+        self::assertSame(1, $connection->disconnects);
+    }
+
+    public function test_without_release_database_connections_octane_keeps_the_connections(): void
+    {
+        $_SERVER['ARCO'] = '1';
+        $app = new Application(sys_get_temp_dir());
+        $app->instance('config', new Repository([]));
+        $connection = self::fakeDatabase($app);
+
+        (new ArcoServiceProvider($app))->boot();
+        $app->make('events')->dispatch('Laravel\\Octane\\Events\\RequestTerminated');
+
+        self::assertSame(0, $connection->disconnects);
     }
 }
