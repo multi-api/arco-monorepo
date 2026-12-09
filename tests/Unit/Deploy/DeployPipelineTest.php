@@ -260,6 +260,18 @@ final class DeployPipelineTest extends TestCase
         ], $variables);
     }
 
+    public function test_release_database_connections_adds_its_variable_and_a_user_value_wins(): void
+    {
+        $variables = DeployPipeline::variables($this->resourcesConfig(fn (App $app) => $app->releaseDatabaseConnections()), new PlainPhpPreset());
+        self::assertSame('1', $variables['ARCO_RELEASE_DB_CONNECTIONS']);
+
+        $variables = DeployPipeline::variables($this->resourcesConfig(fn (App $app) => $app->releaseDatabaseConnections()->variables(['ARCO_RELEASE_DB_CONNECTIONS' => '0'])), new PlainPhpPreset());
+        self::assertSame('0', $variables['ARCO_RELEASE_DB_CONNECTIONS']);
+
+        $variables = DeployPipeline::variables($this->resourcesConfig(fn (App $app) => $app), new PlainPhpPreset());
+        self::assertArrayNotHasKey('ARCO_RELEASE_DB_CONNECTIONS', $variables);
+    }
+
     public function test_existing_tables_leave_the_cache_attributes_to_the_app(): void
     {
         $variables = DeployPipeline::variables($this->resourcesConfig(fn (App $app) => $app->cache(existing: 'Legacy_Cache')->failedJobsTable(existing: 'Legacy_Failed')), new PlainPhpPreset());

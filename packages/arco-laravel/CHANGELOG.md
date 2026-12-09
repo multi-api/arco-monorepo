@@ -3,6 +3,14 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Added:** with `ARCO_RELEASE_DB_CONNECTIONS=1` (what `releaseDatabaseConnections()` sets) the app's database
+  connections close after every request of the web function (a listener on Octane's `RequestTerminated`), after every
+  request of `LambdaHttpLoop` and after every SQS batch of `LambdaWorker`, so a warm function no longer keeps an idle
+  Aurora Serverless v2 awake. `DatabaseConnections::release()` closes only the connections the app opened; Laravel
+  reopens them on the next query.
+
 ## 0.30.0
 
 - **Added: the request loop of event web mode.** `LoopOptions` (http mode with a route list, or event mode, read from

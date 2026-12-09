@@ -3,6 +3,7 @@
 namespace Multiapi\Arco\Laravel;
 
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
@@ -12,6 +13,7 @@ use Multiapi\Arco\Laravel\Console\FailedJobsCommand;
 use Multiapi\Arco\Laravel\Console\ScheduleIntervalsCommand;
 use Multiapi\Arco\Laravel\Console\TinkerCommand;
 use Multiapi\Arco\Laravel\Console\WorkCommand;
+use Multiapi\Arco\Laravel\Database\DatabaseConnections;
 use Multiapi\Arco\Laravel\Http\ShareRequestId;
 use Multiapi\Arco\Laravel\Log\LogContext;
 use Multiapi\Arco\Laravel\Queue\ArcoSqsConnector;
@@ -91,6 +93,14 @@ final class ArcoServiceProvider extends ServiceProvider
             $requestId = Env::get(LogContext::REQUEST_ID);
             if ($requestId !== null) {
                 LogContext::share($this->app, ['requestId' => $requestId, 'traceId' => LogContext::traceId(Env::get('_X_AMZN_TRACE_ID'))]);
+            }
+        }
+        if (DatabaseConnections::releaseEnabled()) {
+            // The web function's Octane worker keeps the connections between requests (Octane's DisconnectFromDatabases
+            // listener is commented out by default); the HTTP loop and the queue worker close them themselves.
+            $events = $this->app->make('events');
+            if ($events instanceof Dispatcher) {
+                $events->listen(DatabaseConnections::OCTANE_REQUEST_TERMINATED, fn () => DatabaseConnections::release($this->app));
             }
         }
         $kernel = $this->app->bound(Kernel::class) ? $this->app->make(Kernel::class) : null;

@@ -29,7 +29,7 @@ final class LambdaWorkerTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach ([...array_keys(QueueTestApp::env()), 'ARCO_QUEUE_MAX_RECEIVES', 'ARCO_QUEUE_MAINTENANCE'] as $name) {
+        foreach ([...array_keys(QueueTestApp::env()), 'ARCO_QUEUE_MAX_RECEIVES', 'ARCO_QUEUE_MAINTENANCE', 'ARCO_RELEASE_DB_CONNECTIONS'] as $name) {
             unset($_SERVER[$name]);
         }
         TrustProxies::flushState();
@@ -62,6 +62,41 @@ final class LambdaWorkerTest extends TestCase
         self::assertSame(QueueTestJob::class, $this->logs[0]['job']);
         self::assertSame('ok', $this->logs[0]['status']);
         self::assertIsInt($this->logs[0]['ms']);
+    }
+
+    /** A database manager holding one connection, to see whether the worker closes it. */
+    private function fakeDatabase(): object
+    {
+        $connection = new class () {
+            public int $disconnects = 0;
+            public function disconnect(): void { $this->disconnects++; }
+        };
+        $this->test->app->instance('db', new class ($connection) {
+            public function __construct(public readonly object $connection) {}
+            /** @return array<string, object> */
+            public function getConnections(): array { return ['mysql' => $this->connection]; }
+        });
+        return $connection;
+    }
+
+    public function test_the_database_connection_stays_open_after_an_invocation_by_default(): void
+    {
+        $connection = $this->fakeDatabase();
+
+        $this->handle([QueueTestJob::record('ok')]);
+
+        self::assertSame(0, $connection->disconnects);
+    }
+
+    public function test_with_release_database_connections_the_connection_is_closed_after_each_invocation(): void
+    {
+        $_SERVER['ARCO_RELEASE_DB_CONNECTIONS'] = '1';
+        $connection = $this->fakeDatabase();
+
+        self::assertSame(['m-throw'], $this->handle([QueueTestJob::record('ok'), QueueTestJob::record('throw', attempts: 1)]));
+
+        self::assertSame(['ok', 'throw'], QueueTestJob::$handled);
+        self::assertSame(1, $connection->disconnects, 'once per invocation, after the whole batch');
     }
 
     public function test_a_job_that_throws_with_tries_left_comes_back_and_is_not_deleted(): void

@@ -31,6 +31,7 @@ final class LambdaHttpLoopTest extends TestCase
         $this->api?->stop();
         $this->process?->stop(1);
         $this->test->tearDown();
+        unset($_SERVER['ARCO_RELEASE_DB_CONNECTIONS']);
     }
 
     /**
@@ -407,6 +408,26 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame(0, $this->test->app->make('db')->connection()->transactionLevel());
 
         self::assertSame(['before' => 0, 'after' => 0], self::json($this->handle(self::event('GET', '/transaction'))));
+    }
+
+    public function test_the_database_connection_stays_open_between_requests_by_default(): void
+    {
+        $this->handle(self::event('GET', '/transaction'));
+
+        self::assertNotNull($this->test->app->make('db')->connection()->getRawPdo());
+    }
+
+    public function test_with_release_database_connections_the_connection_is_closed_after_each_request_and_reopened_by_the_next(): void
+    {
+        $_SERVER['ARCO_RELEASE_DB_CONNECTIONS'] = '1';
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/transaction']);
+
+        self::assertSame(['before' => 0, 'after' => 2], self::json($loop->handle(self::event('GET', '/transaction', 'open=1'), 'r1', null)));
+        $connection = $this->test->app->make('db')->connection();
+        self::assertNull($connection->getRawPdo());
+        self::assertSame(0, $connection->transactionLevel());
+
+        self::assertSame(['before' => 0, 'after' => 2], self::json($loop->handle(self::event('GET', '/transaction', 'open=1'), 'r2', null)));
     }
 
     public function test_a_form_body_reaches_the_app(): void
