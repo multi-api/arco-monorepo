@@ -3,7 +3,7 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.31.0
 
 - **Added:** with `ARCO_RELEASE_DB_CONNECTIONS=1` (what `releaseDatabaseConnections()` sets) the app's database
   connections close after every request of the web function (a listener on Octane's `RequestTerminated`), after every
