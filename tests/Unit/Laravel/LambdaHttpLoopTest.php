@@ -748,13 +748,25 @@ final class LambdaHttpLoopTest extends TestCase
         }
     }
 
-    public function test_a_timeout_limits_each_request(): void
+    public function test_a_timeout_limits_each_request_and_not_the_wait_between_them(): void
     {
         $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), new LoopOptions(mode: LoopOptions::EVENT, timeout: 7));
-        $loop->handle(self::event('GET', '/usage'), 'req-1', null);
+        $response = $loop->handle(self::event('GET', '/time-limit'), 'req-1', null);
 
-        self::assertSame('7', ini_get('max_execution_time'));
-        set_time_limit(0);
+        // The limit holds while the request runs.
+        self::assertSame(['limit' => '7'], json_decode($response['body'], true));
+        // Under FrankenPHP (ZTS) the limit runs on the wall clock: left armed, the wait for the next invocation (or a
+        // frozen sandbox) used it up, and the next request died at once with "Maximum execution time exceeded".
+        self::assertSame('0', ini_get('max_execution_time'));
+    }
+
+    public function test_an_early_answer_also_disarms_the_timeout(): void
+    {
+        $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), new LoopOptions(mode: LoopOptions::EVENT, timeout: 7, originSecret: 'secret'));
+        $response = $loop->handle(self::event('GET', '/time-limit'), 'req-1', null);
+
+        self::assertSame(403, $response['statusCode']);
+        self::assertSame('0', ini_get('max_execution_time'));
     }
 
     public function test_options_from_the_environment(): void

@@ -110,6 +110,7 @@ final class HttpTestApp
             'headers' => array_keys($request->headers->all()),
             'files' => array_map(static fn ($file) => $file instanceof \Illuminate\Http\UploadedFile ? [$file->getClientOriginalName(), (string) file_get_contents($file->getPathname())] : null, $request->allFiles()),
         ]));
+        $router->get('/time-limit', static fn () => new JsonResponse(['limit' => ini_get('max_execution_time')]));
         $router->get('/other', function () {
             $this->hits[] = '/other';
             return 'other';

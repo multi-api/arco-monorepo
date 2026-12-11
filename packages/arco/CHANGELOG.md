@@ -14,6 +14,11 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   the queue workers (after each SQS batch). Off by default: each request that uses the database then opens a new
   connection. Needs the `multiapi/arco-laravel` of this release; an older one ignores the variable. See
   [Releasing database connections](docs/configuration.md#releasing-database-connections).
+- **Fixed:** in event web mode, a request that reached an instance idle for longer than the function's timeout failed
+  at once with a 500 (`Maximum execution time of 28 seconds exceeded`), and the process restarted. The loop armed
+  PHP's time limit for each request but never disarmed it; under FrankenPHP the limit runs on the wall clock, so the
+  wait for the next invocation used it up. `multiapi/arco-laravel` now disarms it after every request, including
+  early answers (origin denied, static files). Web Functions and `http()` functions were not affected.
 
 ## 0.30.1
 

@@ -118,10 +118,27 @@ final class LambdaHttpLoop
                 return ['arco' => 'warm'];
             }
             if ($this->options->timeout !== null) {
-                // Per request: a CLI limit would otherwise count the whole process.
+                // Per request: a CLI limit would otherwise count the whole process. Disarmed on every way out: under
+                // FrankenPHP (ZTS) the limit runs on the wall clock, so left armed the wait for the next invocation (or
+                // a frozen sandbox) used it up and the next request died at once with "Maximum execution time".
                 set_time_limit($this->options->timeout);
+                try {
+                    return $this->handleRequest($event, $requestId, $traceId);
+                } finally {
+                    set_time_limit(0);
+                }
             }
         }
+
+        return $this->handleRequest($event, $requestId, $traceId);
+    }
+
+    /**
+     * @param array<array-key, mixed> $event
+     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}
+     */
+    private function handleRequest(array $event, string $requestId, ?string $traceId): array
+    {
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
         $path = rawurldecode(FunctionUrlEvent::path($event));
         // Event mode trusts the viewer headers only on proof (the origin secret), whatever the constructor was told.
