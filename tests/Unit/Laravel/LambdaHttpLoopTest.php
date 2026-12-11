@@ -23,7 +23,7 @@ final class LambdaHttpLoopTest extends TestCase
     protected function setUp(): void
     {
         $this->test = new HttpTestApp(TempPaths::path('arco-http-app-'));
-        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/locale', '/transaction', '/flash', '/read-flash', '/hooks/*']);
+        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/stream-flushed', '/file', '/state', '/locale', '/transaction', '/flash', '/read-flash', '/hooks/*']);
     }
 
     protected function tearDown(): void
@@ -328,6 +328,19 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame(500, $response['statusCode']);
         self::assertNotSame([], $this->test->exceptions->reported);
         self::assertSame('boom', $this->test->exceptions->reported[0]->getMessage());
+    }
+
+    public function test_a_streamed_response_that_flushes_is_buffered_whole(): void
+    {
+        $level = ob_get_level();
+        ob_start();
+        $stream = $this->handle(self::event('GET', '/stream-flushed'));
+        $leaked = (string) ob_get_clean();
+
+        // ob_flush() inside the stream used to push each chunk out of the capture, to stdout (the function's logs).
+        self::assertSame('one,two,three', $stream['body']);
+        self::assertSame('', $leaked);
+        self::assertSame($level, ob_get_level());
     }
 
     public function test_streamed_and_file_responses_are_buffered(): void
@@ -767,6 +780,28 @@ final class LambdaHttpLoopTest extends TestCase
 
         self::assertSame(403, $response['statusCode']);
         self::assertSame('0', ini_get('max_execution_time'));
+    }
+
+    public function test_work_after_the_response_runs_once_the_answer_is_sent(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $client = new RuntimeApiClient("127.0.0.1:{$this->api->port}");
+        $GLOBALS['arco_test_order'] = [];
+        $writer = new BufferedResponseWriter(static function (string $id, string $json) use ($client): void {
+            $GLOBALS['arco_test_order'][] = 'response:' . ini_get('max_execution_time');
+            $client->respond($id, $json);
+        });
+        $id = $this->api->enqueue(self::event('GET', '/after'));
+        $loop = new LambdaHttpLoop($this->test->app, $client, new LoopOptions(mode: LoopOptions::EVENT, timeout: 7, requestsPerProcess: 1), writer: $writer);
+
+        self::assertSame(1, $loop->serve());
+
+        self::assertSame('response', $this->api->await($id)['type']);
+        // As with fastcgi_finish_request(): the client has the answer before terminate callbacks and defer() run, and
+        // the request's time limit still holds while they do; it is disarmed once they are done.
+        self::assertSame(['response:7', 'terminate:7'], $GLOBALS['arco_test_order']);
+        self::assertSame('0', ini_get('max_execution_time'));
+        unset($GLOBALS['arco_test_order']);
     }
 
     public function test_options_from_the_environment(): void

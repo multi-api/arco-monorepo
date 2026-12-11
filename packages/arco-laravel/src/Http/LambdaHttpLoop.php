@@ -6,6 +6,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Contracts\Routing\ResponseFactory;
 use Illuminate\Foundation\Application;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Facade;
 use Multiapi\Arco\ConsoleRuntime\Telemetry;
 use Multiapi\Arco\Laravel\Database\DatabaseConnections;
@@ -36,6 +37,15 @@ final class LambdaHttpLoop
 
     /** releaseDatabaseConnections() (ARCO_RELEASE_DB_CONNECTIONS=1): the connections close after each request. */
     private readonly bool $releasesConnections;
+
+    /**
+     * What is left of the request once its answer is out: terminate callbacks (defer(), app()->terminating()), the
+     * uploaded files and the per-request state. Run by finish().
+     */
+    private ?\Closure $pending = null;
+
+    /** The request's time limit is armed (event mode with a timeout) until finish() disarms it. */
+    private bool $armed = false;
 
     /** Above this many bytes of headers API Gateway may refuse the answer. */
     private const HEADERS_WARNING_BYTES = 9500;
@@ -79,58 +89,94 @@ final class LambdaHttpLoop
                 putenv("_X_AMZN_TRACE_ID={$invocation['traceId']}");
             }
             $traceId = LogContext::traceId($invocation['traceId']);
+            // The answer goes out first; terminate callbacks and defer() run after it (finish()), before the next
+            // invocation is asked for, as fastcgi_finish_request() does under PHP-FPM.
             try {
-                $event = json_decode($invocation['body'], true, flags: JSON_THROW_ON_ERROR);
-                if (! is_array($event)) {
-                    throw new \InvalidArgumentException('The event is not a JSON object.');
+                try {
+                    $event = json_decode($invocation['body'], true, flags: JSON_THROW_ON_ERROR);
+                    if (! is_array($event)) {
+                        throw new \InvalidArgumentException('The event is not a JSON object.');
+                    }
+                    $response = $this->answer($event, $requestId, $traceId);
+                } catch (Throwable $e) {
+                    // Not a Function URL event: nothing an HTTP client sent.
+                    $this->report($e);
+                    $this->api->invocationError($requestId, $e::class, $e->getMessage());
+                    $this->count();
+                    continue;
                 }
-                $response = $this->handle($event, $requestId, $traceId);
-            } catch (Throwable $e) {
-                // Not a Function URL event: nothing an HTTP client sent.
-                $this->report($e);
-                $this->api->invocationError($requestId, $e::class, $e->getMessage());
+                if (! isset($response['statusCode'])) {
+                    // A warm-up: answered, not a request.
+                    $this->api->respond($requestId, json_encode($response, JSON_THROW_ON_ERROR));
+                    continue;
+                }
+                $this->warnAboutHeaders($response, $requestId);
+                $this->writer->write($requestId, $response + ['cookies' => []]);
                 $this->count();
-                continue;
-            }
-            if (! isset($response['statusCode'])) {
-                // A warm-up: answered, not a request.
-                $this->api->respond($requestId, json_encode($response, JSON_THROW_ON_ERROR));
-                continue;
-            }
-            $this->warnAboutHeaders($response, $requestId);
-            $this->writer->write($requestId, $response + ['cookies' => []]);
-            $this->count();
-            if ($this->options->requestsPerProcess !== null && ++$served >= $this->options->requestsPerProcess) {
-                return $served;
+                if ($this->options->requestsPerProcess !== null && ++$served >= $this->options->requestsPerProcess) {
+                    return $served;
+                }
+            } finally {
+                $this->finish();
             }
         }
     }
 
     /**
+     * Answers one event and finishes the request (terminate callbacks included) before returning. serve() sends the
+     * answer in between.
+     *
      * @param array<array-key, mixed> $event
      * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string}
      *         a warm-up (event mode) answers `{"arco": "warm"}`
      */
     public function handle(array $event, string $requestId, ?string $traceId): array
     {
+        try {
+            return $this->answer($event, $requestId, $traceId);
+        } finally {
+            $this->finish();
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $event
+     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string}
+     */
+    private function answer(array $event, string $requestId, ?string $traceId): array
+    {
         if ($this->options->mode === LoopOptions::EVENT) {
             if (($event['arco'] ?? null) === 'warm') {
                 return ['arco' => 'warm'];
             }
             if ($this->options->timeout !== null) {
-                // Per request: a CLI limit would otherwise count the whole process. Disarmed on every way out: under
-                // FrankenPHP (ZTS) the limit runs on the wall clock, so left armed the wait for the next invocation (or
-                // a frozen sandbox) used it up and the next request died at once with "Maximum execution time".
+                // Per request, work after the answer included: a CLI limit would otherwise count the whole process.
+                // finish() disarms it on every way out: under FrankenPHP (ZTS) the limit runs on the wall clock, so
+                // left armed the wait for the next invocation (or a frozen sandbox) used it up and the next request
+                // died at once with "Maximum execution time".
                 set_time_limit($this->options->timeout);
-                try {
-                    return $this->handleRequest($event, $requestId, $traceId);
-                } finally {
-                    set_time_limit(0);
-                }
+                $this->armed = true;
             }
         }
 
         return $this->handleRequest($event, $requestId, $traceId);
+    }
+
+    /** Runs what is left of the request once its answer is out, then disarms its time limit. */
+    private function finish(): void
+    {
+        $pending = $this->pending;
+        $this->pending = null;
+        try {
+            if ($pending !== null) {
+                $pending();
+            }
+        } finally {
+            if ($this->armed) {
+                set_time_limit(0);
+                $this->armed = false;
+            }
+        }
     }
 
     /**
@@ -166,30 +212,38 @@ final class LambdaHttpLoop
         $kernel = $this->app->make(Kernel::class);
         $request = null;
         try {
-            try {
-                $request = FunctionUrlEvent::toRequest($event, $trusted);
-                $response = $kernel->handle($request);
-                $payload = FunctionUrlResponse::fromResponse(
-                    $response,
-                    $this->options->mode === LoopOptions::EVENT ? self::header($event, 'accept-encoding') : null,
-                );
-            } catch (Throwable $e) {
-                // The client gets HTTP, not a Lambda error page.
-                $this->report($e);
-                return ['statusCode' => 500, 'headers' => ['content-type' => 'text/plain; charset=UTF-8'], 'body' => 'Server Error', 'isBase64Encoded' => false];
-            }
+            $request = FunctionUrlEvent::toRequest($event, $trusted);
+            $response = $kernel->handle($request);
+            $payload = FunctionUrlResponse::fromResponse(
+                $response,
+                $this->options->mode === LoopOptions::EVENT ? self::header($event, 'accept-encoding') : null,
+            );
+        } catch (Throwable $e) {
+            // The client gets HTTP, not a Lambda error page.
+            $this->report($e);
+            $this->pending = fn () => $this->endRequest($request);
+            return ['statusCode' => 500, 'headers' => ['content-type' => 'text/plain; charset=UTF-8'], 'body' => 'Server Error', 'isBase64Encoded' => false];
+        }
+        // Runs after the answer is sent (finish()).
+        $this->pending = function () use ($kernel, $request, $response): void {
             try {
                 $kernel->terminate($request, $response);
             } catch (Throwable $e) {
                 $this->report($e);
+            } finally {
+                $this->endRequest($request);
             }
-            return $payload;
-        } finally {
-            if ($request !== null) {
-                FunctionUrlEvent::cleanUp($request);
-            }
-            $this->resetState();
+        };
+        return $payload;
+    }
+
+    /** The uploaded files go and the per-request state is put back. */
+    private function endRequest(?Request $request): void
+    {
+        if ($request !== null) {
+            FunctionUrlEvent::cleanUp($request);
         }
+        $this->resetState();
     }
 
     /** @return array{statusCode: int, headers: array<string, string>, body: string, isBase64Encoded: bool} */

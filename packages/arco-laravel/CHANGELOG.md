@@ -3,6 +3,15 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Fixed:** `FunctionUrlResponse` keeps every chunk of a streamed response that flushes as it writes
+  (`response()->stream()` with `flush()`, `eventStream()`): the chunks used to escape the buffer to stdout and the
+  answer was empty.
+- **Changed:** `LambdaHttpLoop::serve()` sends the answer before it runs terminate callbacks and `defer()`, the
+  uploaded-file clean-up and the state reset; the request's time limit holds until they are done. `handle()` still
+  returns once the request is finished.
+
 ## 0.31.1
 
 - **Fixed:** `LambdaHttpLoop` in event web mode disarms PHP's time limit after every request (`set_time_limit(0)` in a

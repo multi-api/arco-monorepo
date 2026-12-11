@@ -111,6 +111,13 @@ final class HttpTestApp
             'files' => array_map(static fn ($file) => $file instanceof \Illuminate\Http\UploadedFile ? [$file->getClientOriginalName(), (string) file_get_contents($file->getPathname())] : null, $request->allFiles()),
         ]));
         $router->get('/time-limit', static fn () => new JsonResponse(['limit' => ini_get('max_execution_time')]));
+        // Work after the response: records when it runs and the time limit it runs under.
+        $router->get('/after', function () {
+            $this->app->terminating(static function (): void {
+                $GLOBALS['arco_test_order'][] = 'terminate:' . ini_get('max_execution_time');
+            });
+            return 'answered';
+        });
         $router->get('/other', function () {
             $this->hits[] = '/other';
             return 'other';
@@ -129,6 +136,16 @@ final class HttpTestApp
             $response->headers->setCookie(Cookie::create('b', '2'));
             return $response;
         });
+        // What response()->stream() and eventStream() do: flush every chunk out of the output buffers.
+        $router->get('/stream-flushed', static fn () => new StreamedResponse(static function (): void {
+            foreach (['one,', 'two,', 'three'] as $chunk) {
+                echo $chunk;
+                if (ob_get_level() > 0) {
+                    ob_flush();
+                }
+                flush();
+            }
+        }, 200, ['Content-Type' => 'text/plain']));
         $router->get('/stream', static fn () => new StreamedResponse(static function (): void {
             echo 'one,';
             echo 'two';
