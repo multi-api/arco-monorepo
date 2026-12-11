@@ -3,6 +3,13 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## 0.31.1
+
+- **Fixed:** `LambdaHttpLoop` in event web mode disarms PHP's time limit after every request (`set_time_limit(0)` in a
+  `finally`, early answers included). Left armed, it ran on FrankenPHP's wall clock while the process waited for the
+  next invocation, and a request to an instance idle for longer than the timeout died at once with "Maximum execution
+  time exceeded".
+
 ## 0.31.0
 
 - **Added:** with `ARCO_RELEASE_DB_CONNECTIONS=1` (what `releaseDatabaseConnections()` sets) the app's database
