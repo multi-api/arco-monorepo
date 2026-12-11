@@ -782,6 +782,28 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame('0', ini_get('max_execution_time'));
     }
 
+    public function test_work_after_the_response_runs_once_the_answer_is_sent(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $client = new RuntimeApiClient("127.0.0.1:{$this->api->port}");
+        $GLOBALS['arco_test_order'] = [];
+        $writer = new BufferedResponseWriter(static function (string $id, string $json) use ($client): void {
+            $GLOBALS['arco_test_order'][] = 'response:' . ini_get('max_execution_time');
+            $client->respond($id, $json);
+        });
+        $id = $this->api->enqueue(self::event('GET', '/after'));
+        $loop = new LambdaHttpLoop($this->test->app, $client, new LoopOptions(mode: LoopOptions::EVENT, timeout: 7, requestsPerProcess: 1), writer: $writer);
+
+        self::assertSame(1, $loop->serve());
+
+        self::assertSame('response', $this->api->await($id)['type']);
+        // As with fastcgi_finish_request(): the client has the answer before terminate callbacks and defer() run, and
+        // the request's time limit still holds while they do; it is disarmed once they are done.
+        self::assertSame(['response:7', 'terminate:7'], $GLOBALS['arco_test_order']);
+        self::assertSame('0', ini_get('max_execution_time'));
+        unset($GLOBALS['arco_test_order']);
+    }
+
     public function test_options_from_the_environment(): void
     {
         $event = LoopOptions::fromEnvironment(['ARCO_WEB_MODE' => 'event', 'ARCO_ORIGIN_SECRET' => 'x', 'ARCO_REQUESTS_PER_PROCESS' => '50', 'ARCO_TIMEOUT' => '28'], '/var/task');
