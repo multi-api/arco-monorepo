@@ -3,7 +3,7 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.31.2
 
 - **Fixed:** `FunctionUrlResponse` keeps every chunk of a streamed response that flushes as it writes
   (`response()->stream()` with `flush()`, `eventStream()`): the chunks used to escape the buffer to stdout and the
