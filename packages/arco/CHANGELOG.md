@@ -3,7 +3,11 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.31.0
+
+Released 2026-12-10. Public suffix list refreshed (`VERSION: 2026-12-08_20-45-04_UTC`). Requires
+`multiapi/arco-laravel` ^0.31, which `PackageRequirements` now asks for. The real-AWS end-to-end run was not done
+for this release; e2e on Floci runs in CI.
 
 - **Added:** `releaseDatabaseConnections()` (environment or app level; `releaseDatabaseConnections` in a config layer)
   closes the app's database connections after every web request and every queue invocation, instead of keeping them
