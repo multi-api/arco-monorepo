@@ -129,6 +129,16 @@ final class HttpTestApp
             $response->headers->setCookie(Cookie::create('b', '2'));
             return $response;
         });
+        // What response()->stream() and eventStream() do: flush every chunk out of the output buffers.
+        $router->get('/stream-flushed', static fn () => new StreamedResponse(static function (): void {
+            foreach (['one,', 'two,', 'three'] as $chunk) {
+                echo $chunk;
+                if (ob_get_level() > 0) {
+                    ob_flush();
+                }
+                flush();
+            }
+        }, 200, ['Content-Type' => 'text/plain']));
         $router->get('/stream', static fn () => new StreamedResponse(static function (): void {
             echo 'one,';
             echo 'two';

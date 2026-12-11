@@ -23,7 +23,7 @@ final class LambdaHttpLoopTest extends TestCase
     protected function setUp(): void
     {
         $this->test = new HttpTestApp(TempPaths::path('arco-http-app-'));
-        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/file', '/state', '/locale', '/transaction', '/flash', '/read-flash', '/hooks/*']);
+        $this->loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/usage', '/boom', '/pdf', '/cookies', '/stream', '/stream-flushed', '/file', '/state', '/locale', '/transaction', '/flash', '/read-flash', '/hooks/*']);
     }
 
     protected function tearDown(): void
@@ -328,6 +328,19 @@ final class LambdaHttpLoopTest extends TestCase
         self::assertSame(500, $response['statusCode']);
         self::assertNotSame([], $this->test->exceptions->reported);
         self::assertSame('boom', $this->test->exceptions->reported[0]->getMessage());
+    }
+
+    public function test_a_streamed_response_that_flushes_is_buffered_whole(): void
+    {
+        $level = ob_get_level();
+        ob_start();
+        $stream = $this->handle(self::event('GET', '/stream-flushed'));
+        $leaked = (string) ob_get_clean();
+
+        // ob_flush() inside the stream used to push each chunk out of the capture, to stdout (the function's logs).
+        self::assertSame('one,two,three', $stream['body']);
+        self::assertSame('', $leaked);
+        self::assertSame($level, ob_get_level());
     }
 
     public function test_streamed_and_file_responses_are_buffered(): void

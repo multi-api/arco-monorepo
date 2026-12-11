@@ -86,18 +86,30 @@ final class FunctionUrlResponse
         return false;
     }
 
-    /** A streamed or file response is buffered: Lambda answers with one document. */
+    /**
+     * A streamed or file response is buffered: Lambda answers with one document. The buffer's callback keeps every
+     * chunk, so a stream that flushes as it writes (response()->stream(), eventStream(), ob_flush() + flush()) cannot
+     * push its output past the capture to stdout.
+     */
     private static function body(Response $response): string
     {
         if ($response instanceof StreamedResponse || $response instanceof BinaryFileResponse) {
-            ob_start();
+            $body = '';
+            $level = ob_get_level();
+            ob_start(static function (string $chunk) use (&$body): string {
+                $body .= $chunk;
+
+                return '';
+            });
             try {
                 $response->sendContent();
-            } catch (\Throwable $e) {
-                ob_end_clean();
-                throw $e;
+            } finally {
+                while (ob_get_level() > $level) {
+                    ob_end_flush();
+                }
             }
-            return (string) ob_get_clean();
+
+            return $body;
         }
         $content = $response->getContent();
         return $content === false ? '' : $content;

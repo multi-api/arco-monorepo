@@ -3,6 +3,13 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Fixed:** in event web mode and `http()` functions, a streamed response that flushes as it writes
+  (`response()->stream()` with `flush()`, `response()->eventStream()`, `ob_flush()`) answered with an empty body: each
+  flush pushed its chunk past the buffer that collects the answer, to the function's logs. `multiapi/arco-laravel`
+  now keeps every chunk, so the body arrives whole at the end, as documented. Web Functions were not affected.
+
 ## 0.31.1
 
 Released 2026-12-11. Public suffix list unchanged (`VERSION: 2026-12-08_20-45-04_UTC`). Upgrade `multiapi/arco-laravel`
