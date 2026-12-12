@@ -132,6 +132,7 @@ rules and `adopt` are in [Config layer](config-layer.md).
 | `cache(bool = true, existing: ?string, driver: 'dynamodb')` | off | A DynamoDB table for Laravel's cache (see [Cache and failed-jobs tables](#cache-and-failed-jobs-tables)) |
 | `failedJobsTable(bool = true, existing: ?string)` | off | A DynamoDB table for Laravel's failed jobs (same section) |
 | `table(name, ttl: ?string, existing: ?string)` | none | A DynamoDB table of your own (`PK`/`SK` strings, on demand) for the app to use through the AWS SDK (see [Tables](#tables)); `table(name, false)` drops an app-level table from an environment |
+| `layers(array $arns)` | none | Lambda layers (layer version ARNs) on the console, the queue workers, the HTTP functions and the event mode web function, not on the Web Function; at most 5, in the app's region, for arm64; an environment's list replaces the app's, `layers([])` clears it (see [Lambda layers](#lambda-layers)) |
 | `vpc(subnets: [...], securityGroups: [...], endpoints: [...])` | none | Run the environment's Web Function, console, scheduler and workers inside your VPC through a Lambda network connector (see [VPC](#vpc)); 1 to 16 subnets and 1 to 5 security groups; `endpoints:` makes sure S3 and/or DynamoDB go through free gateway endpoints (see [Gateway endpoints](#gateway-endpoints)); `vpc(false)` at environment level clears an app-level `vpc()` |
 
 An *environment* in Arco is an `environment()` in `arco.php` (staging, production), each deployed as
@@ -1782,6 +1783,52 @@ without that permission simply skips the switch clean-up.
 The deploy profile needs API Gateway, EventBridge, Lambda and (with `domain()`) S3 and CloudFront actions on top of
 the minimal ones: [Permissions for event web mode](getting-started.md#permissions-for-event-web-mode). The execution
 role only gains the function's log group.
+
+## Lambda layers
+
+`layers()` attaches your own [Lambda layers](https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html) to the
+classic functions Arco deploys, typically an observability extension:
+
+```php
+return App::make('shop')
+    ->region('us-east-1')
+    ->layers(['arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65'])
+    ->environment('staging', fn (Environment $e) => $e->layers([]))
+    ->environment('production');
+```
+
+- **Which functions.** The console, every queue worker, every [HTTP function](#http-functions) and, in
+  [event web mode](#event-web-mode), the web function `<app>-<env>-web`: the same list, in the same order, on each.
+  The Web Function (the web in the default `function` mode) takes no layers, as AWS does not accept them there; the
+  validator warns (`validation.layers_not_on_web_function`) and the web runs without them. Arco's own functions
+  (the tenant domain mediator) never get them.
+- **Inheritance.** A call replaces the list. An environment's list replaces the app's as a whole; `layers([])` in an
+  environment clears the app's. Removing `layers()` takes the layers off the functions on the next deploy.
+- **What a layer must be.** A layer *version* ARN, `arn:aws:lambda:<region>:<account>:layer:<name>:<version>`, in the
+  app's region, one version per layer, at most 5 layers (Lambda's limit per function). Arco's functions run on
+  `arm64`: a layer whose compatible architectures leave out `arm64` is refused, and one that lists none is deployed
+  with a warning (`deploy.layer_no_architecture`), since Lambda does not check it.
+- **Size.** Lambda allows 250 MB unzipped for a function's code and its layers together. AWS only reports a layer's
+  zipped size, so the deploy refuses (`deploy.layers_too_large`) when the console package plus the layers' zipped
+  sizes is already over 250 MB; below that, Lambda itself refuses a function that does not fit when its configuration
+  is updated, before any traffic moves.
+- **Checked before any change.** The deploy reads each layer version (`lambda:GetLayerVersion`) before it changes
+  anything, and stops on a missing one (`deploy.layer_not_found`), one it may not read (`deploy.layer_denied`) or one
+  built for other architectures (`deploy.layer_architecture`).
+- **Rollback.** Each published version keeps the layers it was deployed with, so a rollback (a failed verification)
+  puts back the previous version's layers too.
+- **Another account's layer.** Public layers (Datadog, Sentry, ...) are readable by every account. For a private layer
+  of another account, its owner grants your account (or organization) `lambda:GetLayerVersion` with
+  `aws lambda add-layer-version-permission`. The deploy profile needs `lambda:GetLayerVersion` in any case
+  ([Minimal IAM permissions](getting-started.md#minimal-iam-permissions)).
+
+**Which layers work.** Arco runs its own PHP build, which is thread-safe (ZTS), on `arm64`. Bref's PHP extension
+layers (`gd`, `imagick`, `redis`, ...) are built for Bref's non-thread-safe (NTS) PHP and do not load in Arco's PHP;
+check which extensions the runtime build has, or bring your own with `binary()` ([Runtime options](#runtime-options)).
+What works is what does not depend on the PHP build: Lambda extensions written in any language (the Datadog, Sentry,
+New Relic or OpenTelemetry agents, AWS's Parameters and Secrets extension), and data or binaries built for `arm64`
+(fonts, models, a static `ffmpeg`), which the layer puts under `/opt`. An extension that also instruments PHP needs a
+PHP extension built for Arco's ZTS PHP, which such a layer does not provide.
 
 ## Responses
 

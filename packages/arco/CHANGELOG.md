@@ -3,6 +3,22 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Added:** `layers([...])` in `arco.php`, at app or environment level, attaches your own Lambda layers (layer version
+  ARNs) to the console, the queue workers, the `http()` functions and the event mode web function; the Web Function
+  takes no layers. An environment's list replaces the app's, `layers([])` clears it, and removing `layers()` takes them
+  off on the next deploy; a rollback restores each version's own layers. The validator refuses an entry that is not a
+  layer version ARN (`validation.layer_arn`), one in another region (`validation.layer_region`), two versions of one
+  layer (`validation.layer_duplicate`) and more than 5 (`validation.layers_too_many`), and warns that the Web Function
+  does not get them (`validation.layers_not_on_web_function`). Before any change, the deploy reads each layer
+  (`lambda:GetLayerVersion`, new in the deploy profile's permissions) and stops on a missing one
+  (`deploy.layer_not_found`), one it may not read (`deploy.layer_denied`), one not built for arm64
+  (`deploy.layer_architecture`), or when the console package plus the layers' zipped size is over 250 MB
+  (`deploy.layers_too_large`); a layer that lists no architecture gets the warning step `deploy.layer_no_architecture`.
+  Bref's PHP extension layers are NTS builds and do not work with Arco's ZTS PHP. See
+  [Lambda layers](docs/configuration.md#lambda-layers).
+
 ## 0.31.2
 
 Released 2026-12-11. Public suffix list unchanged (`VERSION: 2026-12-08_20-45-04_UTC`). Upgrade `multiapi/arco-laravel`
