@@ -880,6 +880,11 @@ A deploy role (like the one of Arco's own end-to-end run, in a dedicated test ac
 - for HTTP functions (only when `arco.php` or the config layer has `http()`; see
   [Permissions for HTTP functions](#permissions-for-http-functions))
 - for event web mode (only with `web('event')`; see [Permissions for event web mode](#permissions-for-event-web-mode))
+- for Lambda layers (only when `arco.php` has `layers()`): `lambda:GetLayerVersion` on each layer version
+  (`arn:aws:lambda:<region>:<account>:layer:<name>:<version>`, or `arn:aws:lambda:*:*:layer:*:*`). The deploy reads
+  each layer before any change, and Lambda requires it again to attach the layer. A private layer of another account
+  also needs its owner to grant your account access (`aws lambda add-layer-version-permission`); see
+  [Lambda layers](configuration.md#lambda-layers)
 
 For your own apps, scope the SSM resource to your parameters and add Secrets Manager read access
 if you use `arco-secret:` references. If a permission is missing, Arco reports which operation
@@ -1465,6 +1470,8 @@ deploys several apps, list one resource per app.
 ]
 ```
 
+- **Layers.** With `layers()`, add `lambda:GetLayerVersion` on the layer versions you use: a read on another
+  resource type (`...:layer:<name>:<version>`), which the `<app>-*` function scope does not cover.
 - **The function ARNs.** The console, the workers and the HTTP functions are classic Lambda functions,
   `arn:aws:lambda:<region>:<account>:function:<name>`; their versions and the `live` alias add `:<qualifier>`,
   which `<app>-*` covers (in IAM `*` also matches `:`). The Web Function is another resource type: Arco calls the

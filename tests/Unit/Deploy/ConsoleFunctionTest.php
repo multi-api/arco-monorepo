@@ -173,6 +173,15 @@ final class ConsoleFunctionTest extends TestCase
         self::assertSame('live', $mocks->params[0]['Name']);
     }
 
+    public function test_settings_carry_the_layers_in_order_and_none_leaves_them_out(): void
+    {
+        $sentry = 'arn:aws:lambda:us-east-1:943013980633:layer:SentryNodeServerlessSDK:1';
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->layers([$sentry, 'arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65'])->environment('production')->toArray(), 'production');
+
+        self::assertSame([$sentry, 'arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65'], ConsoleFunction::settings($config, 'arn:role', [])['Layers']);
+        self::assertArrayNotHasKey('Layers', ConsoleFunction::settings($this->config(), 'arn:role', []));
+    }
+
     public function test_settings_carry_the_vpc_config_detach_empties_it_and_none_leaves_it_out(): void
     {
         $vpc = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production', fn ($e) => $e->vpc(subnets: ['subnet-a', 'subnet-b'], securityGroups: ['sg-1']))->toArray(), 'production');

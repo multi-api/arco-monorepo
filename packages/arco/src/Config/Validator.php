@@ -265,6 +265,7 @@ final class Validator
         }
 
         self::validateVpc($config, $result);
+        self::validateLayers($config, $result);
         self::validateDomains($config, $result);
         self::validateQueues($config, $result);
         self::validateHttp($config, $result);
@@ -966,6 +967,37 @@ final class Validator
             if ($id !== null && preg_match('/^vpce-[0-9a-f]+$/D', $id) !== 1) {
                 $result->error('validation.vpc_endpoint_id', ['value' => $id]);
             }
+        }
+    }
+
+    /** layers(): version ARNs in the app's region, one version per layer, at most LambdaLayers::MAX with Arco's own. */
+    private static function validateLayers(AppConfig $config, ValidationResult $result): void
+    {
+        if ($config->layers === []) {
+            return;
+        }
+        $seen = [];
+        foreach ($config->layers as $arn) {
+            $region = LambdaLayers::region($arn);
+            if ($region === null) {
+                $result->error('validation.layer_arn', ['value' => $arn]);
+                continue;
+            }
+            if ($config->region !== null && $region !== $config->region) {
+                $result->error('validation.layer_region', ['layer' => $arn, 'region' => $region, 'expected' => $config->region]);
+            }
+            $layer = LambdaLayers::layerArn($arn);
+            if (isset($seen[$layer])) {
+                $result->error('validation.layer_duplicate', ['layer' => $layer]);
+            }
+            $seen[$layer] = true;
+        }
+        $count = count($config->layers) + LambdaLayers::OWN;
+        if ($count > LambdaLayers::MAX) {
+            $result->error('validation.layers_too_many', ['count' => $count, 'max' => LambdaLayers::MAX]);
+        }
+        if (! $config->web->isEvent()) {
+            $result->warning('validation.layers_not_on_web_function');
         }
     }
 

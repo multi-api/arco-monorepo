@@ -14,6 +14,8 @@ final class LambdaFunctionTest extends TestCase
 {
     private const CONSOLE = 'shop-production-console';
     private const WORKER = 'shop-production-queue-emails';
+    private const LAYER_A = 'arn:aws:lambda:us-east-1:123456789012:layer:a:1';
+    private const LAYER_B = 'arn:aws:lambda:us-east-1:123456789012:layer:b:1';
 
     private static function ready(): Result
     {
@@ -80,6 +82,7 @@ final class LambdaFunctionTest extends TestCase
         self::assertSame([500, 500, 500], $sleeper->naps);
         self::assertSame(0, $sleeper->slept);
         self::assertSame('', $mocks->params[12]['KMSKeyArn'], 'the configuration update still resets a removed KMS key');
+        self::assertArrayNotHasKey('Layers', $mocks->params[12], 'a function without layers gets no Layers reset');
         self::assertSame(60, $mocks->params[13]['Timeout']);
     }
 
@@ -228,6 +231,51 @@ final class LambdaFunctionTest extends TestCase
         ], self::trace($mocks));
     }
 
+    public function test_layers_removed_from_arco_php_are_cleared_and_only_where_there_are_some(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(self::configured(['Layers' => [['Arn' => self::LAYER_A, 'CodeSize' => 10]]])), // the console still has a layer
+            new Result(self::configured(['Timeout' => 30])),  // the worker has none, but its timeout changed
+            self::ready(), self::ready(),
+            new Result([]), new Result([]),                   // UpdateFunctionCode console, worker
+            self::ready(), self::ready(),
+            new Result([]), new Result([]),                   // UpdateFunctionConfiguration console, worker
+            self::ready(), self::ready(),
+            new Result(['Version' => '8']), new Result(['Version' => '5']),
+        );
+        $sleeper = AwsMocks::noSleep();
+        $lambda = $mocks->clients()->lambda();
+        $code = ['S3Bucket' => 'bucket', 'S3Key' => 'console.zip'];
+
+        LambdaFunction::deployAll($sleeper, [
+            (new LambdaFunction($lambda, $sleeper))->request(self::CONSOLE, 'arco.console', $code, self::settings(), []),
+            (new LambdaFunction($lambda, $sleeper))->request(self::WORKER, 'arco.worker', $code, self::settings(), []),
+        ]);
+
+        self::assertSame(['UpdateFunctionConfiguration', 'UpdateFunctionConfiguration'], [$mocks->calls[8], $mocks->calls[9]]);
+        self::assertSame([self::CONSOLE, []], [$mocks->params[8]['FunctionName'], $mocks->params[8]['Layers'] ?? null], 'an empty list takes the layers off');
+        self::assertArrayNotHasKey('Layers', $mocks->params[9], 'a function without layers is not sent the reset');
+    }
+
+    public function test_layers_go_on_a_new_function(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            AwsMocks::error(LambdaException::class, 'GetFunctionConfiguration', 'ResourceNotFoundException', 404),
+            new Result([]), self::ready(),                    // CreateFunction, then ready
+            new Result(['Version' => '1']),
+        );
+        $sleeper = AwsMocks::noSleep();
+        $function = new LambdaFunction($mocks->clients()->lambda(), $sleeper);
+
+        LambdaFunction::deployAll($sleeper, [$function->request(self::CONSOLE, 'arco.console', ['S3Bucket' => 'b', 'S3Key' => 'k'], self::settings(['Layers' => [self::LAYER_A, self::LAYER_B]]), [])]);
+
+        self::assertSame('CreateFunction', $mocks->calls[1]);
+        self::assertSame([self::LAYER_A, self::LAYER_B], $mocks->params[1]['Layers']);
+        self::assertSame(['arm64'], $mocks->params[1]['Architectures']);
+    }
+
     public function test_a_role_just_created_always_gets_the_configuration(): void
     {
         $mocks = new AwsMocks();
@@ -279,7 +327,12 @@ final class LambdaFunctionTest extends TestCase
             false,
         ];
         yield 'already out of the VPC' => [self::configured(['VpcConfig' => null]), self::settings(['VpcConfig' => ['SubnetIds' => [], 'SecurityGroupIds' => []]]), true];
-        yield 'a setting the comparison does not know' => [self::configured(), self::settings(['Layers' => []]), false];
+        yield 'a setting the comparison does not know' => [self::configured(), self::settings(['TracingConfig' => ['Mode' => 'Active']]), false];
+        yield 'the same layers' => [self::configured(['Layers' => [['Arn' => self::LAYER_A, 'CodeSize' => 10], ['Arn' => self::LAYER_B, 'CodeSize' => 20]]]), self::settings(['Layers' => [self::LAYER_A, self::LAYER_B]]), true];
+        yield 'layers in another order' => [self::configured(['Layers' => [['Arn' => self::LAYER_B], ['Arn' => self::LAYER_A]]]), self::settings(['Layers' => [self::LAYER_A, self::LAYER_B]]), false];
+        yield 'a layer added' => [self::configured(), self::settings(['Layers' => [self::LAYER_A]]), false];
+        yield 'layers removed from arco.php' => [self::configured(['Layers' => [['Arn' => self::LAYER_A]]]), self::settings(), false];
+        yield 'another version of a layer' => [self::configured(['Layers' => [['Arn' => self::LAYER_A]]]), self::settings(['Layers' => [substr(self::LAYER_A, 0, -1) . '2']]), false];
         yield 'a missing field' => [self::configured(['MemorySize' => null]), self::settings(), false];
     }
 

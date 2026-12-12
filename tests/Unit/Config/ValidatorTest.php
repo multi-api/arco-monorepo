@@ -985,4 +985,56 @@ final class ValidatorTest extends TestCase
         self::assertNotContains('config.web_event_ignored', array_map(fn (array $w) => $w['key'], $warnings));
         self::assertNotContains('validation.function_name_length', $errors);
     }
+
+    /** @return array{0: list<array{key: string, params: array<string, mixed>}>, 1: list<array{key: string, params: array<string, mixed>}>} */
+    private function layersResult(App $app): array
+    {
+        $result = (new Validator())->validate(ConfigResolver::resolve($app->region('us-east-1')->environment('production')->toArray(), 'production'), sys_get_temp_dir());
+        $only = static fn (array $items): array => array_values(array_filter($items, static fn (array $i): bool => str_contains($i['key'], 'layer')));
+        return [$only($result->errors), $only($result->warnings)];
+    }
+
+    private static function layer(string $name, int $version = 1, string $region = 'us-east-1'): string
+    {
+        return "arn:aws:lambda:$region:123456789012:layer:$name:$version";
+    }
+
+    public function test_layers_need_version_arns_in_the_apps_region(): void
+    {
+        [$errors] = $this->layersResult(App::make('shop')->web('event')->layers([
+            self::layer('datadog'),
+            'arn:aws:lambda:us-east-1:123456789012:layer:unversioned',
+            'datadog',
+            self::layer('sentry', 3, 'eu-west-1'),
+            'arn:aws-cn:lambda:cn-north-1:123456789012:layer:x:1',
+        ]));
+
+        self::assertSame([
+            ['key' => 'validation.layer_arn', 'params' => ['value' => 'arn:aws:lambda:us-east-1:123456789012:layer:unversioned']],
+            ['key' => 'validation.layer_arn', 'params' => ['value' => 'datadog']],
+            ['key' => 'validation.layer_region', 'params' => ['layer' => self::layer('sentry', 3, 'eu-west-1'), 'region' => 'eu-west-1', 'expected' => 'us-east-1']],
+            ['key' => 'validation.layer_region', 'params' => ['layer' => 'arn:aws-cn:lambda:cn-north-1:123456789012:layer:x:1', 'region' => 'cn-north-1', 'expected' => 'us-east-1']],
+        ], $errors);
+    }
+
+    public function test_one_version_of_a_layer_and_at_most_five(): void
+    {
+        [$errors] = $this->layersResult(App::make('shop')->web('event')->layers([self::layer('a', 1), self::layer('a', 2)]));
+        self::assertSame([['key' => 'validation.layer_duplicate', 'params' => ['layer' => 'arn:aws:lambda:us-east-1:123456789012:layer:a']]], $errors);
+
+        $five = array_map(static fn (string $n): string => self::layer($n), ['a', 'b', 'c', 'd', 'e']);
+        self::assertSame([[], []], $this->layersResult(App::make('shop')->web('event')->layers($five)));
+
+        [$errors] = $this->layersResult(App::make('shop')->web('event')->layers([...$five, self::layer('f')]));
+        self::assertSame([['key' => 'validation.layers_too_many', 'params' => ['count' => 6, 'max' => 5]]], $errors);
+    }
+
+    public function test_layers_warn_that_the_web_function_in_function_mode_does_not_get_them(): void
+    {
+        [$errors, $warnings] = $this->layersResult(App::make('shop')->layers([self::layer('datadog')]));
+        self::assertSame([], $errors);
+        self::assertSame([['key' => 'validation.layers_not_on_web_function', 'params' => []]], $warnings);
+
+        self::assertSame([[], []], $this->layersResult(App::make('shop')), 'no layers, no warning');
+    }
 }

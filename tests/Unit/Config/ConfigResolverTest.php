@@ -271,6 +271,37 @@ final class ConfigResolverTest extends TestCase
         self::assertSame('default', $defaults->sources['deployCommands']);
     }
 
+    public function test_layers_from_the_environment_replace_the_apps(): void
+    {
+        $datadog = 'arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65';
+        $sentry = 'arn:aws:lambda:us-east-1:943013980633:layer:SentryNodeServerlessSDK:1';
+        $raw = App::make('shop')->region('us-east-1')
+            ->layers([$datadog])
+            ->environment('staging', fn (Environment $e) => $e->layers([]))
+            ->environment('production', fn (Environment $e) => $e->layers(['unused'])->layers([$sentry, $datadog]))
+            ->environment('qa')
+            ->toArray();
+
+        $production = ConfigResolver::resolve($raw, 'production');
+        self::assertSame([$sentry, $datadog], $production->layers, 'a later call replaces the list; order is kept');
+        self::assertSame('environment', $production->sources['layers']);
+
+        $staging = ConfigResolver::resolve($raw, 'staging');
+        self::assertSame([], $staging->layers, 'an environment list replaces the app list, even when empty');
+
+        $qa = ConfigResolver::resolve($raw, 'qa');
+        self::assertSame([$datadog], $qa->layers);
+        self::assertSame('app', $qa->sources['layers']);
+        self::assertSame([$datadog], $qa->withAccount('111111111111')->layers, 'copies keep the layers');
+
+        $plain = App::make('shop')->region('us-east-1')->environment('qa')->toArray();
+        self::assertArrayNotHasKey('layers', $plain, 'configurations without layers() keep their shape');
+        self::assertArrayNotHasKey('layers', $plain['environments']['qa']);
+        $defaults = ConfigResolver::resolve($plain, 'qa');
+        self::assertSame([], $defaults->layers);
+        self::assertSame('default', $defaults->sources['layers']);
+    }
+
     public function test_production_is_protected_unless_switched_off(): void
     {
         $raw = App::make('shop')->region('us-east-1')
