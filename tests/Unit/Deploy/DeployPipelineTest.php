@@ -166,6 +166,41 @@ final class DeployPipelineTest extends TestCase
         self::assertSame([], glob(sys_get_temp_dir() . '/arco-build-*/package.zip') ?: [], 'staging dirs are removed');
     }
 
+    public function test_layers_are_checked_against_the_console_package_before_any_change(): void
+    {
+        $layer = 'arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65';
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->console()->layers([$layer])
+            ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))->environment('production')->toArray(), 'production');
+        $deployer = new FakeDeployer('rev-1');
+
+        $this->pipeline()->deploy($config, new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+
+        self::assertCount(1, $deployer->layerChecks);
+        self::assertSame([$layer], $deployer->layerChecks[0]['layers']);
+        self::assertGreaterThan(0, $deployer->layerChecks[0]['bytes']);
+        self::assertSame(0, $deployer->layerChecks[0]['ownershipChecks'], 'read-only, before the ownership check');
+
+        $refused = new FakeDeployer('rev-1');
+        $refused->layersError = DeployException::make('deploy.layer_architecture', ['layer' => $layer, 'architectures' => 'x86_64']);
+        try {
+            $this->pipeline()->deploy($config, new PlainPhpPreset(), $this->project, $refused, new FakeVerifier(true), fn () => null);
+            self::fail('the deploy goes on with an x86_64 layer');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.layer_architecture', $e->key);
+        }
+        self::assertSame([], $refused->calls, 'nothing was changed');
+        self::assertSame(0, $refused->ownershipChecks);
+    }
+
+    public function test_without_layers_nothing_is_read(): void
+    {
+        $deployer = new FakeDeployer('rev-1');
+
+        $this->pipeline()->deploy($this->config(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+
+        self::assertSame([], $deployer->layerChecks);
+    }
+
     private function sqsConfig(array $variables = []): AppConfig
     {
         return ConfigResolver::resolve(

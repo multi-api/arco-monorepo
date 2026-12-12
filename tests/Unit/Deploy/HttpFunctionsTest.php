@@ -56,6 +56,10 @@ final class HttpFunctionsTest extends TestCase
         self::assertSame(['Variables' => ['A' => '1']], $settings['Environment']);
         self::assertSame('arn:kms', $settings['KMSKeyArn']);
         self::assertSame('arn:role', $settings['Role']);
+        self::assertArrayNotHasKey('Layers', $settings);
+
+        $layered = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->layers(['arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65'])->environment('production')->toArray(), 'production');
+        self::assertSame(['arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65'], HttpFunctions::settings($layered, new HttpConfig('reports', ['/a']), 'arn:role', [])['Layers']);
     }
 
     public function test_activate_creates_the_url_on_the_live_alias_and_both_statements(): void

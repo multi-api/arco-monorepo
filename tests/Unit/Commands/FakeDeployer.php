@@ -68,6 +68,10 @@ final class FakeDeployer implements Deployer
     public ?\Throwable $ownershipError = null;
     /** how many times checkOwnership() ran */
     public int $ownershipChecks = 0;
+    /** @var list<array{layers: list<string>, bytes: int, ownershipChecks: int}> checkLayers() calls, with how many ownership checks had run before */
+    public array $layerChecks = [];
+    /** thrown by checkLayers(), e.g. an x86_64-only layer */
+    public ?\Throwable $layersError = null;
     /** thrown by checkAdoptions(), e.g. a retained queue tagged for another environment */
     public ?\Throwable $adoptionsError = null;
     /** how many times checkAdoptions() ran */
@@ -302,6 +306,13 @@ final class FakeDeployer implements Deployer
         $this->ownershipChecks++;
         if ($this->ownershipError !== null) {
             throw $this->ownershipError;
+        }
+    }
+    public function checkLayers(AppConfig $config, int $packageBytes, \Closure $onStep): void
+    {
+        $this->layerChecks[] = ['layers' => $config->layers, 'bytes' => $packageBytes, 'ownershipChecks' => $this->ownershipChecks];
+        if ($this->layersError !== null) {
+            throw $this->layersError;
         }
     }
     public function checkAdoptions(AppConfig $config, \Closure $onStep): void

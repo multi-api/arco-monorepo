@@ -90,6 +90,16 @@ final class EventWebFunctionTest extends TestCase
         self::assertSame('s3cret', $deploy->settings['Environment']['Variables']['ARCO_ORIGIN_SECRET']);
         self::assertArrayNotHasKey('EMPTY', $deploy->settings['Environment']['Variables']);
         self::assertSame(['arco:app' => 'shop'], $deploy->tags);
+        self::assertArrayNotHasKey('Layers', $deploy->settings);
+    }
+
+    public function test_the_event_web_function_gets_the_layers(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->layers(['arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65'])->environment('production')->toArray(), 'production');
+
+        $deploy = $this->web()->request($config, 'bucket', 'key.zip', null, 'arn:role', [], null, []);
+
+        self::assertSame(['arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension-ARM:65'], $deploy->settings['Layers']);
     }
 
     public function test_remove_deletes_the_function_and_tolerates_a_missing_one(): void
