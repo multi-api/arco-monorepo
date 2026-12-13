@@ -208,6 +208,21 @@ ENV);
         }
     }
 
+    public function test_an_event_only_region_writes_the_event_web_mode(): void
+    {
+        $project = new ProjectFixture();
+        $tester = $project->tester(new InitCommand(new PresetRegistry([])));
+        $tester->execute(['--name' => 'shop', '--region' => 'sa-west-1'], ['interactive' => false]);
+
+        $tester->assertCommandIsSuccessful();
+        $php = (string) file_get_contents("$project->dir/arco.php");
+        self::assertStringContainsString("    ->region('sa-west-1')\n    ->web('event')\n", $php);
+        $config = ConfigResolver::resolve((new ConfigLoader())->load("$project->dir/arco.php"), 'production');
+        self::assertSame('sa-west-1', $config->region);
+        self::assertTrue($config->web->isEvent());
+        $project->restore();
+    }
+
     public function test_duplicate_environments_are_collapsed(): void
     {
         $project = new ProjectFixture();

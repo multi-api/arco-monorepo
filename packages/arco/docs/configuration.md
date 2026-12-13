@@ -97,7 +97,7 @@ rules and `adopt` are in [Config layer](config-layer.md).
 | Method | Default | Maps to |
 |---|---|---|
 | `App::make(name)` | required | App name. Function name is `<app>-<env>` (max 56 chars, so that the console function `<app>-<env>-console` fits Lambda's 64; lowercase letters, digits, hyphens, starting with a letter; see [Names and ownership](#names-and-ownership)) |
-| `region(string)` | required | AWS region; must be one of us-east-1, us-east-2, us-west-2, ap-northeast-1, eu-west-1; app level only (see [One region per app](#one-region-per-app)) |
+| `region(string)` | required | AWS region; must be one of us-east-1, us-east-2, us-west-2, ap-northeast-1, eu-west-1, or sa-west-1 with `web('event')` (it has no Lambda Web Functions: `validation.region_event_only`); app level only (see [One region per app](#one-region-per-app)) |
 | `concurrency(int)` | AWS default (64) | Upper bound of requests each instance handles at once: revision `maxConcurrencyPerEnvironment` (1 to 128). Lambda applies its own dynamic limit below it |
 | `timeout(int)` | 30 | Revision `timeoutSeconds` (3 to 900), and PHP's `max_execution_time` for web requests ([Responses](#responses)); in [event web mode](#event-web-mode) the function's timeout, 3 to 29, default 28 |
 | `maxInstances(int)` | unset | Maximum running instances of the function: endpoint `scalingConfig.maxEnvironments` (2 to 10000); in [event web mode](#event-web-mode) the function's reserved concurrency |

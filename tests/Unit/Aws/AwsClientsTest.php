@@ -235,4 +235,33 @@ final class AwsClientsTest extends TestCase
         }
         self::assertSame([], $this->sts);
     }
+
+    /**
+     * A region without Lambda Web Functions (sa-west-1) has no lambda-web API: every call answers "not found" there,
+     * without a request, so the reads event mode makes find no Web Function instead of failing with a 403.
+     */
+    public function test_lambda_web_in_a_region_without_web_functions_answers_not_found_without_a_request(): void
+    {
+        $mock = new MockHandler([]);
+        $clients = new AwsClients(null, 'sa-west-1', ['handler' => $mock, 'credentials' => new Credentials('k', 's')]);
+
+        try {
+            $clients->lambdaWeb()->getWebFunction(['functionName' => 'shop-production']);
+            self::fail('expected ResourceNotFoundException');
+        } catch (\Aws\Exception\AwsException $e) {
+            self::assertSame('ResourceNotFoundException', $e->getAwsErrorCode());
+            self::assertStringContainsString('sa-west-1', $e->getMessage());
+        }
+        self::assertSame(0, $mock->count());
+        self::assertNull($mock->getLastCommand());
+    }
+
+    public function test_lambda_web_in_a_web_functions_region_sends_the_request(): void
+    {
+        $mock = new MockHandler([new Result(['functionArn' => 'arn'])]);
+        $clients = new AwsClients(null, 'us-east-1', ['handler' => $mock, 'credentials' => new Credentials('k', 's')]);
+
+        self::assertSame('arn', $clients->lambdaWeb()->getWebFunction(['functionName' => 'shop-production'])['functionArn']);
+        self::assertSame('GetWebFunction', $mock->getLastCommand()->getName());
+    }
 }

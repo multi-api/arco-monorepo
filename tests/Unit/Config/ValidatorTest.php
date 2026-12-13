@@ -93,6 +93,14 @@ final class ValidatorTest extends TestCase
         ], $this->errorKeys($app));
     }
 
+    public function test_an_event_only_region_needs_the_event_web_mode(): void
+    {
+        self::assertSame(['validation.region_event_only'], $this->errorKeys(App::make('shop')->region('sa-west-1')->environment('production')));
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->web('event')->environment('production')));
+        // An environment can set the mode too.
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->environment('production', fn (Environment $e) => $e->web('event'))));
+    }
+
     public function test_php_ini_keys_and_values_are_checked(): void
     {
         $app = App::make('shop')->region('us-east-1')->environment('production')

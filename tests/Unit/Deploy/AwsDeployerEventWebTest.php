@@ -30,9 +30,9 @@ final class AwsDeployerEventWebTest extends TestCase
     /** @var list<array{0: string, 1: array<string, string|int>}> */
     private array $steps = [];
 
-    private function config(bool $domain = false, int|false $warm = 5, ?int $maxInstances = null): AppConfig
+    private function config(bool $domain = false, int|false $warm = 5, ?int $maxInstances = null, string $region = 'us-east-1'): AppConfig
     {
-        $app = App::make('shop')->console()->region('us-east-1')->web('event', warm: $warm);
+        $app = App::make('shop')->console()->region($region)->web('event', warm: $warm);
         if ($domain) {
             $app->domain(['shop.example.com'])->dns(false)->certificate(self::CERTIFICATE);
         }
@@ -223,6 +223,26 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertContains(['deploy.step_web_gateway', ['url' => 'https://api1.execute-api.us-east-1.amazonaws.com']], $this->steps);
         self::assertContains(['deploy.step_web_warm', ['minutes' => 5]], $this->steps);
         self::assertNotContains('deploy.step_function', $keys, 'no Web Function step');
+    }
+
+    /** sa-west-1 has no lambda-web API: the deploy's Web Function reads find none there, and no request goes out for them. */
+    public function test_event_deploy_in_a_region_without_web_functions_sends_no_lambda_web_call(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->region = 'sa-west-1';
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(region: 'sa-west-1');
+
+        $prepared = $this->prepare($deployer, $config);
+        $result = $deployer->release($config, $prepared, $this->step());
+        $deployer->warm($config, $result, $this->step());
+
+        $lambdaWeb = array_values(array_filter($aws->params, fn (array $p) => array_key_exists('functionName', $p) || array_key_exists('resource', $p)));
+        self::assertSame([], $lambdaWeb, 'no lambda-web request');
+        self::assertInOrder(['CreateFunction', 'PublishVersion', 'Invoke', 'CreateAlias', 'CreateApi', 'CreateIntegration', 'CreateRoute', 'CreateStage'], $aws->calls);
+        self::assertSame('1', $aws->functions[self::WEB]['alias']);
+        self::assertSame('arn:aws:lambda:sa-west-1:111111111111:function:shop-production-web:live', $aws->paramsOf('CreateIntegration')[0]['IntegrationUri']);
+        self::assertSame(['mode' => 'event', 'function' => self::WEB, 'url' => 'https://api1.execute-api.sa-west-1.amazonaws.com'], $result->web);
     }
 
     public function test_event_next_deploy_keeps_the_api_and_reports_the_previous_version(): void

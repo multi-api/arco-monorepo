@@ -212,8 +212,10 @@ final class Validator
         }
         if ($config->region === null) {
             $result->error('validation.region_missing');
-        } elseif (! in_array($config->region, Arco::REGIONS, true)) {
-            $result->error('validation.region', ['region' => $config->region, 'regions' => implode(', ', Arco::REGIONS)]);
+        } elseif (! in_array($config->region, Arco::regions(), true)) {
+            $result->error('validation.region', ['region' => $config->region, 'regions' => implode(', ', Arco::regions())]);
+        } elseif (! Arco::hasWebFunctions($config->region) && ! $config->web->isEvent()) {
+            $result->error('validation.region_event_only', ['region' => $config->region]);
         }
         // A process app has no console function or scheduler: those settings are refused (validateProcess), not checked.
         $limits = ['concurrency' => $config->concurrency, 'timeout' => $config->timeout, 'maxInstances' => $config->maxInstances, 'rateLimit' => $config->rateLimit];
