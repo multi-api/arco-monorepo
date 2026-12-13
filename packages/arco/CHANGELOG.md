@@ -5,6 +5,15 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 ## Unreleased
 
+- **Added:** region `sa-west-1` (South America, Chile), in event web mode only: AWS has no Lambda Web Functions there
+  (checked 2026-12-13), so the web must be `web('event')` (Laravel apps). The validator refuses the region in
+  `function` mode with the new error `validation.region_event_only`; `arco init --region=sa-west-1` writes
+  `->web('event')`. New `Arco::EVENT_ONLY_REGIONS`, `Arco::regions()` and `Arco::hasWebFunctions()`; `Arco::REGIONS`
+  still lists the Web Functions regions only. In such a region the deploy sends no Lambda Web Functions request: the
+  reads that look for a Web Function by name find none. Aurora DSQL is not in sa-west-1 either.
+- **Changed:** `validation.region` and `init.invalid_region` now say Arco does not deploy to the region (rather than
+  that it lacks Web Functions) and list every supported region.
+
 - **Added:** `layers([...])` in `arco.php`, at app or environment level, attaches your own Lambda layers (layer version
   ARNs) to the console, the queue workers, the `http()` functions and the event mode web function; the Web Function
   takes no layers. An environment's list replaces the app's, `layers([])` clears it, and removing `layers()` takes them

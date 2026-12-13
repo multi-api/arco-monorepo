@@ -108,7 +108,10 @@ For every secret-like key in `.env` (`APP_KEY`, `*_KEY`, `*_SECRET`, `*_PASSWORD
 or `""` (nothing to store) and all `AWS_*` keys (Lambda reserves them, and the execution role
 replaces static credentials).
 
-Supported regions: us-east-1, us-east-2, us-west-2, ap-northeast-1, eu-west-1.
+Supported regions: us-east-1, us-east-2, us-west-2, ap-northeast-1, eu-west-1, and sa-west-1 (Chile) in event web
+mode only. sa-west-1 has no Lambda Web Functions, so the web runs as a classic function behind an API Gateway HTTP API
+(`web('event')`, Laravel apps only; see [Event web mode](configuration.md#event-web-mode)): `init` writes `->web('event')` for it, and
+the validator refuses the region without it (`validation.region_event_only`). Aurora DSQL is not offered there either.
 
 ### What `init` detects and asks
 

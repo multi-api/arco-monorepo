@@ -59,9 +59,12 @@ final class FakeEventAws
     /** @var array<string, AwsException> thrown by these operations instead of answering */
     public array $failures = [];
 
+    /** the deploy region; sa-west-1 has no Lambda Web Functions */
+    public string $region = 'us-east-1';
+
     public function clients(): AwsClients
     {
-        return new AwsClients(null, 'us-east-1', [
+        return new AwsClients(null, $this->region, [
             'handler' => function (CommandInterface $command, RequestInterface $request): PromiseInterface {
                 $name = $command->getName();
                 $params = $command->toArray();
@@ -140,7 +143,7 @@ final class FakeEventAws
                         $matches = $matches && $value !== null && (! isset($filter['Values']) || in_array($value, $filter['Values'], true));
                     }
                     if ($matches) {
-                        $mappings[] = ['ResourceARN' => "arn:aws:lambda:us-east-1:111111111111:function:$name", 'Tags' => []];
+                        $mappings[] = ['ResourceARN' => "arn:aws:lambda:{$this->region}:111111111111:function:$name", 'Tags' => []];
                     }
                 }
                 return new Result(['ResourceTagMappingList' => $mappings]);
@@ -157,7 +160,7 @@ final class FakeEventAws
                     throw AwsMocks::error(IamException::class, $op, 'NoSuchEntity', 404);
                 }
                 return new Result(['Role' => ['Arn' => "arn:aws:iam::111111111111:role/$role", 'Description' => $this->roles[$role], 'Tags' => [
-                    ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production'], ['Key' => 'arco:region', 'Value' => 'us-east-1'],
+                    ['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production'], ['Key' => 'arco:region', 'Value' => $this->region],
                 ]]]);
         }
 
@@ -266,7 +269,7 @@ final class FakeEventAws
             case 'GetFunctionConfiguration':
                 return new Result([
                     'FunctionName' => $name,
-                    'FunctionArn' => "arn:aws:lambda:us-east-1:111111111111:function:$name",
+                    'FunctionArn' => "arn:aws:lambda:{$this->region}:111111111111:function:$name",
                     'Description' => $function['description'],
                     'Runtime' => 'provided.al2023',
                     'State' => 'Active',
@@ -339,7 +342,7 @@ final class FakeEventAws
                 if (! isset($this->rules[$name])) {
                     throw AwsMocks::error(EventBridgeException::class, $op, 'ResourceNotFoundException', 400);
                 }
-                return new Result(['Name' => $name, 'Arn' => "arn:aws:events:us-east-1:111111111111:rule/$name", 'Description' => $this->rules[$name]['description']]);
+                return new Result(['Name' => $name, 'Arn' => "arn:aws:events:{$this->region}:111111111111:rule/$name", 'Description' => $this->rules[$name]['description']]);
             case 'ListTagsForResource':
                 $name = basename((string) $params['ResourceARN']);
                 $tags = $this->rules[$name]['tags'] ?? [];
@@ -350,7 +353,7 @@ final class FakeEventAws
                     $tags[$tag['Key']] = $tag['Value'];
                 }
                 $this->rules[$name] ??= ['description' => (string) $params['Description'], 'tags' => $tags];
-                return new Result(['RuleArn' => "arn:aws:events:us-east-1:111111111111:rule/$name"]);
+                return new Result(['RuleArn' => "arn:aws:events:{$this->region}:111111111111:rule/$name"]);
             case 'PutTargets':
                 return new Result(['FailedEntryCount' => 0, 'FailedEntries' => []]);
             case 'DeleteRule':
@@ -367,13 +370,13 @@ final class FakeEventAws
             case 'GetApis':
                 $items = [];
                 foreach ($this->apis as $name => $api) {
-                    $items[] = ['Name' => $name, 'ApiId' => $api['id'], 'ApiEndpoint' => "https://{$api['id']}.execute-api.us-east-1.amazonaws.com", 'Tags' => $api['tags']];
+                    $items[] = ['Name' => $name, 'ApiId' => $api['id'], 'ApiEndpoint' => "https://{$api['id']}.execute-api.{$this->region}.amazonaws.com", 'Tags' => $api['tags']];
                 }
                 return new Result(['Items' => $items]);
             case 'CreateApi':
                 $id = 'api' . (count($this->apis) + 1);
                 $this->apis[(string) $params['Name']] = ['id' => $id, 'tags' => is_array($params['Tags'] ?? null) ? $params['Tags'] : []];
-                return new Result(['ApiId' => $id, 'ApiEndpoint' => "https://$id.execute-api.us-east-1.amazonaws.com"]);
+                return new Result(['ApiId' => $id, 'ApiEndpoint' => "https://$id.execute-api.{$this->region}.amazonaws.com"]);
             case 'GetIntegrations':
             case 'GetRoutes':
                 return new Result(['Items' => []]);

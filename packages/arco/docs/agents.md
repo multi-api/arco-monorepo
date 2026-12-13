@@ -515,7 +515,7 @@ an environment).
 | Method | Notes |
 |---|---|
 | `App::make(string $name)` | Lowercase letters, digits, hyphens, starting with a letter; `<app>-<env>` at most 56 characters; must not end in `-console`, `-resources`, `-scheduler`, `-host` or contain `-queue-`, nor give `<app>-<env>` a `-http-` after a hyphen (`shop-prod-http-x`) |
-| `region(string)` | Required. One of `us-east-1`, `us-east-2`, `us-west-2`, `ap-northeast-1`, `eu-west-1`. Cannot change for a deployed environment (`deploy.region_changed`): use a new environment name instead |
+| `region(string)` | Required. One of `us-east-1`, `us-east-2`, `us-west-2`, `ap-northeast-1`, `eu-west-1`, or `sa-west-1` with `web('event')` (no Lambda Web Functions there). Cannot change for a deployed environment (`deploy.region_changed`): use a new environment name instead |
 | `environment(string $name, ?callable $configure)` | Environment names follow the app name rules |
 | `exclude(array)` / `include(array)` | Packaging globs anchored at the project root (`docs/**`, `**/*.log`); `.env*` can never be included |
 
@@ -839,6 +839,7 @@ not. The most common ones:
 | `validation.queue_route_php`, `validation.schedules_php` | A queue `route` or `schedules` in a PHP app | Remove them; PHP apps use `scheduler()` |
 | `config.layer_adopt_waiting` (note) | A layer `adopt: true` entry waits because `arco.php` or `arco.json` (`file`) still declares the name | Remove the name from that file |
 | `config.removed_*`, `config.changed_*` | API removed or renamed in 0.9 | Apply the replacement the message gives ([Upgrading](upgrading.md)) |
+| `validation.region_event_only` | `region('sa-west-1')` (no Lambda Web Functions there) with the web in `function` mode | Add `->web('event')` (Laravel apps only), or pick a Web Functions region |
 | `validation.*` | A value out of range or a bad name (`validation.region`, `validation.timeout`, `validation.queue_name`, `validation.bucket_name_length`, `validation.vpc_id`, ...) | The message names the rule; fix the value in `arco.php`. Name length errors need a shorter app, environment or resource name |
 | `validation.reserved_arco_variable` | A variable named `ARCO*` (other than `ARCO_TELEMETRY_DISABLE`) | Rename it |
 | `validation.plaintext_secret` (warning) | A secret-looking variable holds plain text | Move it to `arco secret:set` and an `arco-ssm:` reference |
