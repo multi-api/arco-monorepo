@@ -5,6 +5,9 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 ## Unreleased
 
+- **Added:** in `info --resources --json`, event web mode's function (`<app>-<env>-web`) carries the `source` of
+  `web()` (`arco.php`, `cloud` or `default`) and its options `{mode, memory, warm, requestsPerProcess}`; it was always
+  `default`. A config layer's writer (Arco Cloud) can then tell a `web()` declared in `arco.php`.
 - **Added:** region `sa-west-1` (South America, Chile), in event web mode only: AWS has no Lambda Web Functions there
   (checked 2026-12-13), so the web must be `web('event')` (Laravel apps). The validator refuses the region in
   `function` mode with the new error `validation.region_event_only`; `arco init --region=sa-west-1` writes

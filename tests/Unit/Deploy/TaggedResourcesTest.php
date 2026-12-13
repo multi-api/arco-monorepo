@@ -541,7 +541,7 @@ final class TaggedResourcesTest extends TestCase
         self::assertSame([
             'apigateway:apis a1b2c3' => [false, 'default'],
             'events:rule arco-shop-production-web-warm' => [false, 'default'],
-            'lambda:function shop-production-web' => [false, 'default'],
+            'lambda:function shop-production-web' => [false, 'arco.php'], // web('event') is in arco.php
             'logs:log-group /aws/lambda/shop-production-web' => [true, 'default'],
             's3 arco-web-assets-shop-production-111111111111' => [false, 'default'],
             's3 shop-production-uploads-111111111111' => [true, null],
