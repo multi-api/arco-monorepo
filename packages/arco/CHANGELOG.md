@@ -13,6 +13,8 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   reads that look for a Web Function by name find none. Lambda function URLs are missing there too, so `http()`
   functions are refused in that region (`validation.region_http`). Aurora DSQL, SES and X-Ray Transaction Search are not
   in sa-west-1 either.
+- **Added:** `multiapi/arco-laravel` reads `SES_REGION` and sets `services.ses.region` from it, so an app in a region
+  without SES (`sa-west-1`) sends mail through another region's SES (see [Sending mail with SES](docs/configuration.md#sending-mail-with-ses)).
 - **Changed:** `validation.region` and `init.invalid_region` now say Arco does not deploy to the region (rather than
   that it lacks Web Functions) and list every supported region.
 

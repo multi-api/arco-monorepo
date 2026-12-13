@@ -449,6 +449,23 @@ that the boundary does not allow **silently does nothing**: the deploy succeeds,
 at runtime. When you add a statement to `permissions()` on a bounded environment, ask the account owner to allow
 it in the boundary too.
 
+### Sending mail with SES
+
+Laravel's `ses` and `ses-v2` mailers take their region from `services.ses.region`, which the stock
+`config/services.php` reads from `AWS_DEFAULT_REGION`: on Lambda that is the function's own region. To send through
+another region's SES, set the variable `SES_REGION` (`multiapi/arco-laravel` puts it in `services.ses.region`). An app
+in `sa-west-1`, which has no SES, needs it:
+
+```php
+->variables(['MAIL_MAILER' => 'ses', 'SES_REGION' => 'us-east-1'])
+->permissions([
+    ['Effect' => 'Allow', 'Action' => ['ses:SendRawEmail', 'ses:SendEmail'], 'Resource' => 'arn:aws:ses:us-east-1:123456789012:identity/*'],
+])
+```
+
+The sending identity (domain or address) must be verified, and out of the SES sandbox, in that region. The function's
+session token is added to `services.ses` for you.
+
 ## Console function
 
 The console function is **opt-in**: by default `arco deploy` creates only the web function. Turn it on with
