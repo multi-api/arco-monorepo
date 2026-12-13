@@ -217,6 +217,10 @@ final class Validator
         } elseif (! Arco::hasWebFunctions($config->region) && ! $config->web->isEvent()) {
             $result->error('validation.region_event_only', ['region' => $config->region]);
         }
+        if ($config->region !== null && ! Arco::hasWebFunctions($config->region) && $config->http !== []) {
+            // Lambda function URLs are missing there too (checked 2026-12-13), and http() functions are served by one.
+            $result->error('validation.region_http', ['region' => $config->region]);
+        }
         // A process app has no console function or scheduler: those settings are refused (validateProcess), not checked.
         $limits = ['concurrency' => $config->concurrency, 'timeout' => $config->timeout, 'maxInstances' => $config->maxInstances, 'rateLimit' => $config->rateLimit];
         if (! $config->isProcess()) {

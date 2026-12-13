@@ -78,6 +78,7 @@ return [
     'validation.deploy_command_destroys_data' => 'El comando de despliegue "{command}" borra todas las tablas en cada despliegue: {name} destruye datos y casi nunca corresponde en deployCommands(). Usa "arco command" para ejecutarlo una vez.',
     'validation.region_missing' => 'Define una región con ->region(...) en arco.php.',
     'validation.region' => 'Arco no despliega en la región "{region}". Usa una de: {regions}.',
+    'validation.region_http' => 'La región "{region}" no tiene Lambda function URLs, con las que se sirven las funciones http(): quita las funciones http() o usa otra región.',
     'validation.region_event_only' => 'La región "{region}" no tiene Lambda Web Functions: agrega ->web(\'event\') a arco.php (una HTTP API de API Gateway delante de una función clásica, solo apps Laravel).',
     'validation.concurrency' => 'concurrency debe estar entre 1 y 128, se recibió {value}.',
     'validation.timeout' => 'timeout debe estar entre 3 y 900 segundos, se recibió {value}.',
