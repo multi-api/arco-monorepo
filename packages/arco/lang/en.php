@@ -78,6 +78,7 @@ return [
     'validation.deploy_command_destroys_data' => 'Deploy command "{command}" drops every table on each deploy: {name} destroys data and almost never belongs in deployCommands(). Use "arco command" for a one-off run.',
     'validation.region_missing' => 'Set a region with ->region(...) in arco.php.',
     'validation.region' => 'Arco does not deploy to region "{region}". Use one of: {regions}.',
+    'validation.region_http' => 'Region "{region}" has no Lambda function URLs, which http() functions are served by: remove the http() functions or use another region.',
     'validation.region_event_only' => 'Region "{region}" has no Lambda Web Functions: add ->web(\'event\') to arco.php (an API Gateway HTTP API in front of a classic function, Laravel apps only).',
     'validation.concurrency' => 'concurrency must be between 1 and 128, got {value}.',
     'validation.timeout' => 'timeout must be between 3 and 900 seconds, got {value}.',

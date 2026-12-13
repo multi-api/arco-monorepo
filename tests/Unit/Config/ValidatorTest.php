@@ -101,6 +101,14 @@ final class ValidatorTest extends TestCase
         self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->environment('production', fn (Environment $e) => $e->web('event'))));
     }
 
+    public function test_an_event_only_region_refuses_http_functions(): void
+    {
+        $app = App::make('shop')->region('sa-west-1')->web('event')->http('reports', routes: ['/reports/*'])->environment('production');
+        self::assertContains('validation.region_http', $this->errorKeys($app));
+        $app = App::make('shop')->region('us-east-1')->web('event')->http('reports', routes: ['/reports/*'])->environment('production');
+        self::assertNotContains('validation.region_http', $this->errorKeys($app));
+    }
+
     public function test_php_ini_keys_and_values_are_checked(): void
     {
         $app = App::make('shop')->region('us-east-1')->environment('production')
