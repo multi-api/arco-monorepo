@@ -126,6 +126,22 @@ final class ConfigItemsTest extends TestCase
         self::assertSame(['source' => null, 'options' => null], self::forResource($config, 'lambda:function', 'shop-production-http-gone', []), 'an entry that left the config');
     }
 
+    public function test_the_event_web_function_carries_where_web_comes_from(): void
+    {
+        $fromArco = self::config(fn (Environment $e) => $e->web('event', memory: 2048, warm: false));
+        self::assertSame(
+            ['source' => 'arco.php', 'options' => ['mode' => 'event', 'memory' => 2048, 'warm' => false, 'requestsPerProcess' => null]],
+            self::forResource($fromArco, 'lambda:function', 'shop-production-web', []),
+        );
+
+        $fromCloud = self::config(null, ['settings' => ['web' => ['mode' => 'event', 'requestsPerProcess' => 250]]]);
+        self::assertSame('cloud', self::forResource($fromCloud, 'lambda:function', 'shop-production-web', [])['source']);
+        self::assertSame(250, self::forResource($fromCloud, 'lambda:function', 'shop-production-web', [])['options']['requestsPerProcess'] ?? null);
+
+        self::assertSame(['source' => 'default', 'options' => null], self::forResource(self::config(), 'lambda:function', 'shop-production-web', []), 'a leftover after a switch back to the Web Function');
+        self::assertSame(['source' => 'default', 'options' => null], self::forResource($fromArco, 'lambda:function', 'shop-production', []));
+    }
+
     public function test_an_empty_config_declares_nothing(): void
     {
         self::assertSame([], ConfigItems::list(self::config()));
