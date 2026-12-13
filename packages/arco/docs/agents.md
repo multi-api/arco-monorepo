@@ -839,6 +839,7 @@ not. The most common ones:
 | `validation.queue_route_php`, `validation.schedules_php` | A queue `route` or `schedules` in a PHP app | Remove them; PHP apps use `scheduler()` |
 | `config.layer_adopt_waiting` (note) | A layer `adopt: true` entry waits because `arco.php` or `arco.json` (`file`) still declares the name | Remove the name from that file |
 | `config.removed_*`, `config.changed_*` | API removed or renamed in 0.9 | Apply the replacement the message gives ([Upgrading](upgrading.md)) |
+| `validation.region_http` | `http()` functions in `sa-west-1`, which has no Lambda function URLs | Remove the `http()` functions (their routes go back to the web) or pick another region |
 | `validation.region_event_only` | `region('sa-west-1')` (no Lambda Web Functions there) with the web in `function` mode | Add `->web('event')` (Laravel apps only), or pick a Web Functions region |
 | `validation.*` | A value out of range or a bad name (`validation.region`, `validation.timeout`, `validation.queue_name`, `validation.bucket_name_length`, `validation.vpc_id`, ...) | The message names the rule; fix the value in `arco.php`. Name length errors need a shorter app, environment or resource name |
 | `validation.reserved_arco_variable` | A variable named `ARCO*` (other than `ARCO_TELEMETRY_DISABLE`) | Rename it |

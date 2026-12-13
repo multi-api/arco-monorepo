@@ -3,6 +3,12 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Added:** the `SES_REGION` variable sets `services.ses.region` on Lambda. Laravel's stock config takes the SES region
+  from `AWS_DEFAULT_REGION`, which Lambda sets to the function's region; in a region without SES (`sa-west-1`) set
+  `SES_REGION` (for example to `us-east-1`) to send through another region's SES.
+
 ## 0.31.2
 
 - **Fixed:** `FunctionUrlResponse` keeps every chunk of a streamed response that flushes as it writes

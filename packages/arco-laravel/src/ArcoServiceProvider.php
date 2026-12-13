@@ -247,6 +247,12 @@ final class ArcoServiceProvider extends ServiceProvider
         if (! $config instanceof Repository) {
             return;
         }
+        // Laravel's stock services.ses region is AWS_DEFAULT_REGION, the function's own: SES_REGION sends mail through
+        // another region's SES, as an app in a region without SES (sa-west-1) needs.
+        $sesRegion = Env::get('SES_REGION');
+        if (is_string($sesRegion) && $sesRegion !== '') {
+            $config->set('services.ses.region', $sesRegion);
+        }
         if ($config->get('session.driver') === 'file') {
             $config->set('session.driver', 'cookie');
         }

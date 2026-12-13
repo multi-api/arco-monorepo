@@ -111,7 +111,8 @@ replaces static credentials).
 Supported regions: us-east-1, us-east-2, us-west-2, ap-northeast-1, eu-west-1, and sa-west-1 (Chile) in event web
 mode only. sa-west-1 has no Lambda Web Functions, so the web runs as a classic function behind an API Gateway HTTP API
 (`web('event')`, Laravel apps only; see [Event web mode](configuration.md#event-web-mode)): `init` writes `->web('event')` for it, and
-the validator refuses the region without it (`validation.region_event_only`). Aurora DSQL is not offered there either.
+the validator refuses the region without it (`validation.region_event_only`). Lambda function URLs are missing there
+too, so `http()` functions are refused (`validation.region_http`). Aurora DSQL is not offered there either.
 
 ### What `init` detects and asks
 

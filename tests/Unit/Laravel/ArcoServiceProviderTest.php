@@ -21,7 +21,7 @@ final class ArcoServiceProviderTest extends TestCase
         unset(
             $_SERVER['ARCO'], $_SERVER['AWS_ACCESS_KEY_ID'], $_SERVER['AWS_SECRET_ACCESS_KEY'], $_SERVER['AWS_SESSION_TOKEN'],
             $_SERVER['AWS_REGION'], $_SERVER['AWS_DEFAULT_REGION'], $_SERVER['ARCO_STORAGE'], $_SERVER['ARCO_CACHE_TABLE'],
-            $_SERVER['ARCO_FAILED_JOBS_TABLE'], $_SERVER['AWS_USE_PATH_STYLE_ENDPOINT'],
+            $_SERVER['ARCO_FAILED_JOBS_TABLE'], $_SERVER['AWS_USE_PATH_STYLE_ENDPOINT'], $_SERVER['SES_REGION'],
             $_SERVER['ARCO_REQUEST_ID'], $_SERVER['_X_AMZN_TRACE_ID'], $_SERVER['ARCO_RELEASE_DB_CONNECTIONS'],
         );
     }
@@ -226,6 +226,33 @@ final class ArcoServiceProviderTest extends TestCase
         self::assertNull($config->get('filesystems.disks.other.token'));
         self::assertSame('mine', $config->get('filesystems.disks.pinned.token'));
         self::assertNull($config->get('cache.stores.file.token'));
+    }
+
+    /**
+     * Laravel's stock services.ses region is AWS_DEFAULT_REGION, which Lambda sets to the function's region: in one
+     * without SES (sa-west-1) the mailer would fail. SES_REGION points it elsewhere (us-east-1, say).
+     */
+    public function test_ses_region_overrides_the_ses_region(): void
+    {
+        $app = new Application(sys_get_temp_dir());
+        $app->instance('config', new Repository(['services' => ['ses' => ['key' => 'AKIA1', 'secret' => 's', 'region' => 'sa-west-1']]]));
+        $_SERVER['ARCO'] = '1';
+        $_SERVER['SES_REGION'] = 'us-east-1';
+
+        (new ArcoServiceProvider($app))->register();
+
+        self::assertSame('us-east-1', $app->make('config')->get('services.ses.region'));
+    }
+
+    public function test_without_ses_region_the_ses_region_is_left_alone(): void
+    {
+        $app = new Application(sys_get_temp_dir());
+        $app->instance('config', new Repository(['services' => ['ses' => ['key' => 'AKIA1', 'secret' => 's', 'region' => 'eu-west-1']]]));
+        $_SERVER['ARCO'] = '1';
+
+        (new ArcoServiceProvider($app))->register();
+
+        self::assertSame('eu-west-1', $app->make('config')->get('services.ses.region'));
     }
 
     public function test_leaves_config_alone_outside_arco(): void
