@@ -1478,7 +1478,7 @@ final class AwsDeployerTest extends TestCase
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403), // no resources stack
             self::lambdaMissing('DeleteFunction'),                                              // console never deployed
             new Result([]),                                                                     // DeleteWebFunction
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),                                                     // DeleteRolePolicy, DeleteRole
         ]);
         $steps = [];
@@ -1488,7 +1488,7 @@ final class AwsDeployerTest extends TestCase
 
         self::assertSame(['GetResources', 'DescribeRule', 'GetFunctionConfiguration', 'GetWebFunction', 'ListTags', 'GetRole', ...self::LIVE_REVISION, 'GetResources', 'GetRole', 'GetRole', 'GetRole',
             'DescribeStacks', 'GetFunctionConfiguration', 'GetRole',
-            'DescribeStacks', 'DescribeRule', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
+            'DescribeStacks', 'DescribeRule', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'ListKeyGroups', 'DeleteParameter', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
         self::assertSame('shop-production-console', $mocks->params[18]['FunctionName']);
         self::assertSame(['remove.scheduler_unreadable', 'remove.step_console', 'remove.step_function'], $steps, 'an unreadable rule is a warning, and the remove goes on');
         self::assertContains('remove.scheduler_unreadable', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
@@ -1720,7 +1720,7 @@ final class AwsDeployerTest extends TestCase
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403), // no resources stack
             new Result([]),                                                                     // DeleteFunction (console)
             new Result([]),                                                                     // DeleteWebFunction
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),                                                     // DeleteRolePolicy, DeleteRole
         ]);
         $steps = [];
@@ -1729,7 +1729,7 @@ final class AwsDeployerTest extends TestCase
         (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->remove($this->config(), function (string $key) use (&$steps): void { $steps[] = $key; });
 
         self::assertSame(['GetResources', 'DescribeRule', 'ListTagsForResource', 'GetFunctionConfiguration', 'ListTags', 'GetWebFunction', 'ListTags', 'GetRole', ...self::LIVE_REVISION, 'GetResources', 'GetRole', 'GetRole', 'GetRole', 'DescribeStacks', 'GetFunctionConfiguration', 'GetRole',
-            'DescribeStacks', 'DescribeRule', 'RemoveTargets', 'DeleteRule', 'RemovePermission', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
+            'DescribeStacks', 'DescribeRule', 'RemoveTargets', 'DeleteRule', 'RemovePermission', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'ListKeyGroups', 'DeleteParameter', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
         self::assertSame('arco-shop-production-scheduler', $mocks->params[18]['Name']);
         self::assertSame('shop-production-console', $mocks->params[23]['FunctionName']);
         self::assertSame(['remove.step_scheduler', 'remove.step_console', 'remove.step_function'], $steps);
@@ -1773,7 +1773,7 @@ final class AwsDeployerTest extends TestCase
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403), // no resources stack
             new Result([]),                                                                     // DeleteFunction (console)
             new Result([]),                                                                     // DeleteWebFunction
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),                                                     // DeleteRolePolicy, DeleteRole
             self::noGroup(), ...self::nothingLeft(),
         ]);
@@ -1784,7 +1784,7 @@ final class AwsDeployerTest extends TestCase
         self::assertSame(['GetResources', 'DescribeRule', 'GetFunctionConfiguration', 'ListTags', 'GetWebFunction', 'ListTags', 'GetRole', ...self::LIVE_REVISION, 'GetResources', 'GetRole', 'GetRole', 'GetRole',
             'GetResources', 'DescribeRule', 'DescribeRule', 'DescribeStacks', 'GetFunctionConfiguration', 'GetRole', 'DescribeStacks', 'DescribeRule',
             'RemoveTargets', 'DeleteRule', 'RemovePermission', 'RemoveTargets', 'DeleteRule', 'RemovePermission',
-            'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
+            'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'ListKeyGroups', 'DeleteParameter', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
         self::assertSame($cleanup, $mocks->params[22]['Name']);
         self::assertSame($gone, $mocks->params[25]['Name']);
         self::assertSame([
@@ -1808,7 +1808,7 @@ final class AwsDeployerTest extends TestCase
             self::noRule(),
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403),
             new Result([]), new Result([]),
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),
             self::noGroup(), ...self::nothingLeft(),
         ]);
@@ -3103,7 +3103,7 @@ final class AwsDeployerTest extends TestCase
             new Result(['Table' => ['ItemCount' => 0]]),
             self::lambdaMissing('DeleteFunction'),                                              // console never deployed
             new Result([]),                                                                     // DeleteWebFunction
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),                                                     // DeleteRolePolicy, DeleteRole
         ]);
         $steps = [];
@@ -3116,7 +3116,7 @@ final class AwsDeployerTest extends TestCase
             'GetResources', 'DescribeRule', 'GetFunctionConfiguration', 'GetWebFunction', 'ListTags', 'GetRole', ...self::LIVE_REVISION, 'GetResources', 'GetRole', 'GetRole', 'GetRole', 'DescribeStacks', 'GetFunctionConfiguration', 'GetRole',
             'DescribeStacks', 'DescribeRule',
             'DescribeStacks', 'DescribeStackResources', 'DescribeStacks', 'DeleteStack', 'DescribeStacks', 'ListObjectsV2', 'DescribeTable',
-            'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole',
+            'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'ListKeyGroups', 'DeleteParameter', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole',
         ], $mocks->calls);
         self::assertSame([
             ['remove.step_resources', ['stack' => 'arco-shop-production-resources']],
@@ -3767,7 +3767,7 @@ final class AwsDeployerTest extends TestCase
             new Result(['Attributes' => ['ApproximateNumberOfMessages' => '12']]),
             new Result([]),                                                                     // DeleteFunction (console)
             new Result([]),
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),
         ]);
         $steps = [];
@@ -3784,7 +3784,7 @@ final class AwsDeployerTest extends TestCase
             'ListEventSourceMappings', 'DeleteFunction',
             'ListEventSourceMappings', 'DeleteFunction',
             'DescribeStacks', 'DescribeStackResources', 'DescribeStacks', 'DeleteStack', 'DescribeStacks', 'GetQueueAttributes',
-            'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole',
+            'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'ListKeyGroups', 'DeleteParameter', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole',
         ], $mocks->calls);
         self::assertSame('shop-production-console', $mocks->params[36]['FunctionName'], 'the console goes after the workers and the stack');
         self::assertSame([
@@ -3811,7 +3811,7 @@ final class AwsDeployerTest extends TestCase
             new Result(['EventSourceMappings' => []]), new Result([]),                          // emails: mappings, DeleteFunction
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403),
             new Result([]), new Result([]),
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),
         ]);
         $steps = [];
@@ -3844,7 +3844,7 @@ final class AwsDeployerTest extends TestCase
                 ...($lookupFails ? [] : [new Result([]), new Result([])]),                      // gone
                 AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403),
                 new Result([]), new Result([]),                                                 // console, DeleteFunction
-                AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+                AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
                 new Result([]), new Result([]),
             ]);
             $steps = [];
@@ -4165,7 +4165,7 @@ final class AwsDeployerTest extends TestCase
             self::noRule(),
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403), // resources stack
             new Result([]),                                                                     // DeleteFunction (console)
-            AwsMocks::error(LambdaWebException::class, 'DeleteWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'DeleteWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             AwsMocks::error(IamException::class, 'DeleteRolePolicy', 'NoSuchEntity', 404),
             AwsMocks::error(IamException::class, 'DeleteRole', 'NoSuchEntity', 404),
         ]);
@@ -4418,7 +4418,7 @@ final class AwsDeployerTest extends TestCase
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403), // resources stack
             new Result([]),                                                                     // DeleteFunction (console)
             new Result([]),                                                                     // DeleteWebFunction
-            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
             new Result([]), new Result([]),                                                     // DeleteRolePolicy, DeleteRole
             new Result(['GroupQuery' => ['ResourceQuery' => ['Type' => 'TAG_FILTERS_1_0', 'Query' => $query]]]),
             new Result([]),                                                                     // DeleteGroup
@@ -4449,7 +4449,7 @@ final class AwsDeployerTest extends TestCase
                 self::noRule(),
                 AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403),
                 self::lambdaMissing('DeleteFunction'),
-                AwsMocks::error(LambdaWebException::class, 'DeleteWebFunction', 'ResourceNotFoundException', 404),
+                AwsMocks::error(LambdaWebException::class, 'DeleteWebFunction', 'ResourceNotFoundException', 404), ...self::noCdnKeys(),
                 AwsMocks::error(IamException::class, 'DeleteRolePolicy', 'NoSuchEntity', 404),
                 AwsMocks::error(IamException::class, 'DeleteRole', 'NoSuchEntity', 404),
                 $group, ...self::nothingLeft(),
@@ -6560,7 +6560,7 @@ final class AwsDeployerTest extends TestCase
         self::assertSame([
             'GetResources', 'DescribeRule', 'GetFunctionConfiguration', 'GetWebFunction', 'ListTags', 'GetRole',
             'GetWebFunctionEndpoint', 'GetWebFunctionRevision', 'GetResources', 'GetRole', 'GetRole', 'GetRole', 'DescribeStacks', 'GetFunctionConfiguration', 'GetRole',
-            'DescribeStacks', 'DescribeRule', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction',
+            'DescribeStacks', 'DescribeRule', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'ListKeyGroups',
             'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole',
         ], $mocks->calls);
     }

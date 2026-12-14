@@ -2355,7 +2355,6 @@ final class AwsDeployer implements Deployer
         // the distribution, the function and everything else of the environment can go. Read-only for an
         // environment that never had tenant domains.
         $this->tenantRemoval($config)->remove($config, $forceTenants, $web?->arn, $step);
-        // The storage CDN keys can only exist with a domain (or the stack a removed domain() left).
         $domains = $config->domains !== [] || $this->stackExists($config);
         if ($domains) {
             $this->customDomains($config)->remove($config, $step);
@@ -2382,10 +2381,9 @@ final class AwsDeployer implements Deployer
             $step('remove.step_function', ['function' => $config->functionName()]);
             (new WebFunctions($this->aws->lambdaWeb(), $this->sleeper))->delete($config->functionName());
         }
-        if ($domains) {
-            // After the distribution (a key group its behaviors use cannot be deleted) and the functions that sign with it.
-            $this->removeCdnKeys($config, $step);
-        }
+        // After the distribution (a key group its behaviors use cannot be deleted) and the functions that sign with it.
+        // Always, domain() or not: a key left by an earlier failed clean-up must never keep remove stuck on leftovers.
+        $this->removeCdnKeys($config, $step);
         // After the functions that use it; the execution role after it, like every deploy keeps them.
         if ($connector) {
             $this->removeConnector($config, 'remove.', $step);

@@ -455,6 +455,19 @@ final class StorageCdnDeployTest extends TestCase
         self::assertArrayHasKey(self::BUCKET, $aws->storage, 'the bucket stays (user data)');
     }
 
+    public function test_remove_clears_a_leftover_cdn_key_without_domain_or_stack(): void
+    {
+        // An earlier clean-up failed after the stack went: only the parameter is left, and nothing in arco.php says cdn.
+        $aws = self::aws();
+        $aws->parameters[self::PARAMETER] = '2026-12-01T12:00:01Z';
+        self::existingWebFunction($aws);
+
+        (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->remove(self::functionConfig(cdn: false, domain: false), $this->step());
+
+        self::assertSame([], $aws->parameters, 'a second remove is never stuck on Arco\'s own leftover');
+        self::assertLessThan(self::at($aws, 'DeleteParameter'), self::at($aws, 'DeleteWebFunction'), 'after every function');
+    }
+
     // --- harness --------------------------------------------------------------------------------------------
 
     private static function aws(): FakeEventAws
