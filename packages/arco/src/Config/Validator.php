@@ -578,10 +578,6 @@ final class Validator
         }
         if (! in_array($web->api, WebConfig::APIS, true)) {
             $result->error('config.web_api_invalid', ['api' => $web->api]);
-        } elseif ($web->isRest() && $config->domains !== []) {
-            // A REST API's URL carries its stage (/live): the distribution's API origin would need that origin path,
-            // which DomainStack does not set yet.
-            $result->error('config.web_rest_domain');
         } elseif ($config->region !== null && ! $web->isRest() && ! Arco::hasHttpApis($config->region)) {
             $result->error('validation.region_http_api', ['region' => $config->region]);
         }

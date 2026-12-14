@@ -15,8 +15,8 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   and the cleanup cover it. Moving an environment from `'http'` to `'rest'` deletes the HTTP API Arco made. Needs
   `multiapi/arco-laravel` from this release, whose HTTP loop serves payload 1.0. IAM: the `apigateway:*` actions on
   `/restapis` and `/restapis/*` ([getting started](docs/getting-started.md)).
-- `domain()` with `api: 'rest'` is refused (`config.web_rest_domain`) until the distribution's API origin carries the
-  REST API's stage.
+  `domain()` works with it: the distribution's API origin is the REST API's host with the stage (`/live`) as its
+  origin path, so the app answers on the domain without the stage.
 
 ## 0.34.1
 

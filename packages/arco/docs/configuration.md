@@ -1596,8 +1596,10 @@ schedules. `domain()` keeps working: CloudFront stays in front, with the HTTP AP
 `web('event', api: 'rest')` puts a REST API there instead (method ANY on `/` and `/{proxy+}`, AWS_PROXY payload 1.0,
 every media type passed as binary, stage `live`); `sa-west-1`, which has no HTTP APIs, needs it
 (`validation.region_http_api`). The app answers on `https://<id>.execute-api.<region>.amazonaws.com/live`, sees `/live`
-as its base path (links include it), `rateLimit()` throttles every method of the stage, and `domain()` is not supported
-with it yet (`config.web_rest_domain`). REST APIs cost more per request (below) and wait at most 29 s for the function.
+as its base path (links include it), and `rateLimit()` throttles every method of the stage. With `domain()` the
+distribution's API origin is the REST API's host with `/live` as its origin path: the app answers on the domain without
+the stage (it reads the host from CloudFront's `X-Forwarded-Host`, so links have no `/live`), and the execute-api URL
+answers only through CloudFront, as with the HTTP API. REST APIs cost more per request (below) and wait at most 29 s for the function.
 Changing `api: 'http'` to `'rest'` deletes the HTTP API Arco made on the next deploy (its URL changes); going back from
 `'rest'` to `'http'` leaves the REST API `<app>-<env>`, which you delete in the API Gateway console.
 This is how many Laravel apps run on Lambda today; to move one deployed with Bref and the Serverless Framework, read
