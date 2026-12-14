@@ -223,6 +223,7 @@ final class ProcessDeployTest extends TestCase
             new Result([]), new Result([]), new Result([]), new Result([]),                      // bucket hardening PUTs
             AwsMocks::error(S3Exception::class, 'HeadObject', 'NotFound', 404),
             new Result(['VersionId' => 'v1']),                                                   // PutObject (web zip)
+            new Result(['Parameters' => []]), // DescribeParameters: no storage cdn key left
             AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
             new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/arco-shop-production']]), // CreateRole
             new Result([]),                                                                      // PutRolePolicy

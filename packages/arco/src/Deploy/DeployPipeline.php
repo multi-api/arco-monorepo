@@ -79,6 +79,12 @@ final class DeployPipeline
         return (string) $this->binaries->canonical($id);
     }
 
+    /**
+     * The variables whose secret reference Arco itself creates during the deploy (StorageCdnKeys::ensure()):
+     * the deploy does not check or read them beforehand. The user cannot set them (ARCO_ is reserved).
+     */
+    public const MANAGED_SECRETS = ['ARCO_CDN_KEY'];
+
     /** @return array<string, string> */
     public static function variables(AppConfig $config, FrameworkPreset $preset): array
     {

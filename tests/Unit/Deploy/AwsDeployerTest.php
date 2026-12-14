@@ -133,6 +133,12 @@ final class AwsDeployerTest extends TestCase
         ];
     }
 
+    /** DescribeParameters for the storage cdn key: none left from an earlier cdn deploy. */
+    private static function noCdnKeyLeft(): Result
+    {
+        return new Result(['Parameters' => []]);
+    }
+
     private static function noRole(): IamException
     {
         return AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404);
@@ -199,7 +205,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]), new Result([]), new Result([]), new Result([]),                      // bucket hardening PUTs
             AwsMocks::error(S3Exception::class, 'HeadObject', 'NotFound', 404),
             new Result(['VersionId' => 'v1']),                                                   // PutObject (web zip)
-            AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
+            self::noCdnKeyLeft(), AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
             new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/arco-shop-production']]), // CreateRole
             new Result([]),                                                                      // PutRolePolicy
             AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
@@ -246,7 +252,7 @@ final class AwsDeployerTest extends TestCase
         $deployer->prune($this->config(), $prepared, $record);
 
         self::assertSame([
-            'GetCallerIdentity', 'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'HeadObject', 'PutObject', 'GetRole', 'CreateRole', 'PutRolePolicy',
+            'GetCallerIdentity', 'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'HeadObject', 'PutObject', 'DescribeParameters', 'GetRole', 'CreateRole', 'PutRolePolicy',
             'GetWebFunction', 'CreateWebFunction', 'CreateWebFunction',
             'HeadObject', 'PutObject', 'HeadObject', 'PutObject',
             'GetAlias', 'GetFunctionConfiguration', 'CreateFunction', 'GetFunctionConfiguration', 'PublishVersion', 'GetWebFunctionRevision',
@@ -254,21 +260,21 @@ final class AwsDeployerTest extends TestCase
             'UpdateAlias', 'CreateAlias', 'PutFunctionEventInvokeConfig',
             'GetAlias', 'ListVersionsByFunction', 'ListObjectsV2', 'ListObjectsV2', 'GetResources', 'ListObjectsV2',
         ], $mocks->calls);
-        self::assertSame('runtime/', $mocks->params[35]['Prefix']);
+        self::assertSame('runtime/', $mocks->params[36]['Prefix']);
         self::assertSame('runtime/1.13.0-r1/frankenphp', $prepared->binaryKey);
         self::assertNotContains('DeleteObjects', $mocks->calls, 'the binary this deploy uses is never pruned, even before the tag listing shows its function');
         $consoleKey = 'shop/production/console-' . str_repeat('c', 64) . '.zip';
-        self::assertSame($consoleKey, $mocks->params[14]['Key']);
-        self::assertSame('runtime/1.13.0-r1/frankenphp', $mocks->params[16]['Key']);
-        self::assertSame(['S3Bucket' => 'arco-111111111111-us-east-1', 'S3Key' => $consoleKey, 'S3ObjectVersion' => 'cv1'], $mocks->params[20]['Code']);
+        self::assertSame($consoleKey, $mocks->params[15]['Key']);
+        self::assertSame('runtime/1.13.0-r1/frankenphp', $mocks->params[17]['Key']);
+        self::assertSame(['S3Bucket' => 'arco-111111111111-us-east-1', 'S3Key' => $consoleKey, 'S3ObjectVersion' => 'cv1'], $mocks->params[21]['Code']);
         self::assertSame([
             'ARCO_BINARY_BUCKET' => 'arco-111111111111-us-east-1',
             'ARCO_BINARY_KEY' => 'runtime/1.13.0-r1/frankenphp',
             'ARCO_BINARY_SHA256' => $console->download?->sha256,
-        ], array_intersect_key($mocks->params[20]['Environment']['Variables'], array_flip(['ARCO_BINARY_BUCKET', 'ARCO_BINARY_KEY', 'ARCO_BINARY_SHA256', 'ARCO_BINARY_VERSION'])));
-        self::assertSame('production', $mocks->params[20]['Environment']['Variables']['APP_ENV']);
-        self::assertSame(['arco:app' => 'shop', 'arco:environment' => 'production'], $mocks->params[20]['Tags']);
-        $policy = json_decode($mocks->params[10]['PolicyDocument'], true);
+        ], array_intersect_key($mocks->params[21]['Environment']['Variables'], array_flip(['ARCO_BINARY_BUCKET', 'ARCO_BINARY_KEY', 'ARCO_BINARY_SHA256', 'ARCO_BINARY_VERSION'])));
+        self::assertSame('production', $mocks->params[21]['Environment']['Variables']['APP_ENV']);
+        self::assertSame(['arco:app' => 'shop', 'arco:environment' => 'production'], $mocks->params[21]['Tags']);
+        $policy = json_decode($mocks->params[11]['PolicyDocument'], true);
         self::assertContains('arn:aws:s3:::arco-111111111111-us-east-1/runtime/*', array_column($policy['Statement'], 'Resource'));
         self::assertSame('1', $prepared->consoleVersion);
         self::assertNull($prepared->previousConsoleVersion);
@@ -279,10 +285,10 @@ final class AwsDeployerTest extends TestCase
         self::assertSame('1', $result->consoleVersion);
         self::assertSame('arco-111111111111-us-east-1', $result->bucket);
         self::assertSame('shop/production/' . str_repeat('a', 64) . '.zip', $result->key);
-        self::assertSame([['revisionId' => 'rev-1', 'weight' => 100]], $mocks->params[25]['revisionWeights']);
-        self::assertSame('1', $mocks->params[28]['FunctionVersion']);
-        self::assertSame('shop/production/', $mocks->params[32]['Prefix']);
-        self::assertSame('shop/production/console-', $mocks->params[33]['Prefix']);
+        self::assertSame([['revisionId' => 'rev-1', 'weight' => 100]], $mocks->params[26]['revisionWeights']);
+        self::assertSame('1', $mocks->params[29]['FunctionVersion']);
+        self::assertSame('shop/production/', $mocks->params[33]['Prefix']);
+        self::assertSame('shop/production/console-', $mocks->params[34]['Prefix']);
         // The uploads come before the console's own step: its Lambda update (minutes in a VPC) gets a fresh bullet
         // whose elapsed time shows.
         self::assertSame(['deploy.step_bucket', 'deploy.step_upload', 'package.progress', 'deploy.step_role', 'deploy.step_function',
@@ -336,7 +342,7 @@ final class AwsDeployerTest extends TestCase
     public function test_a_role_the_account_guard_denies_stops_the_deploy_before_any_lambda_call(array $iam, array $iamCalls, string $action, string $code): void
     {
         $mocks = new AwsMocks();
-        $mocks->handler->append(...[...self::untilTheRole(), ...$iam]);
+        $mocks->handler->append(...[...self::untilTheRole(), self::noCdnKeyLeft(), ...$iam]);
         $deployer = new AwsDeployer($mocks->clients(), AwsMocks::noSleep());
 
         try {
@@ -346,7 +352,7 @@ final class AwsDeployerTest extends TestCase
             self::assertSame('deploy.boundary_denied', $e->key);
             self::assertSame(['role' => 'arco-shop-production', 'boundary' => self::BOUNDARY, 'action' => $action, 'error' => $code], $e->params);
         }
-        self::assertSame([...self::UNTIL_THE_ROLE, ...$iamCalls], $mocks->calls, 'the role step comes before every function step: no Lambda call after the denial');
+        self::assertSame([...self::UNTIL_THE_ROLE, 'DescribeParameters', ...$iamCalls], $mocks->calls, 'the role step comes before every function step: no Lambda call after the denial');
         self::assertCount(0, $mocks->handler);
     }
 
@@ -355,7 +361,7 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(...[
             ...self::untilTheRole(),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole: no boundary yet
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole: no boundary yet
             new Result([]),                                   // PutRolePermissionsBoundary
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
@@ -368,8 +374,8 @@ final class AwsDeployerTest extends TestCase
 
         $deployer->prepare($this->boundaryConfig(), $this->package(), null, [], function (string $key, array $params) use (&$steps): void { $steps[] = [$key, $params]; });
 
-        self::assertSame([...self::UNTIL_THE_ROLE, 'GetRole', 'PutRolePermissionsBoundary', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
-        self::assertSame(self::BOUNDARY, $mocks->params[8]['PermissionsBoundary']);
+        self::assertSame([...self::UNTIL_THE_ROLE, 'DescribeParameters', 'GetRole', 'PutRolePermissionsBoundary', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
+        self::assertSame(self::BOUNDARY, $mocks->params[9]['PermissionsBoundary']);
         self::assertSame([
             ['deploy.step_role', ['role' => 'arco-shop-production', 'boundary' => self::BOUNDARY]],
             ['deploy.boundary_set', ['role' => 'arco-shop-production', 'boundary' => self::BOUNDARY]],
@@ -381,7 +387,7 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(...[
             ...self::untilTheRole(),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -393,7 +399,7 @@ final class AwsDeployerTest extends TestCase
 
         $deployer->prepare($this->config(), $this->package(), null, [], function (string $key, array $params) use (&$steps): void { $steps[] = [$key, $params]; });
 
-        self::assertSame([...self::UNTIL_THE_ROLE, 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
+        self::assertSame([...self::UNTIL_THE_ROLE, 'DescribeParameters', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
         self::assertSame([], array_values(array_filter(array_column($steps, 0), fn (string $key) => str_contains($key, 'boundary'))), 'no boundary step or note without a boundary');
         self::assertContains(['deploy.step_role', ['role' => 'arco-shop-production']], $steps, 'no boundary param without a boundary');
     }
@@ -407,7 +413,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]), new Result([]), new Result([]), new Result([]),                      // bucket hardening PUTs
             AwsMocks::error(S3Exception::class, 'HeadObject', 'NotFound', 404),
             new Result(['VersionId' => 'v1']),                                                   // PutObject (web zip)
-            AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
+            self::noCdnKeyLeft(), AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
             new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/arco-shop-production']]), // CreateRole
             new Result([]),                                                                      // PutRolePolicy
             AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
@@ -451,7 +457,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                                                      // HeadBucket
             new Result([]), new Result([]), new Result([]), new Result([]),                      // bucket hardening PUTs
             new Result(['VersionId' => 'v1']),                                                   // HeadObject: web zip already there
-            AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
+            self::noCdnKeyLeft(), AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
             new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/arco-shop-production']]), // CreateRole
             new Result([]),                                                                      // PutRolePolicy
             new Result([]),                                                                      // PutObject (variables)
@@ -520,7 +526,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                   // HeadBucket
             new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),                // HeadObject (web zip already uploaded)
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -549,14 +555,14 @@ final class AwsDeployerTest extends TestCase
         self::assertSame('7', $result->consoleVersion);
         self::assertSame('6', $result->previousConsoleVersion);
         self::assertSame([
-            'GetCallerIdentity', 'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'HeadObject', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint',
+            'GetCallerIdentity', 'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'HeadObject', 'DescribeParameters', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint',
             'CreateWebFunctionRevision', 'HeadObject', 'HeadObject', 'CopyObject',
             'GetAlias', 'GetFunctionConfiguration', 'GetFunctionConfiguration', 'UpdateFunctionCode', 'GetFunctionConfiguration', 'UpdateFunctionConfiguration', 'GetFunctionConfiguration', 'PublishVersion', 'GetWebFunctionRevision',
             'GetWebFunctionEndpoint', 'UpdateWebFunctionEndpoint', 'GetWebFunctionEndpoint',
         ], $mocks->calls, 'release neither moves live nor prunes');
         self::assertNotContains('PutObject', $mocks->calls, 'web zip, console zip and binary are uploaded once');
-        self::assertSame('runtime/1.13.0-r1/frankenphp', $mocks->params[14]['Key']);
-        self::assertSame('', $mocks->params[20]['KMSKeyArn'], 'no kmsKey in the config clears a key set by an earlier deploy');
+        self::assertSame('runtime/1.13.0-r1/frankenphp', $mocks->params[15]['Key']);
+        self::assertSame('', $mocks->params[21]['KMSKeyArn'], 'no kmsKey in the config clears a key set by an earlier deploy');
     }
 
     /**
@@ -582,7 +588,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),
             new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),                // HeadObject (web zip)
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -625,7 +631,7 @@ final class AwsDeployerTest extends TestCase
             new Result(['Account' => '111111111111']),
             new Result([]), new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
             new Result([]),
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -750,7 +756,7 @@ final class AwsDeployerTest extends TestCase
             new Result(['Account' => '111111111111']),
             new Result([]), new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
             new Result([]),
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -773,7 +779,7 @@ final class AwsDeployerTest extends TestCase
         self::assertNull($prepared->consoleVersion);
         self::assertNull($result->consoleVersion);
         self::assertNotContains('deploy.step_console', $steps);
-        $policy = json_decode($mocks->params[8]['PolicyDocument'], true);
+        $policy = json_decode($mocks->params[9]['PolicyDocument'], true);
         self::assertContains('ArcoRuntimeBinary', array_column($policy['Statement'], 'Sid'), 'the console left in place may still download its binary');
         self::assertSame([], array_values(array_intersect(['GetAlias', 'CreateFunction', 'UpdateFunctionCode', 'PublishVersion', 'UpdateAlias', 'GetAlias', 'ListVersionsByFunction'], $mocks->calls)));
         self::assertCount(0, $mocks->handler);
@@ -1344,7 +1350,7 @@ final class AwsDeployerTest extends TestCase
             $mocks = new AwsMocks();
             $mocks->handler->append(...[
                 ...self::untilTheRole(),
-                new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+                self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
                 new Result([]),                                                                   // PutRolePolicy
                 AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'AccessDeniedException', 403), // stops here
             ]);
@@ -1353,7 +1359,7 @@ final class AwsDeployerTest extends TestCase
                 self::fail('stopped by the web function read');
             } catch (LambdaWebException) {
             }
-            $statements = array_column(json_decode($mocks->params[count(self::UNTIL_THE_ROLE) + 1]['PolicyDocument'], true)['Statement'], null, 'Sid');
+            $statements = array_column(json_decode($mocks->params[count(self::UNTIL_THE_ROLE) + 2]['PolicyDocument'], true)['Statement'], null, 'Sid');
             self::assertSame($granted, isset($statements['ArcoTenantDomains']));
             if ($granted) {
                 self::assertSame('lambda:InvokeFunction', $statements['ArcoTenantDomains']['Action']);
@@ -3181,7 +3187,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                   // HeadBucket
             new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),                // HeadObject (web zip): already there, no progress
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -3218,7 +3224,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                   // HeadBucket
             new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),                // HeadObject (web zip)
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -3242,7 +3248,7 @@ final class AwsDeployerTest extends TestCase
         self::assertSame(['emails' => ['version' => '1', 'previous' => null], 'reports' => ['version' => '9', 'previous' => '8']], $prepared->workerVersions);
         self::assertNull($prepared->consoleVersion, 'the console is off: only the workers use the console zip');
         self::assertSame([
-            'GetCallerIdentity', 'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'HeadObject', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint',
+            'GetCallerIdentity', 'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'HeadObject', 'DescribeParameters', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint',
             'CreateWebFunctionRevision', 'HeadObject', 'HeadObject', 'CopyObject',
             'GetAlias', 'GetAlias', 'GetFunctionConfiguration', 'GetFunctionConfiguration', 'GetFunctionConfiguration',
             'CreateFunction', 'UpdateFunctionCode', 'GetFunctionConfiguration', 'GetFunctionConfiguration',
@@ -3533,7 +3539,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                   // HeadBucket
             new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),                // HeadObject (web zip)
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -4584,7 +4590,7 @@ final class AwsDeployerTest extends TestCase
         $mocks->handler->append(
             new Result(['Account' => '111111111111']), new Result([]), new Result([]), new Result([]), new Result([]), new Result([]),
             AwsMocks::error(S3Exception::class, 'HeadObject', 'NotFound', 404), new Result(['VersionId' => 'v1']),
-            self::noRole(), new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/arco-shop-production']]), new Result([]),
+            self::noCdnKeyLeft(), self::noRole(), new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/arco-shop-production']]), new Result([]),
             self::noWeb(), new Result(['revision' => ['revisionId' => 'rev-1']]), new Result(['state' => 'Active']),
         );
 
@@ -4777,7 +4783,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                   // HeadBucket
             new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),                // HeadObject (web zip)
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -4832,7 +4838,7 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(...[
             ...self::untilTheRole(),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
             new Result([]),                                   // PutRolePolicy
             ...self::connectorReady(),
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
@@ -4851,7 +4857,7 @@ final class AwsDeployerTest extends TestCase
         $deployer->prepare($this->vpcConfig(console: true), $this->package(), $this->console(), [], function (string $key) use (&$steps): void { $steps[] = $key; });
 
         self::assertSame([
-            ...self::UNTIL_THE_ROLE, 'GetRole', 'PutRolePolicy',
+            ...self::UNTIL_THE_ROLE, 'DescribeParameters', 'GetRole', 'PutRolePolicy',
             'GetNetworkConnector', 'GetRole', 'PutRolePolicy',
             'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision',
             'HeadObject', 'HeadObject', 'CopyObject',
@@ -4873,7 +4879,7 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(...[
             ...self::untilTheRole(),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
             new Result([]),
             self::connectorGone(),
             new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/arco-shop-production-network']]),
@@ -4901,7 +4907,7 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(...[
             ...self::untilTheRole(),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
             new Result([]),
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -4913,7 +4919,7 @@ final class AwsDeployerTest extends TestCase
 
         $deployer->prepare($this->config(), $this->package(), null, [], function (string $key) use (&$steps): void { $steps[] = $key; });
 
-        self::assertSame([...self::UNTIL_THE_ROLE, 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
+        self::assertSame([...self::UNTIL_THE_ROLE, 'DescribeParameters', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
         $revision = array_search('CreateWebFunctionRevision', $mocks->calls, true);
         self::assertArrayNotHasKey('egressNetworkConnectorArn', $mocks->params[$revision]['serviceConfig']);
         self::assertStringNotContainsString('ArcoVpcAccess', (string) $mocks->params[array_search('PutRolePolicy', $mocks->calls, true)]['PolicyDocument']);
@@ -4925,7 +4931,7 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(...[
             ...self::untilTheRole(),
-            new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
             new Result([]),
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -4954,6 +4960,7 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $mocks->handler->append(...[
             ...self::untilTheRole(),
+            self::noCdnKeyLeft(),
             ...self::connectorReady(),
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
@@ -4964,7 +4971,7 @@ final class AwsDeployerTest extends TestCase
 
         $deployer->prepare($this->vpcConfig(role: 'arn:aws:iam::111111111111:role/mine'), $this->package(), null, []);
 
-        self::assertSame([...self::UNTIL_THE_ROLE, 'GetNetworkConnector', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
+        self::assertSame([...self::UNTIL_THE_ROLE, 'DescribeParameters', 'GetNetworkConnector', 'GetRole', 'PutRolePolicy', 'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision'], $mocks->calls);
         $role = array_search('PutRolePolicy', $mocks->calls, true);
         self::assertSame('arco-shop-production-network', $mocks->params[$role]['RoleName'], 'only the operator role is written');
         self::assertSame('arn:aws:iam::111111111111:role/mine', $mocks->params[array_search('CreateWebFunctionRevision', $mocks->calls, true)]['serviceConfig']['executionRoleArn']);
@@ -6538,7 +6545,7 @@ final class AwsDeployerTest extends TestCase
         self::assertSame([
             'GetRole', 'GetWebFunction', 'ListTags', 'GetFunctionConfiguration', 'ListTags', 'DescribeRule', 'GetWebFunctionEndpoint', 'GetWebFunctionRevision',
             'GetCallerIdentity', 'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'HeadObject',
-            'GetRole', 'PutRolePolicy',
+            'DescribeParameters', 'GetRole', 'PutRolePolicy',
             'GetWebFunction', 'GetWebFunctionEndpoint', 'CreateWebFunctionRevision', 'GetWebFunctionRevision',
             'ListObjectsV2', 'GetResources', 'ListObjectsV2',
         ], $mocks->calls);

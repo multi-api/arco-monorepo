@@ -272,6 +272,44 @@ final class StorageCdnDeployTest extends TestCase
         self::assertFalse($prepared->cdnKeyLeft);
     }
 
+    public function test_removing_every_storage_keeps_the_grant_until_prune_deletes_the_keys(): void
+    {
+        $aws = self::aws();
+        self::keys($aws);
+        $config = self::functionConfig(storage: false, web: 'event');
+        self::assertSame([], $config->storage);
+        $variables = DeployPipeline::variables($config, new PlainPhpPreset());
+
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $deployer->checkOwnership($config, $this->step());
+        $prepared = $deployer->prepare($config, $this->package(), $this->console(), $variables, $this->step());
+
+        self::assertSame(['arn:aws:ssm:us-east-1:111111111111:parameter' . self::PARAMETER], self::parameterGrant($aws), 'the previous version still cold-starts and a rollback lands on one that can');
+        self::assertTrue($prepared->cdnKeyLeft);
+
+        // Every alias moved: the keys go.
+        $deployer->prune($config, $prepared, $this->step());
+        self::assertSame([], $aws->keyGroups);
+        self::assertSame([], $aws->parameters);
+        self::assertContains(['deploy.cdn_keys_removed', ['group' => self::GROUP, 'parameter' => self::PARAMETER]], $this->steps);
+    }
+
+    public function test_removing_every_storage_without_a_domain_still_prunes_the_keys(): void
+    {
+        $aws = self::aws();
+        self::keys($aws);
+        $config = self::functionConfig(storage: false, domain: false, web: 'event');
+
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $deployer->checkOwnership($config, $this->step());
+        $prepared = $deployer->prepare($config, $this->package(), $this->console(), DeployPipeline::variables($config, new PlainPhpPreset()), $this->step());
+        self::assertTrue($prepared->cdnKeyLeft);
+
+        $deployer->prune($config, $prepared, $this->step());
+        self::assertSame([], $aws->keyGroups);
+        self::assertSame([], $aws->parameters);
+    }
+
     public function test_turn_off_keeps_keys_while_an_alias_is_behind(): void
     {
         $aws = self::aws();
@@ -414,10 +452,12 @@ final class StorageCdnDeployTest extends TestCase
         $aws->parameters[self::PARAMETER] = '2026-12-01T12:00:01Z';
     }
 
-    private static function functionConfig(bool $cdn = true, bool $tenants = false, bool $media = false, bool $domain = true, string $web = 'function'): AppConfig
+    private static function functionConfig(bool $cdn = true, bool $tenants = false, bool $media = false, bool $domain = true, string $web = 'function', bool $storage = true): AppConfig
     {
-        $app = App::make('shop')->console()->region('us-east-1')->web($web)
-            ->storage('files', public: ['pub/'], cdn: $cdn ? true : null);
+        $app = App::make('shop')->console()->region('us-east-1')->web($web);
+        if ($storage) {
+            $app->storage('files', public: ['pub/'], cdn: $cdn ? true : null);
+        }
         if ($media) {
             $app->storage('media', default: false);
         }

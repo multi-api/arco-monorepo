@@ -644,7 +644,7 @@ final class AwsDeployer implements Deployer
         $references = SecretResolver::references($variables);
         // cdn turned off: the earlier version (the rollback target, an alias this deploy may not move) still reads
         // ARCO_CDN_KEY at cold start. The grant stays while the parameter does; prune() deletes it once nothing uses it.
-        $cdnKeyLeft = $config->cdnStorage() === [] && $config->storage !== [] && $this->cdnParameterLeft($config);
+        $cdnKeyLeft = $config->cdnStorage() === [] && $this->cdnParameterLeft($config);
         if ($cdnKeyLeft) {
             $references['ARCO_CDN_KEY'] = SecretReference::parse('arco-ssm:' . StorageCdnKeys::parameterName($config));
         }

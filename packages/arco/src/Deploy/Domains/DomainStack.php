@@ -129,7 +129,9 @@ final class DomainStack
             $resources += self::extraAccessControls($origins, fn (string $suffix) => self::accountName($config, $suffix), "{$config->app}/{$config->environment}", 'Arco: signs requests to');
         }
         if ($storage) {
-            $resources += self::storagePolicies($config);
+            // The cache policy only for public prefixes: an account allows 20 custom cache policies by default.
+            $public = array_filter($extraRoutes, static fn (StackRoute $route): bool => $route->storage && $route->cached) !== [];
+            $resources += self::storagePolicies($config, $public);
         }
         $resources['Distribution'] = ['Type' => 'AWS::CloudFront::Distribution', 'Properties' => ['DistributionConfig' => $distribution]];
 
@@ -362,13 +364,14 @@ final class DomainStack
     }
 
     /**
-     * The cache policy of the public storage prefixes and the origin request policy of the signed storage path.
+     * The cache policy of the public storage prefixes (only when there are some) and the origin request policy of
+     * the signed storage path.
      *
      * @return array<string, array<string, mixed>>
      */
-    private static function storagePolicies(AppConfig $config): array
+    private static function storagePolicies(AppConfig $config, bool $public): array
     {
-        return [
+        $policies = [
             'StorageCachePolicy' => [
                 'Type' => 'AWS::CloudFront::CachePolicy',
                 'Properties' => ['CachePolicyConfig' => [
@@ -398,6 +401,10 @@ final class DomainStack
                 ]],
             ],
         ];
+        if (! $public) {
+            unset($policies['StorageCachePolicy']);
+        }
+        return $policies;
     }
 
     /** @return array<string, mixed> */

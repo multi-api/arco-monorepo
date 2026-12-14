@@ -339,7 +339,7 @@ final class StackOriginsTest extends TestCase
 
     public function test_storage_resource_names_fit_64_characters(): void
     {
-        $long = ConfigResolver::resolve(App::make(str_repeat('a', 40))->region('us-east-2')->storage('files', cdn: true)->environment(str_repeat('b', 23), fn (Environment $e) => $e->account('123456789012')->domain(['arco.acmeapp.io']))->toArray(), str_repeat('b', 23));
+        $long = ConfigResolver::resolve(App::make(str_repeat('a', 40))->region('us-east-2')->storage('files', public: ['pub/'], cdn: true)->environment(str_repeat('b', 23), fn (Environment $e) => $e->account('123456789012')->domain(['arco.acmeapp.io']))->toArray(), str_repeat('b', 23));
         [$origins, $routes] = DomainStack::storageOrigins($long, 'KG123');
         $resources = DomainStack::template($long, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, [], true, $origins, $routes)['Resources'];
         $names = [
@@ -352,6 +352,17 @@ final class StackOriginsTest extends TestCase
         }
         self::assertCount(3, array_unique($names));
         self::assertSame(DomainStack::accountName($long, 'files'), $names[0]);
+    }
+
+    public function test_a_cdn_storage_without_public_prefixes_uses_no_custom_cache_policy(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-2')->storage('files', cdn: true)->environment('production', fn (Environment $e) => $e->account('123456789012')->domain(['arco.acmeapp.io']))->toArray(), 'production');
+        [$origins, $routes] = DomainStack::storageOrigins($config, 'KG123');
+        $resources = DomainStack::template($config, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, [], true, $origins, $routes)['Resources'];
+
+        self::assertArrayNotHasKey('StorageCachePolicy', $resources, 'a custom cache policy slot is only spent for public prefixes');
+        self::assertArrayHasKey('StorageOriginRequest', $resources);
+        self::assertStringNotContainsString('StorageCachePolicy', DomainStack::body(['Resources' => $resources]));
     }
 
     public function test_storage_without_cdn_leaves_the_template_unchanged(): void

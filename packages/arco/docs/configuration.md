@@ -1027,7 +1027,9 @@ Arco sets these variables on the web, console and worker functions:
   group and up to two public keys (two while a rotation is under way), so up to 5 cdn environments fit before you
   ask AWS to raise the quotas.
 - The `public` prefixes of a cdn storage go through the CDN too (no signature). They are cached only when the object
-  sets `Cache-Control`: the default TTL is 0.
+  sets `Cache-Control`: the default TTL is 0. They are served as stored: `response-content-disposition` and
+  `response-content-type` are not applied there, so set the object's `Content-Disposition` and `Content-Type` metadata
+  when you upload it.
 - Cost (state of 2026-12): in `sa-west-1`, data transferred out of S3 directly costs $0.2052/GB, against about
   $0.11/GB from the CloudFront edges of South America. Check the current [S3](https://aws.amazon.com/s3/pricing/) and
   [CloudFront](https://aws.amazon.com/cloudfront/pricing/) pricing pages for your region.
@@ -1056,6 +1058,8 @@ no AWS call. No app code changes:
   default cdn storage `AWS_URL` is the CDN base, so `Storage::url()` points at the domain as well.
 - Supported options: `ResponseContentDisposition` and `ResponseContentType` (sent as `response-content-disposition`
   and `response-content-type`, part of what is signed). Any other option throws an `InvalidArgumentException` naming it.
+  They are not applied to objects under a `public` prefix, which are served as stored: set `ContentDisposition` and
+  `ContentType` when you upload them (`Storage::put($path, $contents, ['ContentDisposition' => 'attachment'])`).
 - The expiry can be at most 7 days away, as with S3 presigned URLs; later throws an `InvalidArgumentException`.
 - Uploads are unchanged: writes go to S3 as before, and `temporaryUploadUrl()` still returns an S3 presigned URL.
 - If the signing key (`ARCO_CDN_KEY`) cannot be read, the function logs `{"arco":"cdn_key_invalid"}` once and those
