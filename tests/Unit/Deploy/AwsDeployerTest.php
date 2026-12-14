@@ -14,6 +14,7 @@ use Aws\CommandInterface;
 use Aws\Result;
 use Aws\S3\Exception\S3Exception;
 use Aws\Sqs\Exception\SqsException;
+use Aws\Ssm\Exception\SsmException;
 use Multiapi\Arco\Config\App;
 use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\ConfigResolver;
@@ -1505,6 +1506,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                                                     // DeleteFunction (console)
             new Result([]),
             AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            ...self::noCdnKeys(),
             new Result([]), new Result([]),
         ]);
         $steps = [];
@@ -1513,7 +1515,7 @@ final class AwsDeployerTest extends TestCase
         (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->remove($config, function (string $key) use (&$steps): void { $steps[] = $key; });
 
         self::assertSame(['GetResources', 'DescribeRule', 'GetFunctionConfiguration', 'ListTags', 'GetWebFunction', 'ListTags', 'GetRole', ...self::LIVE_REVISION, 'GetResources', 'GetRole', 'GetRole', 'GetRole', 'DescribeStacks', 'GetFunctionConfiguration', 'GetRole',
-            'DescribeStacks', 'DescribeStacks', 'DeleteStack', 'DescribeStacks', 'ListCertificates', 'DescribeRule', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
+            'DescribeStacks', 'DescribeStacks', 'DeleteStack', 'DescribeStacks', 'ListCertificates', 'DescribeRule', 'DescribeStacks', 'DeleteFunction', 'DeleteWebFunction', 'GetWebFunction', 'ListKeyGroups', 'DeleteParameter', 'DeleteRolePolicy', 'DeleteRole', 'GetGroupQuery', 'GetResources', 'GetRole', 'GetRole'], $mocks->calls);
         self::assertSame(['remove.step_distribution', 'remove.step_console', 'remove.step_function'], $steps);
     }
 
@@ -1583,6 +1585,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                                                     // DeleteFunction (console)
             new Result([]),
             AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            ...self::noCdnKeys(),
             new Result([]), new Result([]),
         ]);
         $dns = new AwsMocks();
@@ -4309,6 +4312,12 @@ final class AwsDeployerTest extends TestCase
         \Multiapi\Arco\Deploy\OwnershipGuard::checkConsoleUse($mocks->clients(), $config); // missing: the invoke reports it
         $this->expectExceptionObject(DeployException::make('ownership.untagged_resource', ['resource' => 'shop-production-console']));
         \Multiapi\Arco\Deploy\OwnershipGuard::checkConsoleUse($mocks->clients(), $config);
+    }
+
+    /** @return list<Result|SsmException> remove with domain(): no storage CDN key group, no parameter */
+    private static function noCdnKeys(): array
+    {
+        return [new Result(['KeyGroupList' => ['Quantity' => 0, 'Items' => []]]), AwsMocks::error(SsmException::class, 'DeleteParameter', 'ParameterNotFound', 400)];
     }
 
     private static function noGroup(): ResourceGroupsException

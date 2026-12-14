@@ -19,6 +19,7 @@ use Multiapi\Arco\Config\AppConfig;
 use Multiapi\Arco\Config\HttpRoutes;
 use Multiapi\Arco\Config\QueueConfig;
 use Multiapi\Arco\Config\SchedulerInterval;
+use Multiapi\Arco\Config\StorageConfig;
 use Multiapi\Arco\Deploy\Domains\DomainStack;
 use Multiapi\Arco\Package\ConsoleArtifacts;
 use Multiapi\Arco\Package\ConsolePackager;
@@ -160,10 +161,18 @@ final class DeployPipeline
             return [];
         }
         $buckets = [];
+        $cdn = false;
         foreach ($config->storage as $storage) {
-            $buckets[$storage->name] = ['bucket' => $storage->bucketName($config), 'url' => $storage->url($config)];
+            // A storage served through the domain (cdn): its URLs, public ones included, use the domain's path.
+            $cdnUrl = $storage->cdnUrl($config);
+            $buckets[$storage->name] = ['bucket' => $storage->bucketName($config), 'url' => $cdnUrl ?? $storage->url($config), ...($cdnUrl === null ? [] : ['cdn' => ['url' => $cdnUrl]])];
+            $cdn = $cdn || $cdnUrl !== null;
         }
         $variables = ['ARCO_STORAGE' => json_encode($buckets, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)];
+        if ($cdn) {
+            // The signing key, resolved at cold start like any arco-ssm: reference (the role policy grants this one parameter).
+            $variables['ARCO_CDN_KEY'] = 'arco-ssm:' . StorageCdnKeys::parameterName($config);
+        }
         // Without a default disk (every storage says default: false) Laravel's own default stays.
         $default = $config->defaultStorage();
         if ($default === null) {
@@ -172,7 +181,7 @@ final class DeployPipeline
         return [
             'FILESYSTEM_DISK' => 's3',
             'AWS_BUCKET' => $default->bucketName($config),
-            'AWS_URL' => $default->url($config),
+            'AWS_URL' => $default->cdnUrl($config) ?? $default->url($config),
             ...$variables,
         ];
     }
@@ -508,15 +517,22 @@ final class DeployPipeline
             }
 
             if ($console !== null && $config->web->isEvent() && $config->domains !== []) {
-                // Before any AWS change: one CloudFront behavior per top-level entry of public/.
-                $behaviors = count(AssetsBucket::paths(AssetsBucket::entries($console->package->path)));
+                // Before any AWS change: one CloudFront behavior per top-level entry of public/, besides the storages'.
+                $assetPaths = AssetsBucket::paths(AssetsBucket::entries($console->package->path));
+                self::checkStorageCdn($config, $assetPaths);
+                $behaviors = count($assetPaths) + self::storageBehaviors($config);
                 if ($behaviors > DomainStack::MAX_BEHAVIORS) {
                     throw DeployException::make('deploy.web_assets_too_many_paths', ['count' => $behaviors, 'max' => DomainStack::MAX_BEHAVIORS]);
                 }
             }
 
-            // Before any AWS change: the behaviors of via: 'domain' functions and the preset's cached paths share one distribution.
-            self::checkHttpViaDomain($config, $preset instanceof CachesPaths ? $preset->cachedPaths() : []);
+            // Before any AWS change: the behaviors of via: 'domain' functions, the storages' (cdn) and the preset's
+            // cached paths share one distribution. Event mode serves public/ from its bucket instead (checked above).
+            $cachedPaths = $preset instanceof CachesPaths ? $preset->cachedPaths() : [];
+            if (! $config->web->isEvent()) {
+                self::checkStorageCdn($config, $cachedPaths);
+            }
+            self::checkHttpViaDomain($config, $cachedPaths, $config->web->isEvent() ? 0 : self::storageBehaviors($config));
             if ($console !== null && $config->layers !== []) {
                 // Before any AWS change, read-only: the layers exist, run on arm64 and fit with the console zip.
                 $deployer->checkLayers($config, $console->package->bytes, $onStep(...));
@@ -716,10 +732,11 @@ final class DeployPipeline
      * may sit on a cached path (the first behavior to match would win).
      *
      * @param list<string> $cachedPaths
+     * @param int $storage the behaviors of the storages served through the domain (cdn), when they share the count
      *
      * @throws DeployException config.http_route_cached, config.http_via_domain_too_many_routes
      */
-    private static function checkHttpViaDomain(AppConfig $config, array $cachedPaths): void
+    private static function checkHttpViaDomain(AppConfig $config, array $cachedPaths, int $storage = 0): void
     {
         $patterns = [];
         foreach ($config->httpViaDomain() as $http) {
@@ -732,10 +749,36 @@ final class DeployPipeline
             }
             array_push($patterns, ...HttpRoutes::pathPatterns($http->routes));
         }
-        $count = count(array_unique($patterns)) + count(array_unique($cachedPaths));
-        if ($patterns !== [] && $count > DomainStack::MAX_BEHAVIORS) {
+        $count = count(array_unique($patterns)) + $storage + count(array_unique($cachedPaths));
+        if (($patterns !== [] || $storage > 0) && $count > DomainStack::MAX_BEHAVIORS) {
             throw DeployException::make('config.http_via_domain_too_many_routes', ['count' => $count, 'max' => DomainStack::MAX_BEHAVIORS]);
         }
+    }
+
+    /**
+     * A storage served through the domain (cdn) must not share its path with a path the distribution already sends
+     * elsewhere: the preset's cached paths (function mode) or a top-level entry of public/ (event mode). Known only
+     * here (the preset, the package), not to the config check.
+     *
+     * @param list<string> $paths the other behaviors' path patterns
+     * @throws DeployException deploy.storage_cdn_assets_clash
+     */
+    private static function checkStorageCdn(AppConfig $config, array $paths): void
+    {
+        foreach ($config->cdnStorage() as $storage) {
+            $path = (string) $storage->cdn;
+            foreach ($paths as $other) {
+                if (HttpRoutes::overlap($path . '/*', $other)) {
+                    throw DeployException::make('deploy.storage_cdn_assets_clash', ['storage' => $storage->name, 'path' => $path]);
+                }
+            }
+        }
+    }
+
+    /** The behaviors the storages served through the domain take: one per public prefix, and the signed path. */
+    private static function storageBehaviors(AppConfig $config): int
+    {
+        return array_sum(array_map(static fn (StorageConfig $storage): int => count($storage->public) + 1, $config->cdnStorage()));
     }
 
     /**

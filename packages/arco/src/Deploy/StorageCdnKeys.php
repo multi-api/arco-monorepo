@@ -41,7 +41,7 @@ final class StorageCdnKeys
         $this->now = $now ?? static fn (): DateTimeImmutable => new DateTimeImmutable('now', new DateTimeZone('UTC'));
     }
 
-    public function parameterName(AppConfig $config): string
+    public static function parameterName(AppConfig $config): string
     {
         return "/arco/{$config->app}/{$config->environment}/cdn-key";
     }
@@ -180,7 +180,7 @@ final class StorageCdnKeys
         }
 
         try {
-            $this->ssm->deleteParameter(['Name' => $this->parameterName($config)]);
+            $this->ssm->deleteParameter(['Name' => self::parameterName($config)]);
             $deleted = true;
         } catch (AwsException $e) {
             if ($e->getAwsErrorCode() !== 'ParameterNotFound') {
@@ -189,7 +189,7 @@ final class StorageCdnKeys
         }
 
         if ($deleted) {
-            $step('remove.cdn_keys', ['group' => self::groupName($config), 'parameter' => $this->parameterName($config)]);
+            $step('remove.cdn_keys', ['group' => self::groupName($config), 'parameter' => self::parameterName($config)]);
         }
     }
 
@@ -232,7 +232,7 @@ final class StorageCdnKeys
     private function parameter(AppConfig $config): array
     {
         $result = $this->ssm->describeParameters([
-            'ParameterFilters' => [['Key' => 'Name', 'Option' => 'Equals', 'Values' => [$this->parameterName($config)]]],
+            'ParameterFilters' => [['Key' => 'Name', 'Option' => 'Equals', 'Values' => [self::parameterName($config)]]],
         ]);
         $parameters = $result['Parameters'];
         if (! is_array($parameters) || ! is_array($parameters[0] ?? null)) {
@@ -331,7 +331,7 @@ final class StorageCdnKeys
 
     private function writeParameter(AppConfig $config, string $keyPairId, #[\SensitiveParameter] string $privateKey): void
     {
-        $name = $this->parameterName($config);
+        $name = self::parameterName($config);
         try {
             $this->ssm->putParameter([
                 'Name' => $name,
