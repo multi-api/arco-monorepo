@@ -77,6 +77,9 @@ final class TaggedResourcesTest extends TestCase
                 self::mapping('arn:aws:cloudfront::111111111111:function/arco-shop-production-host'),
                 self::mapping('arn:aws:cloudfront::111111111111:function/someone-elses-function'),
                 self::mapping('arn:aws:acm:us-east-1:111111111111:certificate/reused'),
+                // Storage cdn: the domain stack's storage function and the signing key's parameter, both deleted by remove.
+                self::mapping('arn:aws:cloudfront::111111111111:function/arco-shop-production-files'),
+                self::mapping('arn:aws:ssm:us-east-1:111111111111:parameter/arco/shop/production/cdn-key'),
             ]]),
             self::role(['arco:app' => 'shop', 'arco:environment' => 'production']),
         );
@@ -111,6 +114,8 @@ final class TaggedResourcesTest extends TestCase
             'cloudfront:function arco-shop-production-host' => false,
             'cloudfront:function someone-elses-function' => true,
             'acm:certificate reused' => true,
+            'cloudfront:function arco-shop-production-files' => false,
+            'ssm:parameter /arco/shop/production/cdn-key' => false,
             'iam:role arco-shop-production' => false,
         ];
         ksort($expected);

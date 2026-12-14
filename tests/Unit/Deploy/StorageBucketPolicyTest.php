@@ -3,6 +3,7 @@
 namespace Multiapi\Arco\Tests\Unit\Deploy;
 
 use Aws\Result;
+use GuzzleHttp\Psr7\Utils;
 use Aws\S3\Exception\S3Exception;
 use Multiapi\Arco\Config\App;
 use Multiapi\Arco\Config\AppConfig;
@@ -62,7 +63,7 @@ final class StorageBucketPolicyTest extends TestCase
     public function test_reconcile_puts_when_different(): void
     {
         $mocks = new AwsMocks();
-        $mocks->handler->append(new Result(['Policy' => json_encode(['Version' => '2012-10-17', 'Statement' => [$this->cdn()[0]]])]), new Result([]));
+        $mocks->handler->append(new Result(['Policy' => Utils::streamFor(json_encode(['Version' => '2012-10-17', 'Statement' => [$this->cdn()[0]]]))]), new Result([]));
 
         $wrote = StorageBucketPolicy::reconcile($mocks->clients()->s3(), self::BUCKET, $this->cdn());
 
@@ -75,7 +76,7 @@ final class StorageBucketPolicyTest extends TestCase
     public function test_reconcile_does_nothing_when_equal_in_any_order(): void
     {
         $mocks = new AwsMocks();
-        $mocks->handler->append(new Result(['Policy' => json_encode(['Version' => '2012-10-17', 'Statement' => array_reverse($this->cdn())])]));
+        $mocks->handler->append(new Result(['Policy' => Utils::streamFor(json_encode(['Version' => '2012-10-17', 'Statement' => array_reverse($this->cdn())]))]));
 
         self::assertFalse(StorageBucketPolicy::reconcile($mocks->clients()->s3(), self::BUCKET, $this->cdn()));
         self::assertSame(['GetBucketPolicy'], $mocks->calls);
@@ -93,7 +94,7 @@ final class StorageBucketPolicyTest extends TestCase
     public function test_reconcile_deletes_when_nothing_is_left(): void
     {
         $mocks = new AwsMocks();
-        $mocks->handler->append(new Result(['Policy' => json_encode(['Version' => '2012-10-17', 'Statement' => $this->cdn()])]), new Result([]));
+        $mocks->handler->append(new Result(['Policy' => Utils::streamFor(json_encode(['Version' => '2012-10-17', 'Statement' => $this->cdn()]))]), new Result([]));
 
         self::assertTrue(StorageBucketPolicy::reconcile($mocks->clients()->s3(), self::BUCKET, []));
         self::assertSame(['GetBucketPolicy', 'DeleteBucketPolicy'], $mocks->calls);
@@ -112,7 +113,7 @@ final class StorageBucketPolicyTest extends TestCase
     {
         $foreign = ['Sid' => 'Mine', 'Effect' => 'Allow', 'Principal' => ['AWS' => 'arn:aws:iam::222222222222:root'], 'Action' => 's3:ListBucket', 'Resource' => 'arn:aws:s3:::' . self::BUCKET];
         $mocks = new AwsMocks();
-        $mocks->handler->append(new Result(['Policy' => json_encode(['Version' => '2012-10-17', 'Statement' => [$foreign, $this->cdn()[1]]])]), new Result([]));
+        $mocks->handler->append(new Result(['Policy' => Utils::streamFor(json_encode(['Version' => '2012-10-17', 'Statement' => [$foreign, $this->cdn()[1]]]))]), new Result([]));
 
         self::assertTrue(StorageBucketPolicy::reconcile($mocks->clients()->s3(), self::BUCKET, [$this->cdn()[0]]));
         $put = json_decode($mocks->params[1]['Policy'], true);
@@ -123,7 +124,7 @@ final class StorageBucketPolicyTest extends TestCase
     {
         $foreign = ['Sid' => 'Mine', 'Effect' => 'Allow', 'Principal' => '*', 'Action' => 's3:ListBucket', 'Resource' => 'x'];
         $mocks = new AwsMocks();
-        $mocks->handler->append(new Result(['Policy' => json_encode(['Version' => '2012-10-17', 'Statement' => [$foreign, $this->cdn()[1]]])]), new Result([]));
+        $mocks->handler->append(new Result(['Policy' => Utils::streamFor(json_encode(['Version' => '2012-10-17', 'Statement' => [$foreign, $this->cdn()[1]]]))]), new Result([]));
 
         self::assertTrue(StorageBucketPolicy::reconcile($mocks->clients()->s3(), self::BUCKET, []));
         self::assertSame(['GetBucketPolicy', 'PutBucketPolicy'], $mocks->calls);

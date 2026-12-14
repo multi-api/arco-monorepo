@@ -346,13 +346,19 @@ final class DomainStack
         return $code;
     }
 
+    /** The CloudFront function of the storage paths (the domain stack makes it; remove deletes it with the stack). */
+    public static function storageFunctionName(AppConfig $config): string
+    {
+        return self::accountName($config, 'files');
+    }
+
     /** @return array<string, mixed> */
     private static function storageFunction(AppConfig $config): array
     {
         return [
             'Type' => 'AWS::CloudFront::Function',
             'Properties' => [
-                'Name' => self::accountName($config, 'files'),
+                'Name' => self::storageFunctionName($config),
                 'AutoPublish' => true,
                 'FunctionCode' => self::storageFunctionCode(),
                 'FunctionConfig' => [

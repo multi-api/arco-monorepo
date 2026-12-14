@@ -495,7 +495,8 @@ final class FakeEventAws
                 if ($bucket['policy'] === null) {
                     throw AwsMocks::error(S3Exception::class, $op, 'NoSuchBucketPolicy', 404);
                 }
-                return new Result(['Policy' => $bucket['policy']]);
+                // A blob in the real SDK: a stream, not a string.
+                return new Result(['Policy' => \GuzzleHttp\Psr7\Utils::streamFor($bucket['policy'])]);
             case 'PutBucketPolicy':
                 $bucket['policy'] = (string) $params['Policy'];
                 return new Result([]);

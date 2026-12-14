@@ -66,7 +66,9 @@ final class StorageBucketPolicy
         try {
             $result = $s3->getBucketPolicy(['Bucket' => $bucket]);
             $document = $result['Policy'];
-            $decoded = is_string($document) ? json_decode($document, true, 512, JSON_THROW_ON_ERROR) : null;
+            // A blob: the SDK returns a stream (a string only from hand-built results).
+            $text = is_string($document) || $document instanceof \Stringable ? (string) $document : null;
+            $decoded = $text === null ? null : json_decode($text, true, 512, JSON_THROW_ON_ERROR);
             $live = is_array($decoded) ? $decoded : null;
         } catch (S3Exception $e) {
             if ($e->getAwsErrorCode() !== 'NoSuchBucketPolicy') {
