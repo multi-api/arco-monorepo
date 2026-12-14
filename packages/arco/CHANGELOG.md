@@ -13,6 +13,9 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
   0.5 ms more per request. `multiapi/arco-laravel` now requires `laravel/octane`. See
   [A warm function keeps Laravel booted](docs/configuration.md#a-warm-function-keeps-laravel-booted) and
   [upgrading](docs/upgrading.md).
+- **Changed:** `arco init` and the deploy check ask for `multiapi/arco-laravel:^0.34`.
+- **Fixed:** the 0.32.0 section of [upgrading](docs/upgrading.md) named `multiapi/arco-laravel` `^0.33` for `SES_REGION`;
+  it arrived in `^0.32`.
 
 ## 0.33.0
 
