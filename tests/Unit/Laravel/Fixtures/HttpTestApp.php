@@ -18,6 +18,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Session\SessionServiceProvider;
+use Illuminate\View\ViewServiceProvider;
+use Laravel\Octane\OctaneServiceProvider;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cookie as CookieFacade;
 use Illuminate\Support\Facades\Facade;
@@ -37,11 +39,13 @@ final class HttpTestApp
     /** @var list<string> */
     public array $hits = [];
 
-    public function __construct(string $basePath)
+    /** @param bool $packages also Sentry (with a DSN that is never reached) and Inertia, as an app would install them */
+    public function __construct(string $basePath, bool $packages = false)
     {
         // The CLI SAPI would say console; runtime/http-loop.php sets this before it loads the app.
         putenv('APP_RUNNING_IN_CONSOLE=false');
         $this->app = new Application($basePath);
+        $this->app->instance('env', 'production');
         Facade::setFacadeApplication($this->app);
         $this->app->instance(ExceptionHandler::class, $this->exceptions = new HttpTestExceptionHandler());
         $this->app->singleton(KernelContract::class, static fn (Application $app): KernelContract => new class ($app, $app->make(Router::class)) extends Kernel {
@@ -54,6 +58,9 @@ final class HttpTestApp
             'app' => ['locale' => 'en', 'fallback_locale' => 'en'],
             'database' => ['default' => 'testing', 'connections' => ['testing' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]],
             'auth' => ['defaults' => ['guard' => 'api'], 'guards' => ['api' => ['driver' => 'token']]],
+            'cache' => ['default' => 'array', 'stores' => ['array' => ['driver' => 'array']]],
+            'sentry' => ['dsn' => 'https://public@sentry.invalid/1'],
+            'view' => ['paths' => [], 'compiled' => $basePath . '/views'],
             'session' => ['driver' => 'file', 'lifetime' => 120, 'cookie' => 'arco_session', 'path' => '/', 'domain' => null, 'secure' => false, 'same_site' => 'lax', 'files' => $basePath . '/sessions', 'lottery' => [0, 100], 'expire_on_close' => false, 'http_only' => true, 'partitioned' => false],
         ]));
         mkdir($basePath . '/sessions', 0777, true);
@@ -63,6 +70,14 @@ final class HttpTestApp
         $this->app->register(CookieServiceProvider::class);
         $this->app->register(SessionServiceProvider::class);
         $this->app->register(AuthServiceProvider::class);
+        $this->app->register(ViewServiceProvider::class);
+        $this->app->register(\Illuminate\Cache\CacheServiceProvider::class);
+        // Discovered in a real app; LambdaHttpLoop runs every request through Octane's Worker.
+        $this->app->register(OctaneServiceProvider::class);
+        if ($packages) {
+            $this->app->register(\Sentry\Laravel\ServiceProvider::class);
+            $this->app->register(\Inertia\ServiceProvider::class);
+        }
         Auth::viaRequest('token', static fn (Request $request) => $request->header('x-token') === null ? null : new \Illuminate\Auth\GenericUser(['id' => $request->header('x-token')]));
 
         $router = $this->app->make(Router::class);
@@ -80,14 +95,14 @@ final class HttpTestApp
         })->middleware(StartSession::class);
         // A request that changes the locale, or leaves a transaction open, for the next one to inherit.
         $router->get('/locale', function (Request $request) {
-            $before = $this->app->getLocale();
+            $before = app()->getLocale();
             if ($request->query('set') !== null) {
-                $this->app->setLocale((string) $request->query('set'));
+                app()->setLocale((string) $request->query('set'));
             }
-            return new JsonResponse(['before' => $before, 'after' => $this->app->getLocale()]);
+            return new JsonResponse(['before' => $before, 'after' => app()->getLocale()]);
         });
         $router->get('/transaction', function (Request $request) {
-            $connection = $this->app->make('db')->connection();
+            $connection = app('db')->connection();
             $before = $connection->transactionLevel();
             if ($request->query('open') !== null) {
                 $connection->beginTransaction();
@@ -101,7 +116,7 @@ final class HttpTestApp
             'ip' => $request->ip(),
             'host' => $request->getHost(),
             'secure' => $request->secure(),
-            'console' => $this->app->runningInConsole(),
+            'console' => app()->runningInConsole(),
             'query' => $request->query(),
             'body' => $request->json()->all(),
             'cookie' => $request->cookie('k'),
@@ -110,10 +125,44 @@ final class HttpTestApp
             'headers' => array_keys($request->headers->all()),
             'files' => array_map(static fn ($file) => $file instanceof \Illuminate\Http\UploadedFile ? [$file->getClientOriginalName(), (string) file_get_contents($file->getPathname())] : null, $request->allFiles()),
         ]));
+        // What one request may leave for the next in the booted app: a runtime config value, an Inertia prop shared
+        // from a controller and a Sentry user and breadcrumb.
+        $router->get('/config', static function (Request $request) {
+            $before = config('arco.secret');
+            if ($request->query('set') !== null) {
+                config(['arco.secret' => $request->query('set')]);
+            }
+            return new JsonResponse(['before' => $before]);
+        });
+        $router->get('/inertia', static function (Request $request) {
+            $before = \Inertia\Inertia::getShared('secret');
+            if ($request->query('share') !== null) {
+                \Inertia\Inertia::share('secret', $request->query('share'));
+            }
+            return new JsonResponse(['before' => $before]);
+        });
+        $router->get('/sentry', static function (Request $request) {
+            $before = ['user' => null, 'breadcrumbs' => []];
+            \Sentry\SentrySdk::getCurrentHub()->configureScope(static function (\Sentry\State\Scope $scope) use (&$before): void {
+                $before['user'] = $scope->getUser()?->getId();
+                foreach ($scope->getBreadcrumbs() as $breadcrumb) {
+                    if ($breadcrumb->getCategory() === 'arco.test') {
+                        $before['breadcrumbs'][] = $breadcrumb->getMessage();
+                    }
+                }
+            });
+            if ($request->query('user') !== null) {
+                \Sentry\configureScope(static function (\Sentry\State\Scope $scope) use ($request): void {
+                    $scope->setUser(['id' => (string) $request->query('user')]);
+                });
+                \Sentry\addBreadcrumb(new \Sentry\Breadcrumb(\Sentry\Breadcrumb::LEVEL_INFO, \Sentry\Breadcrumb::TYPE_DEFAULT, 'arco.test', 'visited by ' . $request->query('user')));
+            }
+            return new JsonResponse($before);
+        });
         $router->get('/time-limit', static fn () => new JsonResponse(['limit' => ini_get('max_execution_time')]));
         // Work after the response: records when it runs and the time limit it runs under.
         $router->get('/after', function () {
-            $this->app->terminating(static function (): void {
+            app()->terminating(static function (): void {
                 $GLOBALS['arco_test_order'][] = 'terminate:' . ini_get('max_execution_time');
             });
             return 'answered';
@@ -157,6 +206,12 @@ final class HttpTestApp
             $this->hits[] = 'fallback:' . $request->getPathInfo();
             return new JsonResponse(['ip' => $request->ip(), 'host' => $request->getHost(), 'path' => $request->getPathInfo()]);
         })->where('any', '.*');
+        // As the runtime's kernel bootstrap does: Octane's provider binds its listeners when the app boots.
+        $this->app->boot();
+        if ($packages) {
+            // As when an app shares props from a provider: the factory lives in the booted app, not in one request.
+            $this->app->make(\Inertia\ResponseFactory::class);
+        }
     }
 
     public function tearDown(): void

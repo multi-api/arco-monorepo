@@ -3,6 +3,17 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Changed:** event web mode (`web('event')`) and `http()` functions run every request through Laravel Octane's worker,
+  as web functions do, instead of `multiapi/arco-laravel`'s own reset between requests: a sandbox of the app and its
+  config per request, Octane's listeners (Inertia, Vite, `once()`, the `array` cache, the URL generator, the
+  translator...) and Octane's request events, so Sentry's per-request scope works. Open transactions are still rolled
+  back, `releaseDatabaseConnections()` still applies and the answer still goes out before terminate callbacks. About
+  0.5 ms more per request. `multiapi/arco-laravel` now requires `laravel/octane`. See
+  [A warm function keeps Laravel booted](docs/configuration.md#a-warm-function-keeps-laravel-booted) and
+  [upgrading](docs/upgrading.md).
+
 ## 0.33.0
 
 Released 2026-12-14. Public suffix list refreshed (`VERSION: 2026-12-12_19-33-27_UTC`). Upgrade `multiapi/arco-laravel` to `^0.33` too:

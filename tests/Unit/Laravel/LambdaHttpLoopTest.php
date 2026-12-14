@@ -82,6 +82,17 @@ final class LambdaHttpLoopTest extends TestCase
         return $decoded;
     }
 
+    /**
+     * The connection the requests used. Octane warms `db` into the booted app and hands the manager each request's
+     * sandbox, so between requests the manager reads no config: the open connection is taken as it is.
+     */
+    private function connection(): \Illuminate\Database\Connection
+    {
+        $connection = $this->test->app->make('db')->getConnections()['testing'] ?? null;
+        self::assertInstanceOf(\Illuminate\Database\Connection::class, $connection);
+        return $connection;
+    }
+
     public function test_a_listed_route_runs_through_the_app(): void
     {
         $response = $this->handle(self::event('POST', '/usage', 'x=1', [
@@ -418,7 +429,7 @@ final class LambdaHttpLoopTest extends TestCase
     {
         $first = self::json($this->handle(self::event('GET', '/transaction', 'open=1')));
         self::assertSame(['before' => 0, 'after' => 2], $first);
-        self::assertSame(0, $this->test->app->make('db')->connection()->transactionLevel());
+        self::assertSame(0, $this->connection()->transactionLevel());
 
         self::assertSame(['before' => 0, 'after' => 0], self::json($this->handle(self::event('GET', '/transaction'))));
     }
@@ -427,7 +438,7 @@ final class LambdaHttpLoopTest extends TestCase
     {
         $this->handle(self::event('GET', '/transaction'));
 
-        self::assertNotNull($this->test->app->make('db')->connection()->getRawPdo());
+        self::assertNotNull($this->connection()->getRawPdo());
     }
 
     public function test_with_release_database_connections_the_connection_is_closed_after_each_request_and_reopened_by_the_next(): void
@@ -436,7 +447,7 @@ final class LambdaHttpLoopTest extends TestCase
         $loop = new LambdaHttpLoop($this->test->app, new RuntimeApiClient('127.0.0.1:1'), ['/transaction']);
 
         self::assertSame(['before' => 0, 'after' => 2], self::json($loop->handle(self::event('GET', '/transaction', 'open=1'), 'r1', null)));
-        $connection = $this->test->app->make('db')->connection();
+        $connection = $this->connection();
         self::assertNull($connection->getRawPdo());
         self::assertSame(0, $connection->transactionLevel());
 
@@ -502,6 +513,69 @@ final class LambdaHttpLoopTest extends TestCase
 
         $anonymous = $this->handle(self::event('GET', '/read-flash'));
         self::assertNull(self::json($anonymous)['flash']);
+    }
+
+    /** The app with Sentry and Inertia installed, in place of setUp()'s. */
+    private function withPackages(): LambdaHttpLoop
+    {
+        $this->test->tearDown();
+        $this->test = new HttpTestApp(TempPaths::path('arco-http-app-'), packages: true);
+        return $this->eventLoop(secret: null);
+    }
+
+    public function test_a_config_value_set_by_a_request_does_not_reach_the_next(): void
+    {
+        $loop = $this->eventLoop(secret: null);
+
+        self::assertSame(['before' => null], self::json($loop->handle(self::event('GET', '/config', 'set=user-a'), 'r1', null)));
+        self::assertSame(['before' => null], self::json($loop->handle(self::event('GET', '/config'), 'r2', null)));
+        self::assertNull($this->test->app->make('config')->get('arco.secret'));
+    }
+
+    public function test_an_inertia_prop_shared_by_a_request_does_not_reach_the_next(): void
+    {
+        $loop = $this->withPackages();
+
+        self::assertSame(['before' => null], self::json($loop->handle(self::event('GET', '/inertia', 'share=user-a'), 'r1', null)));
+        self::assertSame(['before' => null], self::json($loop->handle(self::event('GET', '/inertia'), 'r2', null)));
+    }
+
+    public function test_the_sentry_scope_of_a_request_does_not_reach_the_next(): void
+    {
+        // Sentry pushes a scope on Octane's RequestReceived and pops it on RequestTerminated.
+        $loop = $this->withPackages();
+
+        self::assertSame(['user' => null, 'breadcrumbs' => []], self::json($loop->handle(self::event('GET', '/sentry', 'user=user-a'), 'r1', null)));
+        self::assertSame(['user' => null, 'breadcrumbs' => []], self::json($loop->handle(self::event('GET', '/sentry'), 'r2', null)));
+    }
+
+    public function test_octane_request_events_reach_the_app(): void
+    {
+        $events = [];
+        $dispatcher = $this->test->app->make('events');
+        foreach ([\Laravel\Octane\Events\RequestReceived::class, \Laravel\Octane\Events\RequestHandled::class, \Laravel\Octane\Events\RequestTerminated::class] as $class) {
+            $dispatcher->listen($class, static function (object $event) use (&$events): void {
+                $events[] = (new \ReflectionClass($event))->getShortName();
+            });
+        }
+
+        $this->handle(self::event('GET', '/usage'));
+
+        self::assertSame(['RequestReceived', 'RequestHandled', 'RequestTerminated'], $events);
+    }
+
+    public function test_the_request_ids_are_in_the_log_context_after_octane_flushed_it(): void
+    {
+        $log = $this->test->app->make('log');
+        self::assertInstanceOf(\Illuminate\Log\LogManager::class, $log);
+        $seen = null;
+        $this->test->app->make('events')->listen(\Laravel\Octane\Events\RequestHandled::class, static function () use ($log, &$seen): void {
+            $seen = $log->sharedContext();
+        });
+
+        $this->loop->handle(self::event('GET', '/usage'), 'req-42', '1-5759e988-bd862e3fe1be46a994272793');
+
+        self::assertSame(['requestId' => 'req-42', 'traceId' => '1-5759e988-bd862e3fe1be46a994272793'], $seen);
     }
 
     public function test_an_empty_file_input_is_no_upload(): void
