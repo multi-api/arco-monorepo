@@ -103,4 +103,83 @@ final class SecretsTest extends TestCase
         self::assertSame(['SecretIdList' => ['678']], $this->calls[1]['body']);
         self::assertSame(['A' => 'from-ssm', 'B' => 'from-sm'], $result['resolved']);
     }
+
+    private const THROTTLE = ['status' => 400, 'body' => '{"__type":"ThrottlingException"}'];
+    private const OK = ['status' => 200, 'body' => '{"Parameters":[{"Name":"/a","Value":"v"}]}'];
+
+    /**
+     * @param list<array{status: int, body: string}> $responses
+     * @param list<int> $sleeps milliseconds
+     */
+    private function throttled(array $responses, array &$sleeps, int &$calls): Secrets
+    {
+        return new Secrets(
+            'us-east-1',
+            function () use (&$responses, &$calls): array {
+                $calls++;
+                return array_shift($responses) ?? ['status' => 200, 'body' => '{}'];
+            },
+            function (int $milliseconds) use (&$sleeps): void {
+                $sleeps[] = $milliseconds;
+            },
+        );
+    }
+
+    public function test_retries_get_parameters_on_throttling_exception_then_succeeds(): void
+    {
+        $sleeps = [];
+        $calls = 0;
+        $result = $this->throttled([self::THROTTLE, self::THROTTLE, self::OK], $sleeps, $calls)
+            ->resolve([...self::CREDENTIALS, 'A' => 'arco-ssm:/a']);
+
+        self::assertSame(['A' => 'v'], $result['resolved']);
+        self::assertSame(3, $calls);
+        self::assertCount(2, $sleeps);
+        foreach ($sleeps as $milliseconds) {
+            self::assertGreaterThanOrEqual(0, $milliseconds);
+            self::assertLessThanOrEqual(1000, $milliseconds);
+        }
+    }
+
+    public function test_retries_on_429_and_5xx(): void
+    {
+        $sleeps = [];
+        $calls = 0;
+        $result = $this->throttled([['status' => 429, 'body' => ''], ['status' => 503, 'body' => ''], self::OK], $sleeps, $calls)
+            ->resolve([...self::CREDENTIALS, 'A' => 'arco-ssm:/a']);
+
+        self::assertSame(['A' => 'v'], $result['resolved']);
+        self::assertSame(3, $calls);
+    }
+
+    public function test_does_not_retry_parameter_not_found_or_access_denied(): void
+    {
+        foreach (['ParameterNotFound', 'AccessDeniedException'] as $type) {
+            $sleeps = [];
+            $calls = 0;
+            try {
+                $this->throttled([['status' => 400, 'body' => '{"__type":"' . $type . '"}'], self::OK], $sleeps, $calls)
+                    ->resolve([...self::CREDENTIALS, 'A' => 'arco-ssm:/a']);
+                self::fail('Expected an exception.');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('HTTP 400', $e->getMessage());
+            }
+            self::assertSame(1, $calls);
+            self::assertSame([], $sleeps);
+        }
+    }
+
+    public function test_gives_up_after_4_tries(): void
+    {
+        $sleeps = [];
+        $calls = 0;
+        try {
+            $this->throttled([self::THROTTLE, self::THROTTLE, self::THROTTLE, self::THROTTLE, self::OK], $sleeps, $calls)
+                ->resolve([...self::CREDENTIALS, 'A' => 'arco-ssm:/a']);
+            self::fail('Expected an exception.');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('ThrottlingException', $e->getMessage());
+        }
+        self::assertSame(4, $calls);
+    }
 }
