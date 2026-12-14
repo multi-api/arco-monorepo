@@ -5,7 +5,7 @@
 ## Running it
 
 ```sh
-composer test:e2e                      # the whole suite (about 3-4 minutes once images are cached)
+composer test:e2e                      # the whole suite (about 3 minutes once images are cached)
 composer test:e2e -- --filter test_up  # extra PHPUnit arguments pass through
 ```
 
@@ -52,7 +52,7 @@ The example app is copied without `vendor/` to `build/tmp/integration/e2e-app-<r
 | `test_arco_command` | `arco command --env=floci 'about --only=environment'` exits 0 and shows `production` |
 | `test_logs` | `arco logs --env=floci --since=10m` exits 0 and prints events |
 | `test_permissions_boundary` | the environment's `permissionsBoundary('arn:aws:iam::aws:policy/PowerUserAccess')` is on the execution role (`iam:GetRole`) and in `arco info --json` (`permissions_boundary`); `test_deploy_json` also checks it in the `deploy.step_role` params. The real-AWS run sets the same AWS-managed boundary and runs the same check |
-| `test_deploy_with_layer_and_no_arco_php` | a copy of the example without `arco.php` deploys from a config layer alone (`--config-layer`, no `--env`: app `arco-e2e-layer`, one queue `emails`, variables); `arco info --resources --json` gives the queue and its worker function source `cloud` with the layer's options, lists the marker variable by name with source `cloud`, and has the queue in `config`; `arco remove` with the layer cleans up; the marker's value is in none of the deploy, info and remove outputs (stdout and stderr) |
+| `test_deploy_with_layer_and_no_arco_php` | (its deploy, like `test_event_web_mode`'s, starts in `setUpBeforeClass` next to `arco deploy --json`, once the first deploy made the code bucket; the check awaits it, and `tearDownAfterClass` awaits and removes one whose check did not run) a copy of the example without `arco.php` deploys from a config layer alone (`--config-layer`, no `--env`: app `arco-e2e-layer`, one queue `emails`, variables); `arco info --resources --json` gives the queue and its worker function source `cloud` with the layer's options, lists the marker variable by name with source `cloud`, and has the queue in `config`; `arco remove` with the layer cleans up; the marker's value is in none of the deploy, info and remove outputs (stdout and stderr) |
 | `test_event_web_mode` | environment `floci-event` (`->web('event', warm: 5)`, no domain, its own copy of the example) deployed with `--json`: the steps show the web function deployed, its pre-check passed (the deploy reaches `deploy.step_traffic`) and the HTTP API made (`deploy.step_web_gateway {url}`); the published version, invoked directly with API Gateway 2.0 events, answers `/.arco-http-check` with 404 + `x-arco-http: not-served` and `/up` with 200, and `{"arco":"warm"}` with `{"arco":"warm"}`; when the deploy passes, `GET <api url>/up` is 200, the result and `arco info --json` have `web.mode` `event`; `arco remove` leaves no `arco-example-floci-event-web` function, no API `arco-example-floci-event` and no rule `arco-arco-example-floci-event-web-warm`. Skipped today as a known Floci gap (below) once all of that but the API URL is checked |
 
 ## Known Floci gaps
