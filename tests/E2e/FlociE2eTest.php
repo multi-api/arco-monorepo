@@ -50,6 +50,11 @@ final class FlociE2eTest extends TestCase
     private const DOMAIN = 'app.arco-e2e.test';
     private const LAYER_APP = 'arco-e2e-layer';
     private const EVENT_ENV = 'floci-event';
+    /**
+     * The redeploy, layer and event deploys run as Arco Cloud runs them: zips deflated at level 1 and no wait for the
+     * cold start (about 10-15 s less each on the 4 vCPU runner). The first deploy keeps the plain CLI path.
+     */
+    private const AS_CLOUD = ['ARCO_DEFER_COLD_START' => '1'];
 
     /**
      * @param list<string> $args what selects the app and environment (`arco remove` and `info` take them too)
@@ -57,7 +62,7 @@ final class FlociE2eTest extends TestCase
      */
     private static function start(string $name, array $args, array $extra, string $dir): void
     {
-        $env = static::processEnv();
+        $env = [...static::processEnv(), ...self::AS_CLOUD];
         $process = new Process([PHP_BINARY, dirname(__DIR__, 2) . '/packages/arco/bin/arco', 'deploy', '--yes', ...$args, ...$extra], $dir, $env === [] ? null : $env, null, 1800);
         $process->start();
         self::$parallel[$name] = ['process' => $process, 'began' => microtime(true), 'dir' => $dir, 'args' => $args];
@@ -129,7 +134,7 @@ final class FlociE2eTest extends TestCase
         self::startEventDeploy();
 
         // A redeploy streaming NDJSON: test_deploy_json checks the stream; every later check runs on it.
-        self::$jsonDeploy = self::deploy(json: true);
+        self::$jsonDeploy = self::deploy(json: true, env: self::AS_CLOUD);
         if (! self::$jsonDeploy->isSuccessful()) {
             self::fail("[deploy --json] arco deploy --json failed (exit " . self::$jsonDeploy->getExitCode() . "):\n"
                 . self::tail(self::$jsonDeploy->getOutput(), 40) . "\n" . self::tail(self::$jsonDeploy->getErrorOutput(), 40));
