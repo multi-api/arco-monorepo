@@ -557,6 +557,7 @@ return [
     'deploy.public_policy_denied' => 'The bucket policy for the public prefixes of bucket {bucket} was refused ({reason}). Either the profile lacks s3:PutBucketPolicy, or the account\'s S3 Block Public Access setting BlockPublicPolicy refuses public bucket policies. CloudFormation rolled the change back. Allow s3:PutBucketPolicy or turn that setting off in the S3 console, then deploy again; or remove the public prefixes with "arco storage:public <name> <prefix> --remove".',
     'remove.storage_kept' => 'The bucket {bucket} was kept in AWS: {objects}',
     'remove.cdn_keys' => 'Deleted the storage CDN signing keys (key group {group}, parameter {parameter})',
+    'remove.cdn_keys_failed' => 'The storage CDN key clean-up could not run ({error}); a key left by an earlier cdn deploy is named by the check for leftovers',
     'remove.table_kept' => 'The table {table} was kept in AWS with its items (about {items}). Export any items you need, then delete it in the DynamoDB console when it is no longer needed.',
     'deploy.scheduler_unreadable' => 'The scheduler rule {rule} could not be checked ({error}): if it exists, it keeps running schedule:run on {function}. Allow events:DescribeRule, events:RemoveTargets and events:DeleteRule in the profile and deploy again, or delete the rule in the EventBridge console.',
     'init.ask_migrate' => 'This app uses a {connection} database. Run "migrate --force" on every deploy, before traffic moves?',

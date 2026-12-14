@@ -1380,10 +1380,17 @@ final class AwsDeployer implements Deployer
     {
         try {
             $this->cdnKeys()->remove($config, $step);
-        } catch (AwsException $e) {
-            if (! self::isAccessDenied($e)) {
+        } catch (\Throwable $e) {
+            if ($e instanceof AwsException && self::isAccessDenied($e)) {
+                return;
+            }
+            if ($config->cdnStorage() !== []) {
                 throw $e;
             }
+            // Without cdn this is only a look for a leftover: it never fails the remove of an app that may never have
+            // used it (throttling, a foreign group, an emulator without key groups). A real leftover parameter is
+            // still named by the leftovers check.
+            $step('remove.cdn_keys_failed', ['error' => self::errorText($e)]);
         }
     }
 

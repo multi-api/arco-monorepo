@@ -468,6 +468,39 @@ final class StorageCdnDeployTest extends TestCase
         self::assertLessThan(self::at($aws, 'DeleteParameter'), self::at($aws, 'DeleteWebFunction'), 'after every function');
     }
 
+    public function test_without_cdn_a_failed_key_cleanup_warns_and_remove_goes_on(): void
+    {
+        $aws = self::aws();
+        self::existingWebFunction($aws);
+        $aws->failures['ListKeyGroups'] = AwsMocks::error(\Aws\CloudFront\Exception\CloudFrontException::class, 'ListKeyGroups', 'Throttling', 400);
+
+        (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->remove(self::functionConfig(cdn: false, domain: false), $this->step());
+
+        $failed = array_values(array_filter($this->steps, static fn (array $step): bool => $step[0] === 'remove.cdn_keys_failed'));
+        self::assertCount(1, $failed);
+        self::assertArrayHasKey('error', $failed[0][1]);
+        self::assertContains('remove.cdn_keys_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_with_cdn_a_failed_key_cleanup_stops_remove(): void
+    {
+        $aws = self::aws();
+        self::keys($aws);
+        self::existingWebFunction($aws);
+        self::domainStack($aws);
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        // The pre-check reads the group fine; the cleanup after the functions is throttled.
+        $aws->failures['DeleteParameter'] = AwsMocks::error(\Aws\Ssm\Exception\SsmException::class, 'DeleteParameter', 'ThrottlingException', 400);
+
+        try {
+            $deployer->remove(self::functionConfig(), $this->step());
+            self::fail('expected the cleanup error');
+        } catch (\Aws\Ssm\Exception\SsmException $e) {
+            self::assertSame('ThrottlingException', $e->getAwsErrorCode());
+        }
+        self::assertNotContains('remove.cdn_keys_failed', array_column($this->steps, 0));
+    }
+
     // --- harness --------------------------------------------------------------------------------------------
 
     private static function aws(): FakeEventAws
