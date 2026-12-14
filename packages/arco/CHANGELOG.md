@@ -3,7 +3,11 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.32.0
+
+Released 2026-12-14. Public suffix list refreshed (`VERSION: 2026-12-12_19-33-27_UTC`). Upgrade `multiapi/arco-laravel`
+to `^0.32` too: `SES_REGION` is in it, and `arco init` and the deploy check now ask for `^0.32`. The real-AWS
+end-to-end run was not done for this release; e2e on Floci runs in CI.
 
 - **Added:** in `info --resources --json`, event web mode's function (`<app>-<env>-web`) carries the `source` of
   `web()` (`arco.php`, `cloud` or `default`) and its options `{mode, memory, warm, requestsPerProcess}`; it was always

@@ -3,7 +3,7 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.32.0
 
 - **Added:** the `SES_REGION` variable sets `services.ses.region` on Lambda. Laravel's stock config takes the SES region
   from `AWS_DEFAULT_REGION`, which Lambda sets to the function's region; in a region without SES (`sa-west-1`) set
