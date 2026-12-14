@@ -216,7 +216,7 @@ ENV);
 
         $tester->assertCommandIsSuccessful();
         $php = (string) file_get_contents("$project->dir/arco.php");
-        self::assertStringContainsString("    ->region('sa-west-1')\n    ->web('event')\n", $php);
+        self::assertStringContainsString("    ->region('sa-west-1')\n    ->web('event', api: 'rest')\n", $php);
         $config = ConfigResolver::resolve((new ConfigLoader())->load("$project->dir/arco.php"), 'production');
         self::assertSame('sa-west-1', $config->region);
         self::assertTrue($config->web->isEvent());

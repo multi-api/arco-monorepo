@@ -321,7 +321,7 @@ final class AwsDeployer implements Deployer
     /** The HTTP API in ownership messages: it has the name the Web Function of function mode has. */
     private static function apiResource(AppConfig $config): string
     {
-        return $config->functionName() . ' (HTTP API)';
+        return $config->functionName() . ($config->web->isRest() ? ' (REST API)' : ' (HTTP API)');
     }
 
     /**
@@ -1081,6 +1081,7 @@ final class AwsDeployer implements Deployer
         $step('deploy.step_traffic', ['revision' => $prepared->revisionId]);
         $functions->function()->point($name, $prepared->revisionId);
         try {
+            $this->removeOtherWebApi($config, $step);
             $api = $this->webGateway($config)->ensure($config, $this->webAliasArn($config), self::tags($config));
             if ($api['created']) {
                 // rollback() deletes it when this first deploy fails its verification.
@@ -1102,7 +1103,7 @@ final class AwsDeployer implements Deployer
         }
 
         return new DeployResult(
-            (string) parse_url($url, PHP_URL_HOST),
+            self::webAddress($url),
             $prepared->revisionId,
             $prepared->previousRevisionId,
             $prepared->bucket,
@@ -3130,7 +3131,7 @@ final class AwsDeployer implements Deployer
             }
             try {
                 $url = $this->webUrl($config);
-                $domain = $url === null ? null : (string) parse_url($url, PHP_URL_HOST);
+                $domain = $url === null ? null : self::webAddress($url);
             } catch (AwsException) {
                 // Unknown without apigateway:GET; the rest of the status still shows.
             }
@@ -3681,9 +3682,47 @@ final class AwsDeployer implements Deployer
         return new EventWebFunction($this->aws->lambda(), $this->sleeper);
     }
 
-    private function webGateway(AppConfig $config): WebGateway
+    /**
+     * web(api: 'rest') on an environment that had the HTTP API: that API, when Arco made it for this environment, goes
+     * before the REST API is made (both use the same invoke statement on the alias, which ensure() adds again). Only
+     * in that direction, so a deploy with the default HTTP API makes no extra call; going back to 'http' leaves the
+     * REST API to delete by hand (docs: event web mode).
+     *
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function removeOtherWebApi(AppConfig $config, callable $step): void
     {
-        return new WebGateway($this->aws->apiGatewayV2(), $this->aws->lambda(), (string) $config->region, $this->aws->accountId());
+        $region = (string) $config->region;
+        if (! $config->web->isRest() || ! Arco::hasHttpApis($region)) {
+            return;
+        }
+        $http = new WebGateway($this->aws->apiGatewayV2(), $this->aws->lambda(), $region, $this->aws->accountId());
+        $found = $http->find($config);
+        if ($found === null || ! Ownership::tagged($found['tags'], $config)) {
+            return;
+        }
+        $step('deploy.web_api_switched', ['from' => 'HTTP', 'to' => 'REST']);
+        $http->delete($config);
+    }
+
+    /**
+     * Event web mode's URL as DeployResult and AppStatus keep it (scheme left out): the host, plus a REST API's stage
+     * path (`<id>.execute-api.<region>.amazonaws.com/live`), so url() and the /up check include the stage.
+     */
+    private static function webAddress(string $url): string
+    {
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        $path = rtrim((string) parse_url($url, PHP_URL_PATH), '/');
+        return $host . $path;
+    }
+
+    private function webGateway(AppConfig $config): WebFrontDoor
+    {
+        $region = (string) $config->region;
+        if ($config->web->isRest()) {
+            return new RestWebGateway($this->aws->apiGateway(), $this->aws->lambda(), $region, $this->aws->accountId());
+        }
+        return new WebGateway($this->aws->apiGatewayV2(), $this->aws->lambda(), $region, $this->aws->accountId());
     }
 
     private function warmRule(): WarmRule

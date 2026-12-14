@@ -242,7 +242,7 @@ final class DeployJsonTest extends TestCase
         $tester = $this->tester($this->existing());
         $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true], ['interactive' => false]);
         self::assertSame(0, $tester->getStatusCode());
-        self::assertStringContainsString('Event web mode: requests reach the web function through the HTTP API https://a1b2c3.execute-api.us-east-1.amazonaws.com', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+        self::assertStringContainsString('Event web mode: requests reach the web function through API Gateway https://a1b2c3.execute-api.us-east-1.amazonaws.com', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
     }
 
     public function test_a_via_domain_http_entry_says_so(): void
