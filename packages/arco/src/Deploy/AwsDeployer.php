@@ -1102,7 +1102,7 @@ final class AwsDeployer implements Deployer
         }
 
         return new DeployResult(
-            (string) parse_url($url, PHP_URL_HOST),
+            self::authority($url),
             $prepared->revisionId,
             $prepared->previousRevisionId,
             $prepared->bucket,
@@ -1903,6 +1903,18 @@ final class AwsDeployer implements Deployer
         }
         [$origins, $routes] = DomainStack::httpOrigins($config, $urls, $included);
         return [$origins, $routes, $included];
+    }
+
+    /**
+     * The host of $url with its port when it has one: the HTTP API endpoint as DeployResult::url() and
+     * `arco info` rebuild it. AWS hands out https://<id>.execute-api.<region>.amazonaws.com (no port); an
+     * emulator may hand out http://<id>.execute-api.<region>.localhost:4566, which must keep its port.
+     */
+    private static function authority(string $url): string
+    {
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        $port = parse_url($url, PHP_URL_PORT);
+        return is_int($port) ? "$host:$port" : $host;
     }
 
     private static function errorText(\Throwable $e): string
@@ -3130,7 +3142,7 @@ final class AwsDeployer implements Deployer
             }
             try {
                 $url = $this->webUrl($config);
-                $domain = $url === null ? null : (string) parse_url($url, PHP_URL_HOST);
+                $domain = $url === null ? null : self::authority($url);
             } catch (AwsException) {
                 // Unknown without apigateway:GET; the rest of the status still shows.
             }

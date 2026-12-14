@@ -71,6 +71,9 @@ final class FakeEventAws
     /** Web Function ARNs as AWS writes them (web-function/<name>), which CloudFrontAccess checks; this fake's default is web-function:<name> */
     public bool $slashWebArns = false;
 
+    /** the ApiEndpoint the fake API Gateway hands out (sprintf with the API id and the region); an emulator's has a port */
+    public string $apiEndpointFormat = 'https://%s.execute-api.%s.amazonaws.com';
+
     /** the deploy region; sa-west-1 has no Lambda Web Functions */
     public string $region = 'us-east-1';
 
@@ -394,13 +397,13 @@ final class FakeEventAws
             case 'GetApis':
                 $items = [];
                 foreach ($this->apis as $name => $api) {
-                    $items[] = ['Name' => $name, 'ApiId' => $api['id'], 'ApiEndpoint' => "https://{$api['id']}.execute-api.{$this->region}.amazonaws.com", 'Tags' => $api['tags']];
+                    $items[] = ['Name' => $name, 'ApiId' => $api['id'], 'ApiEndpoint' => sprintf($this->apiEndpointFormat, $api['id'], $this->region), 'Tags' => $api['tags']];
                 }
                 return new Result(['Items' => $items]);
             case 'CreateApi':
                 $id = 'api' . (count($this->apis) + 1);
                 $this->apis[(string) $params['Name']] = ['id' => $id, 'tags' => is_array($params['Tags'] ?? null) ? $params['Tags'] : []];
-                return new Result(['ApiId' => $id, 'ApiEndpoint' => "https://$id.execute-api.{$this->region}.amazonaws.com"]);
+                return new Result(['ApiId' => $id, 'ApiEndpoint' => sprintf($this->apiEndpointFormat, $id, $this->region)]);
             case 'GetIntegrations':
             case 'GetRoutes':
                 return new Result(['Items' => []]);

@@ -3,6 +3,13 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Fixed:** in event web mode the deploy dropped the port of the HTTP API's endpoint: an emulator that hands out
+  `http://<id>.execute-api.<region>.localhost:4566` was verified on port 80 (`deploy.verify_failed`, `Failed to connect`),
+  and the deploy result's `url` and `arco info` showed the endpoint without its port. The port is kept now. AWS's
+  `https://<id>.execute-api.<region>.amazonaws.com` has none, so nothing changes there.
+
 ## 0.34.1
 
 Released 2026-12-14. Public suffix list downloaded again, unchanged (`VERSION: 2026-12-12_19-33-27_UTC`). Fixes the first

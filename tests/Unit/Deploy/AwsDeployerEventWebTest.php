@@ -245,6 +245,21 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertSame(['mode' => 'event', 'function' => self::WEB, 'url' => 'https://api1.execute-api.sa-west-1.amazonaws.com'], $result->web);
     }
 
+    /** An emulator's ApiEndpoint has a port (http://<id>.execute-api.<region>.localhost:4566): the result, which verification calls, keeps it. */
+    public function test_event_deploy_keeps_the_port_of_the_api_endpoint(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->apiEndpointFormat = 'http://%s.execute-api.%s.localhost:4566';
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config();
+
+        $prepared = $this->prepare($deployer, $config);
+        $result = $deployer->release($config, $prepared, $this->step());
+
+        self::assertSame('api1.execute-api.us-east-1.localhost:4566', $result->domainName);
+        self::assertSame(['mode' => 'event', 'function' => self::WEB, 'url' => 'http://api1.execute-api.us-east-1.localhost:4566'], $result->web);
+    }
+
     public function test_event_next_deploy_keeps_the_api_and_reports_the_previous_version(): void
     {
         $aws = new FakeEventAws();
