@@ -644,8 +644,11 @@ final class AwsDeployer implements Deployer
         $references = SecretResolver::references($variables);
         // cdn turned off: the earlier version (the rollback target, an alias this deploy may not move) still reads
         // ARCO_CDN_KEY at cold start. The grant stays while the parameter does; prune() deletes it once nothing uses it.
-        $cdnKeyLeft = $config->cdnStorage() === [] && $this->cdnParameterLeft($config);
-        if ($cdnKeyLeft) {
+        // Unknown (the lookup failed): keep the grant, which exposes nothing if the parameter is gone, and leave the
+        // deletion to a deploy that knows.
+        $cdnKey = $config->cdnStorage() === [] ? $this->cdnParameterLeft($config) : false;
+        $cdnKeyLeft = $cdnKey === true;
+        if ($cdnKey !== false) {
             $references['ARCO_CDN_KEY'] = SecretReference::parse('arco-ssm:' . StorageCdnKeys::parameterName($config));
         }
         $roleCreated = false;
@@ -2093,16 +2096,19 @@ final class AwsDeployer implements Deployer
         return DomainStack::storageOrigins($config, $group);
     }
 
-    /** Whether the storage CDN key's parameter is there; a profile without ssm:DescribeParameters never made one. */
-    private function cdnParameterLeft(AppConfig $config): bool
+    /**
+     * Whether the storage CDN key's parameter is there: false when it is not, or when the profile lacks
+     * ssm:DescribeParameters (it never made one); null when the lookup failed otherwise (throttling, a 5xx, the
+     * network), which must not fail the deploy of an app that may never have used cdn.
+     */
+    private function cdnParameterLeft(AppConfig $config): ?bool
     {
         try {
             return $this->cdnKeys()->parameterExists($config);
         } catch (AwsException $e) {
-            if (self::isAccessDenied($e)) {
-                return false;
-            }
-            throw $e;
+            return self::isAccessDenied($e) ? false : null;
+        } catch (\Throwable) {
+            return null;
         }
     }
 

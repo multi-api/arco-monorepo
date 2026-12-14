@@ -310,6 +310,26 @@ final class StorageCdnDeployTest extends TestCase
         self::assertSame([], $aws->parameters);
     }
 
+    public function test_a_failed_cdn_key_lookup_keeps_the_grant_and_lets_the_deploy_go_on(): void
+    {
+        // Throttling after the retries, an SSM 5xx: an app that never used cdn still deploys.
+        $aws = self::aws();
+        $aws->failures['DescribeParameters'] = AwsMocks::error(\Aws\Ssm\Exception\SsmException::class, 'DescribeParameters', 'ThrottlingException', 400);
+        $config = self::functionConfig(cdn: false, web: 'event');
+
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $deployer->checkOwnership($config, $this->step());
+        $prepared = $deployer->prepare($config, $this->package(), $this->console(), DeployPipeline::variables($config, new PlainPhpPreset()), $this->step());
+
+        self::assertSame(['arn:aws:ssm:us-east-1:111111111111:parameter' . self::PARAMETER], self::parameterGrant($aws), 'unknown: the grant stays, a grant on a missing parameter exposes nothing');
+        self::assertFalse($prepared->cdnKeyLeft, 'prune waits for a deploy that knows');
+        self::assertSame([], array_values(array_filter($this->steps, fn (array $step): bool => str_starts_with($step[0], 'deploy.cdn_'))));
+
+        $calls = count($aws->calls);
+        $deployer->prune(self::functionConfig(cdn: false, domain: false, web: 'event'), $prepared, $this->step());
+        self::assertSame([], array_values(array_intersect(['ListKeyGroups', 'DescribeParameters', 'DeleteKeyGroup', 'DeleteParameter'], array_slice($aws->calls, $calls))));
+    }
+
     public function test_turn_off_keeps_keys_while_an_alias_is_behind(): void
     {
         $aws = self::aws();
