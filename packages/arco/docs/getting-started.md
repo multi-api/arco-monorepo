@@ -289,7 +289,9 @@ Cold start: <n> ms
 ```
 
 The cold start is the init duration of the new revision's first instance, read from Lambda's
-init report in CloudWatch Logs (in the streams named after the revision). Those events reach
+init report in CloudWatch Logs (in the streams named after the revision; in
+[event web mode](configuration.md#event-web-mode), the `Init Duration` of the version's first text `REPORT`
+line). Those events reach
 CloudWatch Logs up to about 40 seconds late, so the health check alone decides whether the deploy
 passed, and the cold start is read last, after the custom domains: Arco keeps looking for up to about
 60 seconds from the start of that lookup, however long the domains took (at most 40 CloudWatch Logs calls). If the report has not
@@ -738,8 +740,11 @@ Every line has `schema` (`1`) and `type`, one of:
   - `domains` lists the custom domains now serving the app; `cold_start_ms` is the verification request's
     cold start, or `null`.
   - `cold_start_deferred` is `null` unless the deploy ran with `ARCO_DEFER_COLD_START=1` (see below) and
-    succeeded: then it is `{"log_group": ..., "since_ms": ..., "stream_prefixes": [...]}`, where to read the
-    cold start later, and `cold_start_ms` is `null`.
+    succeeded: then it is `{"log_group": ..., "since_ms": ..., "stream_prefixes": [...], "filter_pattern": ...}`,
+    where to read the cold start later, and `cold_start_ms` is `null`. `filter_pattern` is the CloudWatch Logs
+    filter that finds the init: `{ $.type = "platform.initReport" }` (JSON) for a Web Function, or
+    `"REPORT RequestId" "Init Duration"` in event web mode, whose text `REPORT` line carries
+    `Init Duration: N ms`.
   - `error` is `null` on success, otherwise `{"key": ..., "message": ...}`.
   - For `remove`, `revision`, `url`, `cold_start_ms` and `cold_start_deferred` are always `null`, `domains` is
     `[]` and `rolled_back` is `false`.

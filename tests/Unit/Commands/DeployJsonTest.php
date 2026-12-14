@@ -389,7 +389,7 @@ final class DeployJsonTest extends TestCase
         $result = self::last($lines);
         self::assertSame('deployed', $result['outcome']);
         self::assertNull($result['cold_start_ms']);
-        self::assertSame(['log_group', 'since_ms', 'stream_prefixes'], array_keys($result['cold_start_deferred']));
+        self::assertSame(['log_group', 'since_ms', 'stream_prefixes', 'filter_pattern'], array_keys($result['cold_start_deferred']));
         self::assertSame('/aws/lambda/web/shop-production', $result['cold_start_deferred']['log_group']);
         self::assertSame(['shop-production[rev-2]'], $result['cold_start_deferred']['stream_prefixes']);
     }

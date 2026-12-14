@@ -255,7 +255,9 @@ would otherwise give.
     Human text, a failing deploy command's output and PHP warnings go to stderr.
   - `ARCO_DEFER_COLD_START=1` in the shell running `arco deploy` skips the up to 60 s wait for the cold start at
     the end of the deploy: `cold_start_ms` is then `null` and a successful result has `cold_start_deferred`
-    (`{"log_group", "since_ms", "stream_prefixes"}`) saying where to read it later. Otherwise it is `null`.
+    (`{"log_group", "since_ms", "stream_prefixes", "filter_pattern"}`) saying where to read it later: in event web
+    mode the pattern finds the text `REPORT … Init Duration: N ms` line, otherwise the JSON `platform.initReport`.
+    Otherwise it is `null`.
   - `refused` means nothing changed in AWS: fix the cause and run again. `failed` means AWS may have changed: read
     `rolled_back` and check the state (`arco info`) before retrying.
   - A non-zero exit **without** a `result` line is a CLI usage error (unknown option, missing value); stderr says

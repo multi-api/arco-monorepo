@@ -1818,6 +1818,11 @@ A deploy in event mode keeps the usual order, with the function's version in pla
 7. Then, as usual: console alias, scheduler, workers, HTTP functions and the domain stack (origin = the API, plus the
    bucket policy), the clean-up of a [mode switch](#switching-web-modes), the warm-up rule, and the clean-up of old
    function versions (the new and the previous one are kept) and old static files.
+8. **Cold start**: the init duration of the version's first instance (usually the one step 3 started), read from the
+   function's log group `/aws/lambda/<app>-<env>-web`: the earliest `REPORT … Init Duration: N ms` line in the
+   version's streams (`<YYYY/MM/DD>/[<version>]…`). The function logs Lambda's plain-text format, so the filter is the
+   text pattern `"REPORT RequestId" "Init Duration"`. As in function mode the lookup runs last and gives up after
+   about 60 seconds (`Cold start: not available yet`); it never fails the deploy.
 
 There is no `arco rollback` command: rolling back is the automatic step of a failed verification. `arco deploy` prints
 the API URL (`deploy.success_web_event`, `{url}`); with `domain()` that URL answers only through CloudFront.
