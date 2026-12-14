@@ -1103,7 +1103,7 @@ final class AwsDeployer implements Deployer
         }
 
         return new DeployResult(
-            (string) parse_url($url, PHP_URL_HOST),
+            self::webAddress($url),
             $prepared->revisionId,
             $prepared->previousRevisionId,
             $prepared->bucket,
@@ -3131,7 +3131,7 @@ final class AwsDeployer implements Deployer
             }
             try {
                 $url = $this->webUrl($config);
-                $domain = $url === null ? null : (string) parse_url($url, PHP_URL_HOST);
+                $domain = $url === null ? null : self::webAddress($url);
             } catch (AwsException) {
                 // Unknown without apigateway:GET; the rest of the status still shows.
             }
@@ -3703,6 +3703,17 @@ final class AwsDeployer implements Deployer
         }
         $step('deploy.web_api_switched', ['from' => 'HTTP', 'to' => 'REST']);
         $http->delete($config);
+    }
+
+    /**
+     * Event web mode's URL as DeployResult and AppStatus keep it (scheme left out): the host, plus a REST API's stage
+     * path (`<id>.execute-api.<region>.amazonaws.com/live`), so url() and the /up check include the stage.
+     */
+    private static function webAddress(string $url): string
+    {
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        $path = rtrim((string) parse_url($url, PHP_URL_PATH), '/');
+        return $host . $path;
     }
 
     private function webGateway(AppConfig $config): WebFrontDoor
