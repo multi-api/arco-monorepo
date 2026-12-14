@@ -3,7 +3,14 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.35.0
+
+Released 2026-12-14. Public suffix list downloaded again, unchanged (`VERSION: 2026-12-12_19-33-27_UTC`). Event web mode
+can run behind an API Gateway REST API, which `sa-west-1` needs, with or without `domain()`. `multiapi/arco-laravel`
+0.35.0 serves its payload 1.0 events and is required with it; `multiapi/arco-secrets` has no changes of its own and
+follows as 0.35.0. Checked on real AWS in `sa-west-1` with an example app without a domain (deploy, `/up`, links with
+`/live`, `arco remove`); `domain()` with the REST API is covered by unit tests only. The real-AWS end-to-end suite was
+not run for this release; e2e on Floci runs in CI. No runtime rebuild.
 
 - **Added:** `web('event', api: 'rest')` puts an API Gateway **REST API** in front of event web mode's function instead
   of the HTTP API (`api: 'http'`, still the default). `sa-west-1` needs it: the region has no HTTP APIs (`CreateApi`
