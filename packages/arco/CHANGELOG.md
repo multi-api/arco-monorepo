@@ -3,7 +3,12 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.35.1
+
+Released 2026-12-14. Public suffix list downloaded again, unchanged (`VERSION: 2026-12-12_19-33-27_UTC`). Faster
+`public/` upload in event web mode and a 60-minute wait for stacks and distributions; nothing else changed.
+`multiapi/arco-laravel` and `multiapi/arco-secrets` have no changes of their own and follow as 0.35.1. The real-AWS
+end-to-end suite was not run for this release; e2e on Floci runs in CI. No runtime rebuild.
 
 - **Changed:** event web mode uploads `public/` to the assets bucket faster: one `ListObjectsV2` (a page per 1000
   objects) gives every ETag instead of a `HeadObject` per file, and the changed files go up 24 at a time instead of one
