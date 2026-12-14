@@ -66,7 +66,7 @@ final class AssetsBucketTest extends TestCase
                         }
                         return Create::promiseFor(new Result(['Body' => \GuzzleHttp\Psr7\Utils::streamFor($objects[$key])]));
                     case 'ListObjectsV2':
-                        return Create::promiseFor(new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k], array_keys($objects)), 'IsTruncated' => false]));
+                        return Create::promiseFor(new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k, 'ETag' => '"' . md5($objects[$k]) . '"'], array_map('strval', array_keys($objects))), 'IsTruncated' => false]));
                     case 'DeleteObjects':
                         foreach ($command['Delete']['Objects'] as $object) {
                             unset($objects[$object['Key']]);
@@ -137,6 +137,40 @@ final class AssetsBucketTest extends TestCase
         self::assertSame('public, max-age=300', $puts['a.bin']['CacheControl']);
         self::assertSame('application/octet-stream', $puts['a.bin']['ContentType']);
         self::assertSame('bucket-owner-full-control', $puts['build/x.js']['ACL']);
+    }
+
+    public function test_upload_compares_with_one_listing_and_no_head_per_file(): void
+    {
+        $files = [];
+        for ($i = 0; $i < 60; $i++) {
+            $files["app/public/build/f$i.js"] = "body $i";
+        }
+        $zip = self::zip($files + ['app/public/changed.css' => 'new']);
+        $objects = ['build/f0.js' => 'body 0', 'build/f1.js' => 'body 1', 'changed.css' => 'old'];
+        $log = [];
+
+        (new AssetsBucket(self::memory($objects, $log)))->upload('b', $zip);
+
+        self::assertSame(['ListObjectsV2'], array_values(array_filter($log, fn (string $l) => ! str_starts_with($l, 'PutObject'))), 'no HeadObject');
+        $puts = array_values(array_filter($log, fn (string $l) => str_starts_with($l, 'PutObject')));
+        self::assertCount(59, $puts, '58 new files and the changed one');
+        self::assertNotContains('PutObject:build/f0.js', $puts);
+        self::assertSame('new', $objects['changed.css']);
+        self::assertSame('body 59', $objects['build/f59.js']);
+    }
+
+    public function test_a_failed_put_fails_the_upload(): void
+    {
+        $zip = self::zip(['app/public/a.css' => 'a', 'app/public/b.css' => 'b']);
+        $s3 = new S3Client([
+            'region' => 'us-east-1', 'version' => 'latest', 'credentials' => false, 'validate' => false,
+            'handler' => fn (CommandInterface $command) => $command->getName() === 'PutObject' && $command['Key'] === 'b.css'
+                ? Create::rejectionFor(AwsMocks::error(S3Exception::class, 'PutObject', 'AccessDenied', 403))
+                : Create::promiseFor(new Result(['Contents' => []])),
+        ]);
+
+        $this->expectException(S3Exception::class);
+        (new AssetsBucket($s3))->upload('b', $zip);
     }
 
     public function test_prune_keeps_previous_deploy_files(): void

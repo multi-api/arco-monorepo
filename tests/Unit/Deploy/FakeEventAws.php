@@ -522,7 +522,7 @@ final class FakeEventAws
                 }
                 return new Result(['Body' => \GuzzleHttp\Psr7\Utils::streamFor($bucket['objects'][$key])]);
             case 'ListObjectsV2':
-                return new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
+                return new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k, 'ETag' => '"' . md5($bucket['objects'][$k]) . '"'], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
             case 'ListObjectVersions':
                 return new Result(['Versions' => array_map(fn (string $k) => ['Key' => $k, 'VersionId' => 'null'], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
             case 'DeleteObjects':
