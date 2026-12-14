@@ -202,6 +202,26 @@ final class ResourcesStackTest extends TestCase
         self::assertSame(['Value' => ['Fn::GetAtt' => ['StorageMedia', 'Arn']]], $template['Outputs']['StorageMediaArn']);
     }
 
+    public function test_cdn_adds_the_read_statement_to_the_stack_policy_only_when_the_arn_is_known(): void
+    {
+        $raw = App::make('shop')->region('us-east-1')->domain('shop.test')
+            ->storage('media', public: ['public/'], cdn: '/media')
+            ->storage('files', cdn: '/files')
+            ->environment('production', fn ($e) => $e->account('111111111111'))
+            ->toArray();
+        $config = ConfigResolver::resolve($raw, 'production');
+        $arn = 'arn:aws:cloudfront::111111111111:distribution/EABC';
+
+        $without = ResourcesStack::template($config)['Resources'];
+        self::assertSame(['ArcoPublicRead1'], array_column($without['StorageMediaPolicy']['Properties']['PolicyDocument']['Statement'], 'Sid'));
+        self::assertArrayNotHasKey('StorageFilesPolicy', $without, 'cdn without the ARN and without public prefixes has no policy');
+
+        $with = ResourcesStack::template($config, $arn)['Resources'];
+        self::assertSame(['ArcoPublicRead1', 'ArcoCdnRead'], array_column($with['StorageMediaPolicy']['Properties']['PolicyDocument']['Statement'], 'Sid'));
+        self::assertSame('StorageFiles', $with['StorageFilesPolicy']['DependsOn']);
+        self::assertSame(['ArcoCdnRead'], array_column($with['StorageFilesPolicy']['Properties']['PolicyDocument']['Statement'], 'Sid'));
+    }
+
     public function test_template_of_the_cache_and_failed_jobs_tables(): void
     {
         $template = ResourcesStack::template($this->storageConfig());

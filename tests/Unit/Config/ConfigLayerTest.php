@@ -76,6 +76,14 @@ final class ConfigLayerTest extends TestCase
         self::assertTrue($layer->entry['storage']['uploads']['adopt']);
     }
 
+    public function test_storage_cdn_takes_a_bool_or_a_path(): void
+    {
+        foreach ([true, false, '/x'] as $cdn) {
+            $layer = ConfigLayer::load($this->write($this->layer(['storage' => ['files' => ['cdn' => $cdn]]])));
+            self::assertSame($cdn, $layer->entry['storage']['files']['cdn']);
+        }
+    }
+
     public function test_name_and_region_are_optional(): void
     {
         $layer = ConfigLayer::load($this->write($this->layer()));
@@ -165,6 +173,7 @@ final class ConfigLayerTest extends TestCase
         $this->invalid($this->layer(['settings' => ['cache' => 'yes']]), '/environments/production/settings/cache');
         $this->invalid($this->layer(['settings' => ['vpc' => ['subnets' => 'a', 'securityGroups' => []]]]), '/environments/production/settings/vpc/subnets');
         $this->invalid($this->layer(['storage' => ['u' => ['expire' => ['a/' => 'x']]]]), '/environments/production/storage/u/expire/a~1');
+        $this->invalid($this->layer(['storage' => ['u' => ['cdn' => 1]]]), '/environments/production/storage/u/cdn');
         $this->invalid($this->layer(['permissions' => ['x']]), '/environments/production/permissions/0');
         $this->invalid($this->layer([], ['name' => 5]), '/name');
         $this->invalid($this->layer(['tables' => ['t' => ['ttl' => 1]]]), '/environments/production/tables/t/ttl');

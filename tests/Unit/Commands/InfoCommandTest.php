@@ -708,11 +708,34 @@ final class InfoCommandTest extends TestCase
         $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true);
         self::assertSame([
-            ['name' => 'uploads', 'bucket' => 'shop-production-uploads-111111111111', 'url' => 'https://shop-production-uploads-111111111111.s3.us-east-1.amazonaws.com', 'existing' => false, 'default' => true, 'defaultOverridden' => false, 'public' => ['public/']],
-            ['name' => 'legacy', 'bucket' => 'old-bucket', 'url' => 'https://old-bucket.s3.us-east-1.amazonaws.com', 'existing' => true, 'default' => false, 'defaultOverridden' => false, 'public' => []],
+            ['name' => 'uploads', 'bucket' => 'shop-production-uploads-111111111111', 'url' => 'https://shop-production-uploads-111111111111.s3.us-east-1.amazonaws.com', 'existing' => false, 'default' => true, 'defaultOverridden' => false, 'public' => ['public/'], 'cdn' => null],
+            ['name' => 'legacy', 'bucket' => 'old-bucket', 'url' => 'https://old-bucket.s3.us-east-1.amazonaws.com', 'existing' => true, 'default' => false, 'defaultOverridden' => false, 'public' => [], 'cdn' => null],
         ], $json['storage']);
         self::assertSame(['table' => 'shop-production-cache', 'existing' => false], $json['cache']);
         self::assertSame(['table' => 'shared-failed', 'existing' => true], $json['failedJobsTable']);
+        putenv('AWS_PROFILE');
+        $project->restore();
+    }
+
+    public function test_storage_cdn_shows_in_text_and_json(): void
+    {
+        $config = str_replace('->concurrency(48)', "->concurrency(48)->domain('a.example')->storage('files', cdn: '/files')->storage('plain')", ProjectFixture::standardConfig());
+        $project = new ProjectFixture($config);
+        putenv('AWS_PROFILE=p');
+        $status = new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1', account: '111111111111');
+        $tester = $project->tester(new InfoCommand(deployerFactory: fn () => new FakeDeployer(status: $status)));
+
+        $tester->execute(['--env' => 'production'], ['interactive' => false]);
+        self::assertStringContainsString('cdn: https://a.example/files (signed URLs)', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+
+        $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
+        $raw = $tester->getDisplay();
+        $json = json_decode($raw, true);
+        self::assertSame(['path' => '/files', 'url' => 'https://a.example/files'], $json['storage'][0]['cdn']);
+        self::assertArrayHasKey('cdn', $json['storage'][1]);
+        self::assertNull($json['storage'][1]['cdn']);
+        self::assertStringNotContainsString('cdn-key', $raw);
+        self::assertStringNotContainsString('PRIVATE KEY', $raw);
         putenv('AWS_PROFILE');
         $project->restore();
     }
@@ -743,7 +766,7 @@ final class InfoCommandTest extends TestCase
 
         $tester->execute(['--env' => 'production', '--json' => true], ['interactive' => false]);
         $json = json_decode($tester->getDisplay(), true);
-        self::assertSame([['name' => 'uploads', 'bucket' => null, 'url' => null, 'existing' => false, 'default' => true, 'defaultOverridden' => false, 'public' => []]], $json['storage']);
+        self::assertSame([['name' => 'uploads', 'bucket' => null, 'url' => null, 'existing' => false, 'default' => true, 'defaultOverridden' => false, 'public' => [], 'cdn' => null]], $json['storage']);
         self::assertNull($json['cache']);
         self::assertNull($json['failedJobsTable']);
         $project->restore();

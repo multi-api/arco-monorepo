@@ -746,4 +746,20 @@ final class ConfigResolverTest extends TestCase
 
         self::assertSame(['a', 'b-web'], ConfigResolver::resolve($raw, 'a')->declaredEnvironments);
     }
+
+    public function test_storage_cdn_normalizes_and_merges(): void
+    {
+        $storage = fn (callable $app, ?callable $env = null) => ConfigResolver::resolve(
+            $app(App::make('shop')->region('us-east-1'))->environment('production', $env)->toArray(),
+            'production',
+        )->storage[0]->cdn;
+
+        self::assertSame('/files', $storage(fn (App $a) => $a->storage('files', cdn: true)));
+        self::assertSame('/downloads', $storage(fn (App $a) => $a->storage('files', cdn: '/downloads')));
+        self::assertNull($storage(fn (App $a) => $a->storage('files')));
+        self::assertNull($storage(fn (App $a) => $a->storage('files', cdn: false)));
+        self::assertNull($storage(fn (App $a) => $a->storage('files', cdn: true), fn ($e) => $e->storage('files', cdn: false)));
+        self::assertSame('/x', $storage(fn (App $a) => $a->storage('files', cdn: true), fn ($e) => $e->storage('files', cdn: '/x')));
+        self::assertSame('/files', $storage(fn (App $a) => $a->storage('files', cdn: true), fn ($e) => $e->storage('files', expire: ['tmp/' => 1])));
+    }
 }

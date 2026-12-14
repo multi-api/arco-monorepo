@@ -23,6 +23,19 @@ final class StorageConfigTest extends TestCase
         self::assertSame([[], [], [], null, false], [$s->public, $s->expire, $s->cors, $s->existing, $s->default]);
     }
 
+    public function test_cdn_url_uses_the_first_domain_and_the_path(): void
+    {
+        $raw = App::make('shop')->region('us-east-1')->domain('shop.example.com')->domain('www.example.com')->storage('files', cdn: true)
+            ->environment('production', fn ($e) => $e->account('123456789012'))->toArray();
+        $c = ConfigResolver::resolve($raw, 'production');
+
+        self::assertSame('/files', $c->storage[0]->cdn);
+        self::assertSame('https://shop.example.com/files', $c->storage[0]->cdnUrl($c));
+        self::assertSame([$c->storage[0]], $c->cdnStorage());
+        self::assertNull((new StorageConfig('files'))->cdnUrl($c));
+        self::assertNull((new StorageConfig('files', cdn: '/files'))->cdnUrl($this->config()));
+    }
+
     public function test_bucket_name_arn_and_url(): void
     {
         $s = new StorageConfig('files');

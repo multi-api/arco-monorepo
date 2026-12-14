@@ -142,9 +142,13 @@ final class FakeDeployer implements Deployer
         }
     }
 
+    /** what prune() was given */
+    public ?PreparedDeploy $pruned = null;
+
     public function prune(AppConfig $config, PreparedDeploy $prepared, ?callable $onStep = null): void
     {
         $this->calls[] = 'prune';
+        $this->pruned = $prepared;
         if ($this->pruneWarning !== null && $onStep !== null) {
             $onStep($this->pruneWarning, ['function' => 'f', 'error' => 'AccessDenied']);
         }

@@ -87,7 +87,7 @@ final class ConfigItemsTest extends TestCase
             'in this order',
         );
         $byKey = self::byKey($items);
-        self::assertSame(['source' => 'arco.php', 'options' => ['public' => ['avatars/'], 'expire' => [], 'cors' => [], 'existing' => null, 'default' => true]], $byKey['storage uploads']);
+        self::assertSame(['source' => 'arco.php', 'options' => ['public' => ['avatars/'], 'expire' => [], 'cors' => [], 'existing' => null, 'default' => true, 'cdn' => null]], $byKey['storage uploads']);
         self::assertSame(['source' => 'arco.php', 'options' => ['ttl' => 'expires_at', 'existing' => null]], $byKey['table state']);
         self::assertSame(['source' => 'arco.php', 'options' => ['existing' => null]], $byKey['cache cache']);
         self::assertSame(['source' => 'arco.php', 'options' => ['existing' => 'legacy-failed']], $byKey['failedJobsTable failedJobsTable']);

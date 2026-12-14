@@ -59,6 +59,18 @@ final class FakeEventAws
     /** @var array<string, AwsException> thrown by these operations instead of answering */
     public array $failures = [];
 
+    /** @var array<string, array{name: string, items: list<string>, comment: string}> CloudFront key groups by id */
+    public array $keyGroups = [];
+    /** @var array<string, string> CloudFront public keys: id => CreatedTime */
+    public array $publicKeys = [];
+    /** @var array<string, string> SSM parameters: name => LastModifiedDate */
+    public array $parameters = [];
+    /** @var array<string, array{exists: bool, policy: ?string}> storage buckets this fake answers for (HeadBucket, the bucket policy) */
+    public array $storage = [];
+
+    /** Web Function ARNs as AWS writes them (web-function/<name>), which CloudFrontAccess checks; this fake's default is web-function:<name> */
+    public bool $slashWebArns = false;
+
     /** the deploy region; sa-west-1 has no Lambda Web Functions */
     public string $region = 'us-east-1';
 
@@ -111,8 +123,20 @@ final class FakeEventAws
         if (is_string($params['Bucket'] ?? null) && str_contains($params['Bucket'], '-assets-')) {
             return $this->assets($op, $params);
         }
+        if (is_string($params['Bucket'] ?? null) && isset($this->storage[$params['Bucket']])) {
+            return $this->storageBucket($op, $params);
+        }
+        if (str_starts_with($host, 'cloudfront.') && $op !== 'GetDistribution') {
+            return $this->cloudFrontKeys($op, $params);
+        }
+        if (str_starts_with($host, 'ssm.')) {
+            return $this->ssm($op, $params);
+        }
         if (str_starts_with($host, 'cloudformation.')) {
             return $this->cloudFormation($op, $params);
+        }
+        if (str_starts_with($host, 'acm.') && $op === 'ListCertificates') {
+            return new Result(['CertificateSummaryList' => []]);
         }
         if (str_starts_with($host, 'acm.') && $op === 'DescribeCertificate') {
             return new Result(['Certificate' => ['CertificateArn' => (string) $params['CertificateArn'], 'DomainName' => 'shop.example.com', 'SubjectAlternativeNames' => ['shop.example.com'], 'Status' => 'ISSUED', 'Type' => 'AMAZON_ISSUED', 'KeyAlgorithm' => 'RSA-2048']]);
@@ -209,7 +233,7 @@ final class FakeEventAws
         if (! isset($this->webFunctions[$name])) {
             throw AwsMocks::error(LambdaWebException::class, $op, 'ResourceNotFoundException', 404);
         }
-        $arn = "arn:aws:lambda:us-east-1:111111111111:web-function:$name";
+        $arn = 'arn:aws:lambda:us-east-1:111111111111:web-function' . ($this->slashWebArns ? '/' : ':') . $name;
         switch ($op) {
             case 'GetWebFunction':
                 return new Result(['functionName' => $name, 'functionArn' => $arn, 'state' => 'Active']);
@@ -457,6 +481,105 @@ final class FakeEventAws
     }
 
     /** @param array<string, mixed> $params */
+    private function storageBucket(string $op, array $params): Result
+    {
+        $name = (string) $params['Bucket'];
+        $bucket = &$this->storage[$name];
+        switch ($op) {
+            case 'HeadBucket':
+                if (! $bucket['exists']) {
+                    throw AwsMocks::error(S3Exception::class, $op, 'NotFound', 404);
+                }
+                return new Result([]);
+            case 'GetBucketPolicy':
+                if ($bucket['policy'] === null) {
+                    throw AwsMocks::error(S3Exception::class, $op, 'NoSuchBucketPolicy', 404);
+                }
+                // A blob in the real SDK: a stream, not a string.
+                return new Result(['Policy' => \GuzzleHttp\Psr7\Utils::streamFor($bucket['policy'])]);
+            case 'PutBucketPolicy':
+                $bucket['policy'] = (string) $params['Policy'];
+                return new Result([]);
+            case 'DeleteBucketPolicy':
+                $bucket['policy'] = null;
+                return new Result([]);
+        }
+        throw new \LogicException("FakeEventAws does not answer $op on a storage bucket.");
+    }
+
+    /** @param array<string, mixed> $params */
+    private function cloudFrontKeys(string $op, array $params): Result
+    {
+        $missing = static fn () => AwsMocks::error(\Aws\CloudFront\Exception\CloudFrontException::class, $op, 'NoSuchResource', 404);
+        switch ($op) {
+            case 'ListKeyGroups':
+                $items = [];
+                foreach ($this->keyGroups as $id => $group) {
+                    $items[] = ['KeyGroup' => ['Id' => $id, 'KeyGroupConfig' => ['Name' => $group['name'], 'Items' => $group['items'], 'Comment' => $group['comment']]]];
+                }
+                return new Result(['KeyGroupList' => ['Quantity' => count($items), 'Items' => $items]]);
+            case 'GetKeyGroup':
+                $group = $this->keyGroups[(string) $params['Id']] ?? throw $missing();
+                return new Result(['KeyGroup' => ['Id' => (string) $params['Id'], 'KeyGroupConfig' => ['Name' => $group['name'], 'Items' => $group['items'], 'Comment' => $group['comment']]], 'ETag' => 'EG']);
+            case 'ListPublicKeys':
+                $items = [];
+                foreach ($this->publicKeys as $id => $created) {
+                    $items[] = ['Id' => $id, 'Name' => "key-$id", 'CreatedTime' => new \DateTimeImmutable($created)];
+                }
+                return new Result(['PublicKeyList' => ['Quantity' => count($items), 'Items' => $items]]);
+            case 'CreatePublicKey':
+                $id = 'K' . (count($this->publicKeys) + 1);
+                $this->publicKeys[$id] = '2026-12-14T12:00:00Z';
+                return new Result(['PublicKey' => ['Id' => $id], 'ETag' => 'EK']);
+            case 'CreateKeyGroup':
+                $id = 'G' . (count($this->keyGroups) + 1);
+                $config = $params['KeyGroupConfig'];
+                $this->keyGroups[$id] = ['name' => (string) $config['Name'], 'items' => array_values($config['Items']), 'comment' => (string) ($config['Comment'] ?? '')];
+                return new Result(['KeyGroup' => ['Id' => $id], 'ETag' => 'EG']);
+            case 'DeleteKeyGroup':
+                if (! isset($this->keyGroups[(string) $params['Id']])) {
+                    throw $missing();
+                }
+                unset($this->keyGroups[(string) $params['Id']]);
+                return new Result([]);
+            case 'GetPublicKey':
+                if (! isset($this->publicKeys[(string) $params['Id']])) {
+                    throw $missing();
+                }
+                return new Result(['PublicKey' => ['Id' => (string) $params['Id']], 'ETag' => 'EK']);
+            case 'DeletePublicKey':
+                if (! isset($this->publicKeys[(string) $params['Id']])) {
+                    throw $missing();
+                }
+                unset($this->publicKeys[(string) $params['Id']]);
+                return new Result([]);
+        }
+        throw new \LogicException("FakeEventAws does not answer CloudFront $op.");
+    }
+
+    /** @param array<string, mixed> $params */
+    private function ssm(string $op, array $params): Result
+    {
+        switch ($op) {
+            case 'DescribeParameters':
+                $name = (string) $params['ParameterFilters'][0]['Values'][0];
+                return new Result(['Parameters' => isset($this->parameters[$name]) ? [['Name' => $name, 'Type' => 'SecureString', 'LastModifiedDate' => new \DateTimeImmutable($this->parameters[$name])]] : []]);
+            case 'PutParameter':
+                $this->parameters[(string) $params['Name']] = '2026-12-14T12:00:01Z';
+                return new Result(['Version' => 1]);
+            case 'AddTagsToResource':
+                return new Result([]);
+            case 'DeleteParameter':
+                if (! isset($this->parameters[(string) $params['Name']])) {
+                    throw AwsMocks::error(\Aws\Ssm\Exception\SsmException::class, $op, 'ParameterNotFound', 400);
+                }
+                unset($this->parameters[(string) $params['Name']]);
+                return new Result([]);
+        }
+        throw new \LogicException("FakeEventAws does not answer SSM $op.");
+    }
+
+    /** @param array<string, mixed> $params */
     private function cloudFormation(string $op, array $params): Result
     {
         $name = (string) ($params['StackName'] ?? '');
@@ -478,6 +601,9 @@ final class FakeEventAws
                     $tags[$tag['Key']] = $tag['Value'];
                 }
                 $this->stacks[$name] = ['status' => $op === 'CreateStack' ? 'CREATE_COMPLETE' : 'UPDATE_COMPLETE', 'tags' => $tags, 'template' => (string) $params['TemplateBody']];
+                return new Result([]);
+            case 'DeleteStack':
+                unset($this->stacks[$name]);
                 return new Result([]);
         }
         throw new \LogicException("FakeEventAws does not answer $op.");

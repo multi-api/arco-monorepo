@@ -94,11 +94,11 @@ final class DeployCommandTest extends TestCase
     private ?EndpointPlan $decide = null;
     private ?EndpointPlan $decided = null;
 
-    private function tester(FakeDeployer $deployer, bool $verifies = true, ?int $initMs = 800, ?FakeConsole $console = null, ?PresetRegistry $presets = null): CommandTester
+    private function tester(FakeDeployer $deployer, bool $verifies = true, ?int $initMs = 800, ?FakeConsole $console = null, ?PresetRegistry $presets = null, ?FakeRunner $runner = null): CommandTester
     {
         $command = new DeployCommand(
             awsFactory: fn (?string $profile, string $region) => new AwsClients($profile, $region, ['handler' => $this->aws, 'credentials' => false]),
-            pipeline: new DeployPipeline(new Builder(\Multiapi\Arco\Tests\Support\HttpLoopRunner::make()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
+            pipeline: new DeployPipeline(new Builder($runner ?? \Multiapi\Arco\Tests\Support\HttpLoopRunner::make()), new BinaryProvider(new GuzzleDownloader(), sys_get_temp_dir(), \Multiapi\Arco\Binary\RuntimeManifest::load()), new Packager()),
             deployerFactory: function (AwsClients $aws, ?AwsClients $dns, bool $force, bool $forceOwnership = false, ?DnsProvider $dnsProvider = null, ?\Closure $decider = null) use ($deployer) {
                 $this->factoryCalls[] = [$aws->profile, $dns?->profile, $force];
                 $this->ownershipForced[] = $forceOwnership;
@@ -437,6 +437,36 @@ final class DeployCommandTest extends TestCase
         self::assertStringContainsString('https://api-arco.acmeapp.io', $display);
         $flat = (string) preg_replace('/\s+/', ' ', $display);
         self::assertStringContainsString('https://abc.on.aws (CloudFront only: this URL answers 403 when called directly)', $flat);
+    }
+
+    public function test_the_cdn_key_arco_creates_is_not_resolved_before_the_deploy_creates_it(): void
+    {
+        file_put_contents("$this->project/arco.php", str_replace(
+            ["->console()", "->variables(['APP_ENV' => 'production'])"],
+            ["->console()->storage('files', cdn: true)", "->account('222222222222')->domain('arco.acmeapp.io')->dns('acme-dns')"],
+            (string) file_get_contents("$this->project/arco.php"),
+        ));
+        file_put_contents("$this->project/composer.json", '{"require": {"multiapi/arco-laravel": "^0.32"}}');
+        // composer install leaves what storage() needs in the staged copy.
+        $runner = new FakeRunner(onRun: function (array $command, string $cwd): void {
+            foreach (['vendor/league/flysystem-aws-s3-v3/AwsS3V3Adapter.php' => '<?php', 'vendor/aws/aws-sdk-php/src/Sdk.php' => '<?php', 'vendor/multiapi/arco-laravel/src/ArcoServiceProvider.php' => "<?php Env::get('ARCO_STORAGE');"] as $file => $code) {
+                if (is_dir($cwd)) {
+                    @mkdir(dirname("$cwd/$file"), 0777, true);
+                    file_put_contents("$cwd/$file", $code);
+                }
+            }
+        });
+        // The parameter does not exist yet: prepare() creates it. A GetParameters would answer it as invalid.
+        $missing = new Result(['Parameters' => [], 'InvalidParameters' => ['/arco/shop/production/cdn-key']]);
+        $this->aws->append(new Result(['Account' => '222222222222']), new Result(['Account' => '333333333333']), $missing);
+        $deployer = new FakeDeployer('rev-1', new \Multiapi\Arco\Deploy\AppStatus('shop-production', 'Active', 'abc.on.aws', 'rev-1'));
+
+        $tester = $this->tester($deployer, runner: $runner);
+        $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--force-dns' => true], ['interactive' => false]);
+
+        self::assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        self::assertSame(1, $this->aws->count(), 'no GetParameters for the cdn key (nor a decrypt of it)');
+        self::assertStringNotContainsString('cdn-key', $tester->getDisplay());
     }
 
     public function test_without_domains_the_endpoint_url_is_shown_as_before(): void

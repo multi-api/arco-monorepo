@@ -279,6 +279,35 @@ final class DeployPipelineTest extends TestCase
         ], $variables);
     }
 
+    public function test_storage_variables_use_first_domain(): void
+    {
+        $config = ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->storage('files', cdn: true)->storage('media', default: false)
+                ->environment('production', fn (Environment $e) => $e->account('123456789012')->domain(['a.example', 'b.example']))
+                ->toArray(),
+            'production',
+        );
+
+        $variables = DeployPipeline::variables($config, new PlainPhpPreset());
+
+        self::assertSame([
+            'files' => ['bucket' => 'shop-production-files-123456789012', 'url' => 'https://a.example/files', 'cdn' => ['url' => 'https://a.example/files']],
+            'media' => ['bucket' => 'shop-production-media-123456789012', 'url' => 'https://shop-production-media-123456789012.s3.us-east-1.amazonaws.com'],
+        ], json_decode($variables['ARCO_STORAGE'], true));
+        self::assertSame('arco-ssm:/arco/shop/production/cdn-key', $variables['ARCO_CDN_KEY']);
+        self::assertSame('https://a.example/files', $variables['AWS_URL'], 'the stock s3 disk serves the default storage through the domain');
+        self::assertSame('shop-production-files-123456789012', $variables['AWS_BUCKET']);
+    }
+
+    public function test_storage_without_cdn_adds_no_cdn_key(): void
+    {
+        $variables = DeployPipeline::variables($this->resourcesConfig(fn (App $app) => $app->storage('uploads')), new PlainPhpPreset());
+
+        self::assertArrayNotHasKey('ARCO_CDN_KEY', $variables);
+        self::assertStringNotContainsString('cdn', $variables['ARCO_STORAGE']);
+    }
+
     public function test_tables_arco_creates_add_their_variables(): void
     {
         $variables = DeployPipeline::variables($this->resourcesConfig(fn (App $app) => $app->cache()->failedJobsTable()), new PlainPhpPreset());
@@ -1718,6 +1747,31 @@ final class DeployPipelineTest extends TestCase
         self::assertSame([], $deployer->calls, 'before checkOwnership and any AWS change');
     }
 
+    public function test_a_cdn_path_on_a_cached_path_is_refused_before_any_change(): void
+    {
+        $preset = new class extends PlainPhpPreset {
+            public function cachedPaths(): array { return ['/build/*']; }
+        };
+        $config = ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->storage('assets', cdn: '/build')
+                ->environment('production', fn (Environment $e) => $e->domain('arco.acmeapp.io'))
+                ->toArray(),
+            'production',
+        );
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->pipeline()->deployPackage($config, $preset, self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected deploy.storage_cdn_assets_clash');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.storage_cdn_assets_clash', $e->key);
+            self::assertSame(['storage' => 'assets', 'path' => '/build'], $e->params);
+        }
+        self::assertSame(0, $deployer->ownershipChecks, 'refused before any AWS call');
+        self::assertSame([], $deployer->calls);
+    }
+
     public function test_via_domain_patterns_and_cached_paths_must_fit_the_distribution_before_any_change(): void
     {
         $preset = new class extends PlainPhpPreset {
@@ -1856,6 +1910,23 @@ final class DeployPipelineTest extends TestCase
         self::assertArrayNotHasKey('deploy.worker_failed', $steps);
         self::assertContains('prune', $deployer->calls, 'the rest of the deploy still runs');
         self::assertContains('deploy.workers_sync_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_prune_knows_when_every_alias_moved(): void
+    {
+        $deployer = new FakeDeployer('rev-1', consoleVersion: '7', previousConsoleVersion: '6');
+        $this->pipeline()->deploy($this->config(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+        self::assertFalse($deployer->pruned?->aliasesBehind, 'a clean deploy: the storage CDN keys may go');
+
+        $deployer = new FakeDeployer('rev-1', consoleVersion: '7', previousConsoleVersion: '6');
+        $deployer->activateError = new \RuntimeException('not authorized to perform: lambda:UpdateAlias');
+        $this->pipeline()->deploy($this->config(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+        self::assertTrue($deployer->pruned?->aliasesBehind, 'the console alias still serves the previous version');
+
+        $deployer = new FakeDeployer('rev-1');
+        $deployer->workersError = new \RuntimeException('no lambda:CreateEventSourceMapping');
+        $this->pipeline()->deployPackage($this->workersOnlyConfig(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+        self::assertTrue($deployer->pruned?->aliasesBehind, 'a worker alias may still serve the previous version');
     }
 
     public function test_workers_follow_a_verified_revision_only(): void
@@ -2081,6 +2152,62 @@ final class DeployPipelineTest extends TestCase
             self::assertSame(['count' => 76, 'max' => 75], $e->params);
         }
         self::assertSame(0, $deployer->ownershipChecks, 'refused before any AWS call');
+        self::assertSame([], $deployer->calls);
+    }
+
+    public function test_event_assets_clash(): void
+    {
+        mkdir("$this->project/public/files");
+        file_put_contents("$this->project/public/files/readme.txt", 'x');
+        $this->eventVendor = true;
+        $config = ConfigResolver::resolve(
+            App::make('shop')->console()->region('us-east-1')
+                ->web('event')
+                ->domain(['shop.example.com'])
+                ->storage('files', cdn: true)
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->environment('production')
+                ->toArray(),
+            'production',
+        );
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+
+        try {
+            $this->pipeline()->deploy($config, new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected deploy.storage_cdn_assets_clash');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.storage_cdn_assets_clash', $e->key);
+            self::assertSame(['storage' => 'files', 'path' => '/files'], $e->params);
+        }
+        self::assertSame(0, $deployer->ownershipChecks, 'refused before any AWS call');
+        self::assertSame([], $deployer->calls);
+    }
+
+    public function test_event_storage_behaviors_count_with_the_public_entries_before_any_change(): void
+    {
+        for ($i = 0; $i < \Multiapi\Arco\Deploy\Domains\DomainStack::MAX_BEHAVIORS; $i++) {
+            file_put_contents("$this->project/public/file$i.txt", 'x');
+        }
+        $this->eventVendor = true;
+        $config = ConfigResolver::resolve(
+            App::make('shop')->console()->region('us-east-1')
+                ->web('event')
+                ->domain(['shop.example.com'])
+                ->storage('files', cdn: true)
+                ->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))
+                ->environment('production')
+                ->toArray(),
+            'production',
+        );
+        $deployer = new FakeDeployer('6', consoleVersion: '7');
+
+        try {
+            $this->pipeline()->deploy($config, new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected a refusal');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.web_assets_too_many_paths', $e->key);
+            self::assertSame(['count' => 76, 'max' => 75], $e->params, '75 public entries + the storage\'s signed path');
+        }
         self::assertSame([], $deployer->calls);
     }
 }

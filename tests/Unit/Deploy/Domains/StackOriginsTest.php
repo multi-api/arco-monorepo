@@ -226,4 +226,154 @@ final class StackOriginsTest extends TestCase
         self::assertSame(DomainStack::CACHING_DISABLED, $gateway['CachePolicyId']);
         self::assertSame(DomainStack::ALL_VIEWER_EXCEPT_HOST_HEADER, $gateway['OriginRequestPolicyId']);
     }
+
+    private function storageConfig(bool $cdn = true): AppConfig
+    {
+        $app = App::make('shop')->region('us-east-2')
+            ->storage('files', public: ['avatars/'], cdn: $cdn)
+            ->storage('backups');
+        return ConfigResolver::resolve($app->environment('production', fn (Environment $e) => $e->account('123456789012')->timeout(30)->domain(['arco.acmeapp.io']))->toArray(), 'production');
+    }
+
+    public function test_storage_origins_need_a_key_group(): void
+    {
+        self::assertSame([[], []], DomainStack::storageOrigins($this->storageConfig(), null));
+        self::assertSame([[], []], DomainStack::storageOrigins($this->storageConfig(false), 'KG123'));
+    }
+
+    public function test_storage_origins_put_public_prefixes_before_the_signed_path(): void
+    {
+        [$origins, $routes] = DomainStack::storageOrigins($this->storageConfig(), 'KG123');
+        self::assertEquals([new StackOrigin('storage-files', 'shop-production-files-123456789012.s3.us-east-2.amazonaws.com', StackOrigin::S3, 30)], $origins);
+        self::assertEquals([
+            new StackRoute('/files/avatars/*', 'storage-files', false, true, null, true),
+            new StackRoute('/files/*', 'storage-files', false, false, 'KG123', true),
+        ], $routes);
+    }
+
+    public function test_domain_template_with_cdn_storage(): void
+    {
+        $config = $this->storageConfig();
+        [$origins, $routes] = DomainStack::storageOrigins($config, 'KG123');
+        $template = DomainStack::template($config, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, self::PATHS, true, $origins, $routes);
+        $resources = $template['Resources'];
+        $distribution = $resources['Distribution']['Properties']['DistributionConfig'];
+
+        self::assertSame(['ForwardHost', 'StorageRequest', 'OriginAccess', 'OriginAccessS3', 'StorageCachePolicy', 'StorageOriginRequest', 'Distribution'], array_keys($resources));
+        self::assertSame([
+            'Id' => 'storage-files',
+            'DomainName' => 'shop-production-files-123456789012.s3.us-east-2.amazonaws.com',
+            'S3OriginConfig' => ['OriginAccessIdentity' => ''],
+            'OriginAccessControlId' => ['Fn::GetAtt' => ['OriginAccessS3', 'Id']],
+        ], $distribution['Origins'][1]);
+
+        $function = [['EventType' => 'viewer-request', 'FunctionARN' => ['Fn::GetAtt' => ['StorageRequest', 'FunctionARN']]]];
+        $behaviors = $distribution['CacheBehaviors'];
+        self::assertSame(['/files/avatars/*', '/files/*', '/build/*', '/img/*'], array_column($behaviors, 'PathPattern'));
+        self::assertSame([
+            'PathPattern' => '/files/avatars/*',
+            'TargetOriginId' => 'storage-files',
+            'ViewerProtocolPolicy' => 'redirect-to-https',
+            'AllowedMethods' => ['GET', 'HEAD'],
+            'CachedMethods' => ['GET', 'HEAD'],
+            'CachePolicyId' => ['Ref' => 'StorageCachePolicy'],
+            'Compress' => true,
+            'FunctionAssociations' => $function,
+        ], $behaviors[0]);
+        self::assertSame([
+            'PathPattern' => '/files/*',
+            'TargetOriginId' => 'storage-files',
+            'ViewerProtocolPolicy' => 'redirect-to-https',
+            'TrustedKeyGroups' => ['KG123'],
+            'AllowedMethods' => ['GET', 'HEAD'],
+            'CachedMethods' => ['GET', 'HEAD'],
+            'CachePolicyId' => DomainStack::CACHING_DISABLED,
+            'OriginRequestPolicyId' => ['Ref' => 'StorageOriginRequest'],
+            'Compress' => true,
+            'FunctionAssociations' => $function,
+        ], $behaviors[1]);
+        self::assertSame(['Fn::GetAtt' => ['ForwardHost', 'FunctionARN']], $behaviors[2]['FunctionAssociations'][0]['FunctionARN']);
+
+        self::assertSame([
+            'Type' => 'AWS::CloudFront::Function',
+            'Properties' => [
+                'Name' => 'arco-shop-production-files',
+                'AutoPublish' => true,
+                'FunctionCode' => file_get_contents(dirname(__DIR__, 4) . '/packages/arco/' . DomainStack::STORAGE_FUNCTION_SOURCE),
+                'FunctionConfig' => [
+                    'Comment' => 'Arco: serve storage paths from their bucket, drop the signed-URL query strings',
+                    'Runtime' => 'cloudfront-js-2.0',
+                ],
+            ],
+        ], $resources['StorageRequest']);
+        self::assertSame(DomainStack::storageFunctionCode(), $resources['StorageRequest']['Properties']['FunctionCode']);
+        self::assertSame([
+            'Type' => 'AWS::CloudFront::CachePolicy',
+            'Properties' => ['CachePolicyConfig' => [
+                'Name' => 'arco-shop-production-files-cache',
+                'Comment' => 'Arco: public storage prefixes, cached only as the object\'s Cache-Control says',
+                'DefaultTTL' => 0,
+                'MinTTL' => 0,
+                'MaxTTL' => 31536000,
+                'ParametersInCacheKeyAndForwardedToOrigin' => [
+                    'EnableAcceptEncodingGzip' => true,
+                    'EnableAcceptEncodingBrotli' => true,
+                    'HeadersConfig' => ['HeaderBehavior' => 'none'],
+                    'CookiesConfig' => ['CookieBehavior' => 'none'],
+                    'QueryStringsConfig' => ['QueryStringBehavior' => 'none'],
+                ],
+            ]],
+        ], $resources['StorageCachePolicy']);
+        self::assertSame([
+            'Type' => 'AWS::CloudFront::OriginRequestPolicy',
+            'Properties' => ['OriginRequestPolicyConfig' => [
+                'Name' => 'arco-shop-production-files-orp',
+                'Comment' => 'Arco: signed storage URLs, response overrides only',
+                'HeadersConfig' => ['HeaderBehavior' => 'none'],
+                'CookiesConfig' => ['CookieBehavior' => 'none'],
+                'QueryStringsConfig' => ['QueryStringBehavior' => 'whitelist', 'QueryStrings' => ['response-content-disposition', 'response-content-type']],
+            ]],
+        ], $resources['StorageOriginRequest']);
+        self::assertLessThanOrEqual(128, strlen($resources['StorageRequest']['Properties']['FunctionConfig']['Comment']));
+    }
+
+    public function test_storage_resource_names_fit_64_characters(): void
+    {
+        $long = ConfigResolver::resolve(App::make(str_repeat('a', 40))->region('us-east-2')->storage('files', public: ['pub/'], cdn: true)->environment(str_repeat('b', 23), fn (Environment $e) => $e->account('123456789012')->domain(['arco.acmeapp.io']))->toArray(), str_repeat('b', 23));
+        [$origins, $routes] = DomainStack::storageOrigins($long, 'KG123');
+        $resources = DomainStack::template($long, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, [], true, $origins, $routes)['Resources'];
+        $names = [
+            $resources['StorageRequest']['Properties']['Name'],
+            $resources['StorageCachePolicy']['Properties']['CachePolicyConfig']['Name'],
+            $resources['StorageOriginRequest']['Properties']['OriginRequestPolicyConfig']['Name'],
+        ];
+        foreach ($names as $name) {
+            self::assertLessThanOrEqual(64, strlen($name));
+        }
+        self::assertCount(3, array_unique($names));
+        self::assertSame(DomainStack::accountName($long, 'files'), $names[0]);
+    }
+
+    public function test_a_cdn_storage_without_public_prefixes_uses_no_custom_cache_policy(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-2')->storage('files', cdn: true)->environment('production', fn (Environment $e) => $e->account('123456789012')->domain(['arco.acmeapp.io']))->toArray(), 'production');
+        [$origins, $routes] = DomainStack::storageOrigins($config, 'KG123');
+        $resources = DomainStack::template($config, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, [], true, $origins, $routes)['Resources'];
+
+        self::assertArrayNotHasKey('StorageCachePolicy', $resources, 'a custom cache policy slot is only spent for public prefixes');
+        self::assertArrayHasKey('StorageOriginRequest', $resources);
+        self::assertStringNotContainsString('StorageCachePolicy', DomainStack::body(['Resources' => $resources]));
+    }
+
+    public function test_storage_without_cdn_leaves_the_template_unchanged(): void
+    {
+        $config = $this->storageConfig(false);
+        [$origins, $routes] = DomainStack::storageOrigins($config, 'KG123');
+        $template = DomainStack::template($config, 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, self::PATHS, true, $origins, $routes);
+        self::assertSame(['ForwardHost', 'OriginAccess', 'Distribution'], array_keys($template['Resources']));
+        self::assertSame(
+            file_get_contents(__DIR__ . '/fixtures/domain-paths-oac.json'),
+            DomainStack::body(DomainStack::template($this->domainConfig(), 'abc.xpt.lambda-web.us-east-2.on.aws', self::CERT, self::PATHS, true, $origins, $routes)),
+        );
+    }
 }
