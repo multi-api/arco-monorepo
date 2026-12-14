@@ -353,15 +353,13 @@ final class StorageCdnKeys
 
     /**
      * The SDK's exception carries the command (with the Value), the response body and a message that may quote
-     * the value: a copy with only the AWS error code, a message that does not quote it, and the status code.
+     * the value: a copy with only the AWS error code, type and status code and a fixed text (the AWS message is
+     * dropped). $e is a SensitiveParameter so a trace with arguments does not hold the original either.
      */
-    private static function withoutValue(AwsException $e): AwsException
+    private static function withoutValue(#[\SensitiveParameter] AwsException $e): AwsException
     {
         $code = (string) $e->getAwsErrorCode();
-        $message = (string) $e->getAwsErrorMessage();
-        if ($message === '' || str_contains($message, '-----BEGIN') || str_contains($message, 'privateKey')) {
-            $message = $code !== '' ? $code : 'PutParameter failed';
-        }
+        $message = 'SSM refused to write the storage CDN key parameter' . ($code !== '' ? " ($code)" : '');
         $status = $e->getStatusCode();
         return new AwsException("PutParameter: $message", new \Aws\Command('PutParameter'), [
             'code' => $code,

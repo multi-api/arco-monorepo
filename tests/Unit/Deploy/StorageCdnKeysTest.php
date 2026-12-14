@@ -401,27 +401,70 @@ final class StorageCdnKeysTest extends TestCase
         self::assertSame([['deploy.cdn_key_repaired', ['group' => self::GROUP, 'keyPairId' => 'KNEW']]], $this->steps);
     }
 
-    public function test_a_refused_put_parameter_carries_no_private_key(): void
+    /** ensure() up to a PutParameter that AWS refuses with $code; its message, AWS message, command and body quote the Value. */
+    private function refusedPutParameter(string $code, int $status): \Aws\Exception\AwsException
     {
         $this->aws->handler->append(self::keyGroups(null), self::parameter(null), self::createdKey(), new Result(['KeyGroup' => ['Id' => 'G1']]),
             static fn (\Aws\CommandInterface $command): SsmException => new SsmException('Error executing PutParameter: ' . $command['Value'], $command,
-                ['code' => 'ValidationException', 'message' => "Value '" . $command['Value'] . "' failed to satisfy constraint", 'response' => new \GuzzleHttp\Psr7\Response(400, [], (string) $command['Value'])]));
+                ['code' => $code, 'message' => "Value '" . $command['Value'] . "' failed to satisfy constraint", 'response' => new \GuzzleHttp\Psr7\Response($status, [], (string) $command['Value'])]));
 
+        $previous = ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0'); // trace frames keep their arguments, as on a developer's PHP
         try {
             $this->keys()->ensure(self::config(), $this->step());
             self::fail('PutParameter was refused');
         } catch (\Aws\Exception\AwsException $e) {
-            self::assertSame('ValidationException', $e->getAwsErrorCode());
-            self::assertSame(400, $e->getStatusCode());
-            for ($error = $e; $error !== null; $error = $error->getPrevious()) {
-                self::assertStringNotContainsString('PRIVATE KEY', $error->getMessage());
-                if ($error instanceof \Aws\Exception\AwsException) {
-                    self::assertStringNotContainsString('PRIVATE KEY', (string) $error->getAwsErrorMessage());
-                    self::assertStringNotContainsString('PRIVATE KEY', (string) json_encode($error->getCommand()->toArray()));
-                    self::assertStringNotContainsString('PRIVATE KEY', (string) $error->getResponse()?->getBody());
+            return $e;
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $previous);
+        }
+    }
+
+    public function test_a_refused_put_parameter_carries_no_private_key(): void
+    {
+        $e = $this->refusedPutParameter('ValidationException', 400);
+
+        self::assertSame('ValidationException', $e->getAwsErrorCode());
+        self::assertSame(400, $e->getStatusCode());
+        for ($error = $e; $error !== null; $error = $error->getPrevious()) {
+            self::assertStringNotContainsString('PRIVATE KEY', $error->getMessage());
+            self::assertStringNotContainsString('failed to satisfy', $error->getMessage(), 'the AWS message is dropped, not filtered');
+            self::assertNotSame([], array_filter(array_column($error->getTrace(), 'args')), 'the trace keeps arguments in this test');
+            foreach (array_column($error->getTrace(), 'args') as $args) {
+                foreach ($args as $arg) {
+                    self::assertFalse(self::carriesKey($arg), 'no trace frame argument carries the key: ' . get_debug_type($arg));
                 }
             }
+            if ($error instanceof \Aws\Exception\AwsException) {
+                self::assertStringNotContainsString('PRIVATE KEY', (string) $error->getAwsErrorMessage());
+                self::assertStringNotContainsString('PRIVATE KEY', (string) json_encode($error->getCommand()->toArray()));
+                self::assertStringNotContainsString('PRIVATE KEY', (string) $error->getResponse()?->getBody());
+            }
         }
+    }
+
+    /** Strings, exceptions (message, command, body) and AWS commands that quote the key; a SensitiveParameterValue hides it. */
+    private static function carriesKey(mixed $arg): bool
+    {
+        return match (true) {
+            is_string($arg) => str_contains($arg, 'PRIVATE KEY'),
+            is_array($arg) => str_contains((string) json_encode($arg, JSON_PARTIAL_OUTPUT_ON_ERROR), 'PRIVATE KEY'),
+            $arg instanceof \Aws\CommandInterface => self::carriesKey($arg->toArray()),
+            $arg instanceof \Aws\Exception\AwsException => self::carriesKey($arg->getMessage()) || self::carriesKey($arg->getCommand())
+                || self::carriesKey((string) $arg->getResponse()?->getBody()) || ($arg->getPrevious() !== null && self::carriesKey($arg->getPrevious())),
+            $arg instanceof \Throwable => self::carriesKey($arg->getMessage()) || ($arg->getPrevious() !== null && self::carriesKey($arg->getPrevious())),
+            default => false,
+        };
+    }
+
+    public function test_a_refused_put_parameter_keeps_its_error_code(): void
+    {
+        $e = $this->refusedPutParameter('AccessDeniedException', 403);
+
+        self::assertSame('AccessDeniedException', $e->getAwsErrorCode());
+        self::assertSame(403, $e->getStatusCode());
+        self::assertStringContainsString('AccessDeniedException', $e->getMessage());
+        self::assertStringContainsString('PutParameter', $e->getMessage());
     }
 
     public function test_rotate_refuses_without_key_group(): void
