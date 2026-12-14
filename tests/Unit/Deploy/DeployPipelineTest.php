@@ -79,7 +79,10 @@ final class DeployPipelineTest extends TestCase
     /** What web('event') needs from arco-laravel. */
     private const LOOP_OPTIONS = 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php';
 
-    private const VENDOR_FILES = [...self::QUEUE_FILES, self::FLYSYSTEM_S3, self::PROVIDER, self::HTTP_FILE];
+    /** What a cdn storage needs from arco-laravel. */
+    private const CDN_ADAPTER = 'vendor/multiapi/arco-laravel/src/Storage/CloudFrontS3Adapter.php';
+
+    private const VENDOR_FILES = [...self::QUEUE_FILES, self::FLYSYSTEM_S3, self::PROVIDER, self::HTTP_FILE, self::CDN_ADAPTER];
 
     /** What arco-laravel 0.6's provider reads, and 0.5's does not. */
     private const PROVIDER_06 = "<?php Env::get('ARCO_STORAGE'); Env::get('ARCO_CACHE_TABLE'); Env::get('ARCO_FAILED_JOBS_TABLE');";
@@ -1821,9 +1824,9 @@ final class DeployPipelineTest extends TestCase
     public function test_queues_need_a_package_with_arco_laravel_and_the_aws_sdk_before_any_change(): void
     {
         foreach ([
-            [[self::QUEUE_FILES[0]], 'multiapi/arco-laravel:^0.32'],
+            [[self::QUEUE_FILES[0]], 'multiapi/arco-laravel:^0.33'],
             [[self::QUEUE_FILES[1]], 'aws/aws-sdk-php'],
-            [self::QUEUE_FILES, 'multiapi/arco-laravel:^0.32 aws/aws-sdk-php'],
+            [self::QUEUE_FILES, 'multiapi/arco-laravel:^0.33 aws/aws-sdk-php'],
         ] as [$without, $packages]) {
             $deployer = new FakeDeployer('rev-1');
             try {
@@ -1863,17 +1866,17 @@ final class DeployPipelineTest extends TestCase
         foreach ([
             [$storage, [self::FLYSYSTEM_S3], self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0', '- league/flysystem-aws-s3-v3:^3.0 (storage())'],
             [$storage, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (storage())'],
-            [$storage, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.32', '- multiapi/arco-laravel:^0.32 (storage())'],
+            [$storage, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.33', '- multiapi/arco-laravel:^0.33 (storage())'],
             [$cache, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (cache())'],
             [fn (App $app) => $app->cache(existing: 'Legacy'), [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (cache())'],
             [$failed, [self::QUEUE_FILES[1]], self::PROVIDER_06, 'aws/aws-sdk-php', '- aws/aws-sdk-php (failedJobsTable())'],
-            [$failed, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.32', '- multiapi/arco-laravel:^0.32 (failedJobsTable())'],
-            [$failed, [self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.32', '- multiapi/arco-laravel:^0.32 (failedJobsTable())'],
-            [$all, self::VENDOR_FILES, self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.32',
-                "- league/flysystem-aws-s3-v3:^3.0 (storage())\n- aws/aws-sdk-php (storage(), cache(), failedJobsTable())\n- multiapi/arco-laravel:^0.32 (storage(), failedJobsTable())"],
+            [$failed, [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.33', '- multiapi/arco-laravel:^0.33 (failedJobsTable())'],
+            [$failed, [self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.33', '- multiapi/arco-laravel:^0.33 (failedJobsTable())'],
+            [$all, self::VENDOR_FILES, self::PROVIDER_06, 'league/flysystem-aws-s3-v3:^3.0 aws/aws-sdk-php multiapi/arco-laravel:^0.33',
+                "- league/flysystem-aws-s3-v3:^3.0 (storage())\n- aws/aws-sdk-php (storage(), cache(), failedJobsTable())\n- multiapi/arco-laravel:^0.33 (storage(), failedJobsTable())"],
             // one arco-laravel requirement for every feature that needs it.
-            [fn (App $app) => $app->queue('emails')->storage('uploads'), [self::QUEUE_FILES[0], self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.32', '- multiapi/arco-laravel:^0.32 (queue(), storage())'],
-            [fn (App $app) => $app->queue('emails')->storage('uploads'), [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.32', '- multiapi/arco-laravel:^0.32 (storage())'],
+            [fn (App $app) => $app->queue('emails')->storage('uploads'), [self::QUEUE_FILES[0], self::PROVIDER], self::PROVIDER_06, 'multiapi/arco-laravel:^0.33', '- multiapi/arco-laravel:^0.33 (queue(), storage())'],
+            [fn (App $app) => $app->queue('emails')->storage('uploads'), [], self::PROVIDER_05, 'multiapi/arco-laravel:^0.33', '- multiapi/arco-laravel:^0.33 (storage())'],
         ] as $i => [$build, $without, $provider, $packages, $list]) {
             $deployer = new FakeDeployer('rev-1');
             try {

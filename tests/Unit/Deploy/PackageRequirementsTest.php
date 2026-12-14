@@ -19,14 +19,14 @@ final class PackageRequirementsTest extends TestCase
 
     public function test_features(): void
     {
-        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.32', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
+        self::assertSame(['queue()' => ['multiapi/arco-laravel:^0.33', 'aws/aws-sdk-php']], self::requirements(App::make('shop')->queue('jobs')));
         self::assertSame(
-            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.32']],
+            ['storage()' => ['league/flysystem-aws-s3-v3:^3.0', 'aws/aws-sdk-php', 'multiapi/arco-laravel:^0.33']],
             self::requirements(App::make('shop')->storage('files')),
         );
         self::assertSame(['cache()' => ['aws/aws-sdk-php']], self::requirements(App::make('shop')->cache()));
         self::assertSame(
-            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.32']],
+            ['failedJobsTable()' => ['aws/aws-sdk-php', 'multiapi/arco-laravel:^0.33']],
             self::requirements(App::make('shop')->failedJobsTable()),
         );
         self::assertSame([], self::requirements(App::make('shop')));
@@ -36,7 +36,7 @@ final class PackageRequirementsTest extends TestCase
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('usage', routes: ['/api/usage'])->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         self::assertSame(
-            ['http()' => [['multiapi/arco-laravel:^0.32', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]]],
+            ['http()' => [['multiapi/arco-laravel:^0.33', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', null]]],
             PackageRequirements::forConfig($config),
         );
     }
@@ -45,7 +45,7 @@ final class PackageRequirementsTest extends TestCase
     {
         $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         self::assertSame(
-            ["web('event')" => [['multiapi/arco-laravel:^0.32', 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]]],
+            ["web('event')" => [['multiapi/arco-laravel:^0.33', 'vendor/multiapi/arco-laravel/src/Http/LoopOptions.php', null]]],
             PackageRequirements::forConfig($config),
         );
     }
@@ -56,13 +56,24 @@ final class PackageRequirementsTest extends TestCase
         $config = ConfigResolver::resolve($app->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         $features = PackageRequirements::forConfig($config);
         self::assertSame(
-            ['multiapi/arco-laravel:^0.32', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy'],
+            ['multiapi/arco-laravel:^0.33', 'vendor/multiapi/arco-laravel/src/Http/LambdaHttpLoop.php', 'trustedProxy'],
             $features["http(via: 'domain')"][0],
         );
         self::assertArrayHasKey('http()', $features);
 
         $url = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->http('status', routes: ['/s'])->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
         self::assertArrayNotHasKey("http(via: 'domain')", PackageRequirements::forConfig($url));
+    }
+
+    public function test_a_cdn_storage_needs_the_bridge_that_signs_cloudfront_urls(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->domain('shop.example.com')->storage('files', cdn: true)->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        $features = PackageRequirements::forConfig($config);
+        self::assertSame([['multiapi/arco-laravel:^0.33', 'vendor/multiapi/arco-laravel/src/Storage/CloudFrontS3Adapter.php', null]], $features['storage(cdn)']);
+        self::assertFileExists(dirname(__DIR__, 3) . '/packages/arco-laravel/' . substr($features['storage(cdn)'][0][1], strlen('vendor/multiapi/arco-laravel/')));
+
+        $plain = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->storage('files')->environment('production', fn (Environment $e) => $e)->toArray(), 'production');
+        self::assertArrayNotHasKey('storage(cdn)', PackageRequirements::forConfig($plain));
     }
 
     public function test_the_via_domain_marker_is_in_the_real_loop_file(): void
