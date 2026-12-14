@@ -957,6 +957,7 @@ name add to each other.
 | `cors` | none | Origins a browser may call the bucket from: `https://example.com`, `http://localhost:5173` or `*`. One CORS rule allows `GET`, `PUT`, `POST` and `HEAD` with any header (max age 3000 seconds) |
 | `existing` | none | Name of an S3 bucket Arco does not manage (below) |
 | `default` | first storage | The storage behind Laravel's default disk; at most one storage may say `default: true` |
+| `cdn` | off | Serve the bucket through the environment's CloudFront distribution at a path: `true` is `/<name>`, a string is the path (`'/downloads'`), `false` turns it off in an environment; see [Serving a bucket through the domain](#serving-a-bucket-through-the-domain-cdn) |
 
 - App and environment storage merge by name: the environment's options go over the app's for that storage
   (an environment's `public` list replaces the app's list as a whole), new names are added, and
@@ -1003,6 +1004,25 @@ Arco sets these variables on the web, console and worker functions:
   (`composer require league/flysystem-aws-s3-v3 "^3.0"`), and the named disks need `multiapi/arco-laravel`
   0.6 or later. With storage in `arco.php`, the deploy checks the package for all three before any change
   and stops with the `composer require` line to run when one is missing.
+
+### Serving a bucket through the domain (`cdn`)
+
+```php
+->domain('shop.example.com')
+->storage('files', cdn: true)          // served at https://shop.example.com/files
+->storage('docs', cdn: '/downloads')   // served at https://shop.example.com/downloads
+```
+
+`cdn` puts the bucket behind the environment's CloudFront distribution, at one path of the domain. Keep in mind:
+
+- The path is **reserved for the bucket**: app routes under it (a Laravel route at `/files/...`) are no longer reached.
+- It needs `domain()` in that environment, a bucket Arco creates (not `existing:`) and a PHP app; any of those missing is a
+  validation error. It is not served on tenant domains.
+- The path is one segment of lowercase letters, digits, `-` and `_` (`/files`), no trailing slash; two storages cannot
+  share one, and it cannot be the first segment of a route of an `http()` function with `via: 'domain'`.
+- Each cdn storage takes one CloudFront cache behavior plus one per `public` prefix, counted toward the distribution's
+  behavior quota.
+- An account holds at most 10 CloudFront key groups, and each environment with `cdn` uses one.
 
 ### Public prefixes
 

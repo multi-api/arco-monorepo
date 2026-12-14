@@ -761,6 +761,48 @@ final class ValidatorTest extends TestCase
         self::assertContains('validation.storage_default_twice', $this->queueErrors(App::make('shop')->storage('a', default: true)->storage('b', default: true)));
     }
 
+    public function test_storage_cdn_valid(): void
+    {
+        $app = App::make('shop')->domain('shop.example.com')->storage('files', cdn: true, public: ['avatars/'])->storage('docs', cdn: '/downloads')
+            ->http('api', routes: ['/api/*'], via: 'domain');
+        self::assertSame([], $this->queueErrors($app));
+    }
+
+    public function test_storage_cdn_errors(): void
+    {
+        $d = fn () => App::make('shop')->domain('shop.example.com');
+        self::assertContains('validation.storage_cdn_domain', $this->queueErrors(App::make('shop')->storage('files', cdn: true)));
+        self::assertContains('validation.storage_cdn_existing', $this->queueErrors($d()->storage('files', existing: 'legacy-bucket', cdn: true)));
+        foreach (['files', '/Files', '/a/b', '/files/', '/', '/a.b'] as $path) {
+            self::assertContains('validation.storage_cdn_path', $this->queueErrors($d()->storage('files', cdn: $path)), $path);
+        }
+        self::assertContains('validation.storage_cdn_path_twice', $this->queueErrors($d()->storage('a', cdn: '/x')->storage('b', cdn: '/x')));
+        foreach (['/files/*', '/files', '/files/x/*'] as $route) {
+            self::assertContains('validation.storage_cdn_path_clash', $this->queueErrors($d()->storage('files', cdn: true)->http('h', routes: [$route], via: 'domain')), $route);
+        }
+        // A function reached by its own URL, or a different segment, does not clash.
+        self::assertNotContains('validation.storage_cdn_path_clash', $this->queueErrors($d()->storage('files', cdn: true)->http('h', routes: ['/files/*'])));
+        self::assertNotContains('validation.storage_cdn_path_clash', $this->queueErrors($d()->storage('files', cdn: true)->http('h', routes: ['/files-x/*'], via: 'domain')));
+    }
+
+    public function test_storage_cdn_refused_for_process_apps(): void
+    {
+        $layer = new \Multiapi\Arco\Config\ConfigLayer('layer.json', 'shop', 'us-east-1', 'production', ['domains' => ['shop.example.com'], 'storage' => ['files' => ['cdn' => true]]]);
+        $raw = ConfigResolver::layerOnly($layer);
+        $raw['process'] = ['language' => 'go'];
+        $config = ConfigResolver::resolve($raw, 'production', $layer);
+        $keys = array_map(fn (array $e): string => $e['key'], (new Validator())->validate($config, sys_get_temp_dir())->errors);
+        self::assertContains('validation.storage_cdn_process', $keys);
+    }
+
+    public function test_storage_cdn_behaviors_count_toward_the_distribution_quota(): void
+    {
+        $prefixes = array_map(fn (int $i): string => "p$i/", range(1, 75));
+        $app = App::make('shop')->domain('shop.example.com')->storage('files', cdn: true, public: $prefixes);
+        self::assertContains('config.http_via_domain_too_many_routes', $this->queueErrors($app));
+        self::assertNotContains('config.http_via_domain_too_many_routes', $this->queueErrors(App::make('shop')->domain('shop.example.com')->storage('files', cdn: true, public: array_slice($prefixes, 0, 74))));
+    }
+
     public function test_laravels_own_disk_names_are_not_storage_names(): void
     {
         foreach (['s3', 'public', 'local'] as $name) {

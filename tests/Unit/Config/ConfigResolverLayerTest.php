@@ -367,6 +367,15 @@ final class ConfigResolverLayerTest extends TestCase
         self::assertSame([['key' => 'config.layer_adopt_waiting', 'params' => ['kind' => 'queue', 'name' => 'emails', 'file' => 'arco.php']]], $config->notes);
     }
 
+    public function test_layer_storage_cdn(): void
+    {
+        $cdn = fn (mixed $value) => ConfigResolver::resolve(self::raw(), 'production', self::layer(['storage' => ['files' => ['cdn' => $value]]]))->storage[0]->cdn;
+
+        self::assertSame('/files', $cdn(true));
+        self::assertSame('/x', $cdn('/x'));
+        self::assertNull($cdn(false));
+    }
+
     public function test_adopt_entry_is_used_when_arco_php_does_not_declare_it(): void
     {
         $config = ConfigResolver::resolve(self::raw(), 'production', self::layer([
