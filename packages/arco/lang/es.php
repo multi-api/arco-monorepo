@@ -30,7 +30,6 @@ return [
     'config.web_memory' => 'web(): memory debe estar entre 128 y 10240 MB, recibió {memory}.',
     'config.web_warm' => 'web(): warm debe estar entre 1 y 60 minutos, o false para desactivar el calentamiento, recibió {warm}.',
     'config.web_api_invalid' => 'web() api debe ser "http" o "rest", no "{api}".',
-    'config.web_rest_domain' => 'domain() todavía no funciona con web(\'event\', api: \'rest\'): quita domain() o usa api: \'http\'.',
     'config.web_requests_per_process' => 'web(): requestsPerProcess debe ser al menos 1, recibió {value}.',
     'config.web_event_timeout' => 'web("event"): timeout es de {timeout} segundos, pero API Gateway responde dentro de 30 segundos. Usa {max} o menos.',
     'config.web_event_auth' => 'web("event"): auth("iam") necesita la Function URL del modo por defecto. Usa auth("public") o web("function").',

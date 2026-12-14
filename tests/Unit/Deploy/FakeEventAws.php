@@ -2,6 +2,7 @@
 
 namespace Multiapi\Arco\Tests\Unit\Deploy;
 
+use Aws\ApiGateway\Exception\ApiGatewayException;
 use Aws\ApiGatewayV2\Exception\ApiGatewayV2Exception;
 use Aws\CloudFormation\Exception\CloudFormationException;
 use Aws\CommandInterface;
@@ -46,6 +47,8 @@ final class FakeEventAws
     public string $distributionStatus = 'Deployed';
     /** @var array<string, array{id: string, tags: array<string, string>}> HTTP APIs by name */
     public array $apis = [];
+    /** @var array<string, array{id: string, tags: array<string, string>}> REST APIs by name */
+    public array $restApis = [];
     /** @var array<string, array{description: string, tags: array<string, string>}> EventBridge rules by name */
     public array $rules = [];
     /** @var array<string, string> role name => description; tags are shop/production */
@@ -120,6 +123,10 @@ final class FakeEventAws
     {
         // Lambda Web shares Lambda's host: its parameters are camelCase.
         $lambdaWeb = array_key_exists('functionName', $params) || array_key_exists('resource', $params) || array_key_exists('resourceArn', $params);
+        // Before the generic GetResources (tagging): a REST API's resources share the operation name.
+        if (str_starts_with($host, 'apigateway.') && array_key_exists('restApiId', $params)) {
+            return $this->restApi($op, $params);
+        }
         if (is_string($params['Bucket'] ?? null) && str_contains($params['Bucket'], '-assets-')) {
             return $this->assets($op, $params);
         }
@@ -390,6 +397,9 @@ final class FakeEventAws
     /** @param array<string, mixed> $params */
     private function api(string $op, array $params): Result
     {
+        if (array_key_exists('restApiId', $params) || in_array($op, ['GetRestApis', 'CreateRestApi'], true)) {
+            return $this->restApi($op, $params);
+        }
         switch ($op) {
             case 'GetApis':
                 $items = [];
@@ -412,6 +422,53 @@ final class FakeEventAws
                 foreach ($this->apis as $name => $api) {
                     if ($api['id'] === $params['ApiId']) {
                         unset($this->apis[$name]);
+                    }
+                }
+                return new Result([]);
+        }
+        return $this->empty($op);
+    }
+
+    /**
+     * API Gateway REST APIs (v1, `api: 'rest'`): kept in $restApis by name; resources, methods and stages answer as for
+     * a new API (root only, no methods, the stage without settings).
+     *
+     * @param array<string, mixed> $params
+     */
+    private function restApi(string $op, array $params): Result
+    {
+        switch ($op) {
+            case 'GetRestApis':
+                $items = [];
+                foreach ($this->restApis as $name => $api) {
+                    $items[] = ['name' => $name, 'id' => $api['id'], 'tags' => $api['tags']];
+                }
+                return new Result(['items' => $items]);
+            case 'CreateRestApi':
+                $id = 'rest' . (count($this->restApis) + 1);
+                $this->restApis[(string) $params['name']] = ['id' => $id, 'tags' => is_array($params['tags'] ?? null) ? $params['tags'] : []];
+                return new Result(['id' => $id, 'binaryMediaTypes' => $params['binaryMediaTypes'] ?? []]);
+            case 'GetRestApi':
+                return new Result(['id' => $params['restApiId'], 'binaryMediaTypes' => ['*/*']]);
+            case 'GetResources':
+                return new Result(['items' => [['id' => 'root', 'path' => '/']]]);
+            case 'CreateResource':
+                return new Result(['id' => 'proxy', 'path' => '/{proxy+}']);
+            case 'GetMethod':
+                throw AwsMocks::error(ApiGatewayException::class, $op, 'NotFoundException', 404);
+            case 'GetStage':
+                return new Result(['stageName' => 'live', 'methodSettings' => []]);
+            case 'PutMethod':
+            case 'PutIntegration':
+            case 'CreateDeployment':
+            case 'UpdateStage':
+            case 'UpdateRestApi':
+            case 'TagResource':
+                return new Result([]);
+            case 'DeleteRestApi':
+                foreach ($this->restApis as $name => $api) {
+                    if ($api['id'] === $params['restApiId']) {
+                        unset($this->restApis[$name]);
                     }
                 }
                 return new Result([]);

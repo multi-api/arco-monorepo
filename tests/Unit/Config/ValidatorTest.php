@@ -118,9 +118,8 @@ final class ValidatorTest extends TestCase
         self::assertSame([], $this->errorKeys(App::make('shop')->region('us-east-1')->web('event', api: 'rest')->environment('production')));
         self::assertSame([], $this->errorKeys(App::make('shop')->region('us-east-1')->web('event')->environment('production')));
         self::assertContains('config.web_api_invalid', $this->errorKeys(App::make('shop')->region('us-east-1')->web('event', api: 'graphql')->environment('production')));
-        // domain() is not supported with a REST API yet.
-        self::assertContains('config.web_rest_domain', $this->errorKeys(App::make('shop')->region('us-east-1')->web('event', api: 'rest')->domain('app.example.com')->environment('production')));
-        self::assertNotContains('config.web_rest_domain', $this->errorKeys(App::make('shop')->region('us-east-1')->web('event')->domain('app.example.com')->environment('production')));
+        // domain() works with either API (the REST API's stage becomes the distribution's origin path).
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->domain('app.example.com')->environment('production')));
     }
 
     public function test_php_ini_keys_and_values_are_checked(): void

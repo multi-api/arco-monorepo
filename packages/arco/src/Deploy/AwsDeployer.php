@@ -2057,7 +2057,10 @@ final class AwsDeployer implements Deployer
     {
         $secret = $result->originSecret ?? throw new \LogicException('Event mode with domain() has an origin secret (prepare()).');
         $assets = $this->assets[$config->webFunctionName()] ?? throw new \LogicException('uploadAssets() runs before attachDomains() in event mode.');
-        $default = new StackOrigin(self::EVENT_WEB_ORIGIN, $result->domainName, StackOrigin::NONE, min($config->timeout + 2, 60), [EventWebFunction::ORIGIN_HEADER => $secret]);
+        // A REST API's address carries its stage (`<id>.execute-api.<region>.amazonaws.com/live`): CloudFront takes the
+        // host as the origin and the stage as its origin path, so the viewer's /foo reaches the API as /live/foo.
+        [$apiHost, $apiPath] = self::splitWebAddress($result->domainName);
+        $default = new StackOrigin(self::EVENT_WEB_ORIGIN, $apiHost, StackOrigin::NONE, min($config->timeout + 2, 60), [EventWebFunction::ORIGIN_HEADER => $secret], $apiPath);
         $routes = array_map(static fn (string $path): StackRoute => new StackRoute($path, self::ASSETS_ORIGIN, false, true), AssetsBucket::paths($assets['keys']));
         $origins = $routes === [] ? [] : [new StackOrigin(self::ASSETS_ORIGIN, $assets['bucket'] . '.s3.' . $config->region . '.amazonaws.com', StackOrigin::S3, 30)];
         [$storageOrigins, $storageRoutes] = $this->storageStack($config);
@@ -2084,7 +2087,7 @@ final class AwsDeployer implements Deployer
             }
             $this->allowCdn($config, $distributionId, $step);
         };
-        $domains = $this->customDomains($config)->deploy($config, $result->domainName, [], self::tags($config), $step, $onDistribution, $origins, $routes, $default);
+        $domains = $this->customDomains($config)->deploy($config, $apiHost, [], self::tags($config), $step, $onDistribution, $origins, $routes, $default);
         return $result->withDomains($domains);
     }
 
@@ -3714,6 +3717,17 @@ final class AwsDeployer implements Deployer
         $host = (string) parse_url($url, PHP_URL_HOST);
         $path = rtrim((string) parse_url($url, PHP_URL_PATH), '/');
         return $host . $path;
+    }
+
+    /**
+     * webAddress() back into host and path (`/live`, or '' for an HTTP API).
+     *
+     * @return array{string, string}
+     */
+    private static function splitWebAddress(string $address): array
+    {
+        $slash = strpos($address, '/');
+        return $slash === false ? [$address, ''] : [substr($address, 0, $slash), rtrim(substr($address, $slash), '/')];
     }
 
     private function webGateway(AppConfig $config): WebFrontDoor

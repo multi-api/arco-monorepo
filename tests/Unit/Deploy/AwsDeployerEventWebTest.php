@@ -30,9 +30,9 @@ final class AwsDeployerEventWebTest extends TestCase
     /** @var list<array{0: string, 1: array<string, string|int>}> */
     private array $steps = [];
 
-    private function config(bool $domain = false, int|false $warm = 5, ?int $maxInstances = null, string $region = 'us-east-1'): AppConfig
+    private function config(bool $domain = false, int|false $warm = 5, ?int $maxInstances = null, string $region = 'us-east-1', string $api = 'http'): AppConfig
     {
-        $app = App::make('shop')->console()->region($region)->web('event', warm: $warm);
+        $app = App::make('shop')->console()->region($region)->web('event', warm: $warm, api: $api);
         if ($domain) {
             $app->domain(['shop.example.com'])->dns(false)->certificate(self::CERTIFICATE);
         }
@@ -749,6 +749,40 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertStringNotContainsString($secret, json_encode($this->steps, JSON_THROW_ON_ERROR), 'the secret is never a step parameter');
         self::assertNotContains('GetDistribution', $aws->calls, 'no switch, no wait');
         self::assertSame([], array_values(array_intersect($aws->calls, ['DeleteWebFunction', 'DeleteBucket', 'DeleteApi'])));
+    }
+
+    public function test_event_with_a_rest_api_and_a_domain_puts_the_stage_in_the_origin_path(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->region = 'sa-west-1';
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true, region: 'sa-west-1', api: 'rest');
+
+        [$prepared, $result] = $this->deployEvent($deployer, $config);
+        self::assertSame('https://rest1.execute-api.sa-west-1.amazonaws.com/live', $result->url(), 'the /up check goes through the stage');
+        $result = $deployer->attachDomains($config, $result, ['/build/*'], $this->step(), '/up');
+        $deployer->prune($config, $prepared, $this->step());
+
+        $template = json_decode((string) $aws->stacks['arco-shop-production']['template'], true);
+        $api = $template['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'][0];
+        self::assertSame('arco-web', $api['Id']);
+        self::assertSame('rest1.execute-api.sa-west-1.amazonaws.com', $api['DomainName'], 'the host only: CloudFront refuses a path in DomainName');
+        self::assertSame('/live', $api['OriginPath'], 'the viewer\'s /foo reaches the REST API as /live/foo');
+        self::assertSame([['HeaderName' => 'x-arco-origin', 'HeaderValue' => (string) $result->originSecret]], $api['OriginCustomHeaders']);
+        self::assertSame(['shop.example.com'], $result->domains);
+        self::assertNotContains('CreateApi', $aws->calls, 'no HTTP API in a REST API environment');
+    }
+
+    public function test_event_with_an_http_api_and_a_domain_has_no_origin_path(): void
+    {
+        $aws = new FakeEventAws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true);
+
+        [, $result] = $this->deployEvent($deployer, $config);
+        $deployer->attachDomains($config, $result, [], $this->step(), '/up');
+        $template = json_decode((string) $aws->stacks['arco-shop-production']['template'], true);
+        self::assertArrayNotHasKey('OriginPath', $template['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'][0]);
     }
 
     public function test_event_without_domain_has_no_bucket(): void

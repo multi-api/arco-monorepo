@@ -114,7 +114,8 @@ mode only. sa-west-1 has no Lambda Web Functions, so the web runs as a classic f
 the validator refuses the region without it (`validation.region_event_only`). It has no API Gateway HTTP APIs either,
 so there event mode takes `api: 'rest'` (`->web('event', api: 'rest')`, which `init` writes; the default HTTP API is
 refused, `validation.region_http_api`): a REST API at `https://<id>.execute-api.sa-west-1.amazonaws.com/live` (the
-stage is part of the URL; the app gets `/live` as its base path), with no `domain()` for now (`config.web_rest_domain`).
+stage is part of the URL; the app gets `/live` as its base path). `domain()` works there too: CloudFront sends requests
+to the REST API with the stage as origin path, so the app answers on your domain without `/live`.
 Lambda function URLs are missing there too, so `http()` functions are refused (`validation.region_http`). Aurora DSQL is
 not offered there either.
 
