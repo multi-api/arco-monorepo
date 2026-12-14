@@ -35,6 +35,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=arco-test:php84
 # Bump procedure: docs/maintainers/e2e.md.
 FLOCI_IMAGE=floci/floci:nightly-11082026
+# The image Floci runs provided.al2023 functions on (the example app's web, console, queue and HTTP functions).
+LAMBDA_IMAGE=public.ecr.aws/lambda/provided:al2023
 CONTEXT="$ROOT/docker/test"
 
 # Rebuild only when the Dockerfile changed since the image was built.
@@ -113,6 +115,11 @@ e2e() {
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
 
+  # Floci pulls the Lambda base image at the first function's first invoke, inside the first deploy; pulled here
+  # meanwhile, Floci finds it on the host. A failed pull only means Floci pulls it then, as before.
+  docker pull --quiet --platform linux/arm64 "$LAMBDA_IMAGE" >/dev/null 2>&1 &
+  pull=$!
+
   docker volume create "$data" >/dev/null
   docker run -d --name "$floci" \
     --mount "type=volume,source=$data,target=/app/data" \
@@ -136,6 +143,7 @@ e2e() {
     sleep 2
   done
 
+  wait "$pull" || true
   gid=$(docker run --rm --network none --mount "type=bind,source=$sock,target=$sock" "$IMAGE" stat -c %g "$sock")
   status=0
   # shellcheck disable=SC2086

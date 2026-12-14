@@ -48,6 +48,40 @@ final class FlociE2eTest extends TestCase
     private const ENV = 'floci';
     private const ZONE = 'arco-e2e.test';
     private const DOMAIN = 'app.arco-e2e.test';
+    private const LAYER_APP = 'arco-e2e-layer';
+    private const EVENT_ENV = 'floci-event';
+    /**
+     * The redeploy, layer and event deploys run as Arco Cloud runs them: zips deflated at level 1 and no wait for the
+     * cold start (about 10-15 s less each on the 4 vCPU runner). The first deploy keeps the plain CLI path.
+     */
+    private const AS_CLOUD = ['ARCO_DEFER_COLD_START' => '1'];
+
+    /**
+     * @param list<string> $args what selects the app and environment (`arco remove` and `info` take them too)
+     * @param list<string> $extra deploy-only arguments
+     */
+    private static function start(string $name, array $args, array $extra, string $dir): void
+    {
+        $env = [...static::processEnv(), ...self::AS_CLOUD];
+        $process = new Process([PHP_BINARY, dirname(__DIR__, 2) . '/packages/arco/bin/arco', 'deploy', '--yes', ...$args, ...$extra], $dir, $env === [] ? null : $env, null, 1800);
+        $process->start();
+        self::$parallel[$name] = ['process' => $process, 'began' => microtime(true), 'dir' => $dir, 'args' => $args];
+    }
+
+    /**
+     * Waits for a parallel deploy and hands it to its check, which removes it; the time reported runs from its start.
+     *
+     * @return array{process: Process, began: float, dir: string, args: list<string>}
+     */
+    private static function await(string $name): array
+    {
+        $run = self::$parallel[$name] ?? null;
+        self::assertNotNull($run, "[$name] the deploy was not started (setUpBeforeClass failed before it)");
+        unset(self::$parallel[$name]);
+        $run['process']->wait();
+        self::report("$name deploy", $run['began'], $run['process']->isSuccessful() ? 'ok' : 'FAILED');
+        return $run;
+    }
 
     private static ?string $distribution = null;
     private static bool $deployed = false;
@@ -55,6 +89,15 @@ final class FlociE2eTest extends TestCase
     private static ?Process $jsonDeploy = null;
     /** @var array<string, mixed> `arco info --json` after the deploys */
     private static array $info = [];
+    /**
+     * The layer and event deploys: their own apps and environments, started next to `arco deploy --json` (once the
+     * first deploy has made the shared code bucket) and awaited by their checks. Each: the running process, when it
+     * began, its app copy, and its arguments.
+     *
+     * @var array<string, array{process: Process, began: float, dir: string, args: list<string>}>
+     */
+    private static array $parallel = [];
+    private static ?string $layerMarker = null;
 
     protected static function environment(): string
     {
@@ -85,12 +128,18 @@ final class FlociE2eTest extends TestCase
         }
         fwrite(STDERR, "\n" . self::tail($deploy->getOutput(), 40) . "\n");
 
+        // The layer and event deploys run while the main app redeploys: three apps, no shared resource but the code
+        // bucket, which the first deploy made. About 1.5 minutes less than one after another.
+        self::startLayerDeploy();
+        self::startEventDeploy();
+
         // A redeploy streaming NDJSON: test_deploy_json checks the stream; every later check runs on it.
-        self::$jsonDeploy = self::deploy(json: true);
+        self::$jsonDeploy = self::deploy(json: true, env: self::AS_CLOUD);
         if (! self::$jsonDeploy->isSuccessful()) {
             self::fail("[deploy --json] arco deploy --json failed (exit " . self::$jsonDeploy->getExitCode() . "):\n"
                 . self::tail(self::$jsonDeploy->getOutput(), 40) . "\n" . self::tail(self::$jsonDeploy->getErrorOutput(), 40));
         }
+        self::reportSteps('deploy --json', self::$jsonDeploy);
 
         $data = self::$info = self::readInfo();
         $distribution = $data['distribution'] ?? null;
@@ -100,6 +149,13 @@ final class FlociE2eTest extends TestCase
 
     public static function tearDownAfterClass(): void
     {
+        // A parallel deploy whose check did not run (a filter, a failed setUp) is awaited and removed here.
+        foreach (self::$parallel as $name => $run) {
+            $run['process']->wait();
+            $remove = self::arco(['remove', '--yes', ...$run['args']], 900, $run['dir']);
+            self::report("$name remove", null, $remove->isSuccessful() ? 'ok' : 'FAILED');
+        }
+        self::$parallel = [];
         if (! self::$deployed) {
             return;
         }
@@ -286,10 +342,10 @@ final class FlociE2eTest extends TestCase
      * source cloud and lists the variable by name, never its value. Its own app name, so it does not
      * touch the main deploy.
      */
-    public function test_deploy_with_layer_and_no_arco_php(): void
+    private static function startLayerDeploy(): void
     {
-        $app = 'arco-e2e-layer';
-        $marker = 'layer-value-' . bin2hex(random_bytes(8));
+        $app = self::LAYER_APP;
+        $marker = self::$layerMarker = 'layer-value-' . bin2hex(random_bytes(8));
         $dir = self::copyExample();
         unlink("$dir/arco.php");
         $layer = TempPaths::path('arco-e2e-layer-', '.json');
@@ -307,12 +363,15 @@ final class FlociE2eTest extends TestCase
                 'queues' => ['emails' => ['timeout' => 60, 'tries' => 3]],
             ]],
         ], JSON_PRETTY_PRINT));
-        $withLayer = ['--config-layer=' . $layer, '--no-interaction'];
-
-        $began = microtime(true);
         // No --env: the layer's environment is used.
-        $deploy = self::arco(['deploy', '--yes', ...$withLayer], 1800, $dir);
-        self::report('layer deploy', $began, $deploy->isSuccessful() ? 'ok' : 'FAILED');
+        self::start('layer', ['--config-layer=' . $layer, '--no-interaction'], [], $dir);
+    }
+
+    public function test_deploy_with_layer_and_no_arco_php(): void
+    {
+        $app = self::LAYER_APP;
+        ['process' => $deploy, 'dir' => $dir, 'args' => $withLayer] = self::await('layer');
+        $marker = (string) self::$layerMarker;
         try {
             self::assertTrue($deploy->isSuccessful(), "[layer] arco deploy --config-layer without arco.php failed (exit {$deploy->getExitCode()}):\n"
                 . self::tail($deploy->getOutput() . $deploy->getErrorOutput(), 60));
@@ -380,19 +439,21 @@ final class FlociE2eTest extends TestCase
      * check is skipped as a known Floci gap. Once a Floci image hands out a reachable URL the deploy passes and
      * the whole check runs.
      */
+    private static function startEventDeploy(): void
+    {
+        self::start('event', ['--env=' . self::EVENT_ENV, '--no-interaction'], ['--json'], self::copyExample());
+    }
+
     public function test_event_web_mode(): void
     {
-        $env = 'floci-event';
+        $env = self::EVENT_ENV;
         $function = 'arco-example-floci-event-web';
-        $dir = self::copyExample();
+        ['process' => $deploy, 'dir' => $dir] = self::await('event');
         $lambda = new LambdaClient(self::client());
-
-        $began = microtime(true);
-        $deploy = self::arco(['deploy', '--env=' . $env, '--yes', '--no-interaction', '--json'], 1800, $dir);
-        self::report('event deploy', $began, $deploy->isSuccessful() ? 'ok' : 'FAILED');
         $gap = null;
         try {
             $events = self::ndjson($deploy->getOutput());
+            self::reportSteps('event deploy', $deploy);
             $result = $events === [] ? [] : $events[array_key_last($events)];
             $context = "\n" . self::tail($deploy->getOutput(), 30) . "\n" . self::tail($deploy->getErrorOutput(), 20);
             $started = static fn (string $key): array => array_values(array_filter($events, static fn (array $e): bool => $e['type'] === 'step' && ($e['key'] ?? null) === $key));
@@ -485,6 +546,29 @@ final class FlociE2eTest extends TestCase
     }
 
     /** @return list<array<string, mixed>> the JSON lines of an NDJSON stdout (other lines are left out) */
+    /**
+     * Where a `--json` deploy spent its time, for finding what to speed up: the wait before its first step, then in
+     * order each step that took half a second or more (a step's elapsed_ms runs until the next step starts, so it
+     * covers the work done after its message), and the time after its last step.
+     */
+    private static function reportSteps(string $label, Process $deploy): void
+    {
+        $steps = array_values(array_filter(self::ndjson($deploy->getOutput()), static fn (array $e): bool => $e['type'] === 'step'));
+        $start = $deploy->getStartTime();
+        $end = $deploy->getLastOutputTime() ?? microtime(true);
+        $times = array_filter(array_map(static fn (array $e): int|false => strtotime((string) ($e['at'] ?? '')), $steps));
+        if ($times === []) {
+            return;
+        }
+        $done = array_filter($steps, static fn (array $e): bool => ($e['status'] ?? null) === 'done' && is_int($e['elapsed_ms'] ?? null) && $e['elapsed_ms'] >= 500);
+        $parts = [sprintf('before the first step %.0f s', min($times) - $start)];
+        foreach ($done as $step) {
+            $parts[] = sprintf('%s %.1f s', $step['key'], $step['elapsed_ms'] / 1000);
+        }
+        $parts[] = sprintf('after the last step %.0f s', $end - max($times));
+        fwrite(STDERR, "[e2e] $label steps: " . implode(', ', $parts) . "\n");
+    }
+
     private static function ndjson(string $stdout): array
     {
         $events = [];
