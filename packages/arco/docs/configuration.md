@@ -981,7 +981,8 @@ Arco sets these variables on the web, console and worker functions:
 | `FILESYSTEM_DISK` | `s3` |
 | `AWS_BUCKET` | the default storage's bucket |
 | `AWS_URL` | `https://<bucket>.s3.<region>.amazonaws.com` of the default storage |
-| `ARCO_STORAGE` | JSON map of every storage name to its bucket and URL |
+| `ARCO_STORAGE` | JSON map of every storage name to its bucket and URL; a cdn storage's entry also has `"cdn":{"url":"https://<domain><path>"}` and its `url` is the same base |
+| `ARCO_CDN_KEY` | `arco-ssm:/arco/<app>/<env>/cdn-key`, the CloudFront signing key (only with a cdn storage; Laravel reads it to sign `temporaryUrl()`) |
 
 - The default storage is Laravel's stock `s3` disk, and the default disk: `Storage::put(...)` writes to it
   and `Storage::url($path)` gives `https://<bucket>.s3.<region>.amazonaws.com/<path>` (readable by anyone only
@@ -1023,7 +1024,7 @@ Arco sets these variables on the web, console and worker functions:
 - Each cdn storage takes one CloudFront cache behavior plus one per `public` prefix, counted toward the distribution's
   behavior quota.
 - By default CloudFront allows 10 public keys and 10 key groups per account. Each environment with `cdn` uses one key
-  group and up to two public keys (two while a rotation is under way), so about 4 or 5 cdn environments fit before you
+  group and up to two public keys (two while a rotation is under way), so up to 5 cdn environments fit before you
   ask AWS to raise the quotas.
 - The `public` prefixes of a cdn storage go through the CDN too (no signature). They are cached only when the object
   sets `Cache-Control`: the default TTL is 0.
@@ -1037,7 +1038,7 @@ Arco sets these variables on the web, console and worker functions:
   next deploy deletes them.
 - `arco rollback` to a version from before a cdn turn-off cannot start once the key is deleted (`secrets_missing`):
   turn `cdn` back on and deploy instead.
-- Process apps (no `domain()`) are refused by the validation.
+- Process apps (Go and others) are refused by the validation, with or without `domain()`.
 
 Signed URLs live at most 7 days. To rotate the signing key run `arco storage:rotate-key --env=<env>`: the new key is
 trusted next to the current one, functions that start from then on sign with it, and the older key is deleted. The
