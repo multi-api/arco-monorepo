@@ -5,6 +5,8 @@ namespace Multiapi\Arco\Laravel;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Filesystem\AwsS3V3Adapter;
+use Illuminate\Filesystem\FilesystemManager;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\ServiceProvider;
@@ -19,6 +21,8 @@ use Multiapi\Arco\Laravel\Log\LogContext;
 use Multiapi\Arco\Laravel\Queue\ArcoSqsConnector;
 use Multiapi\Arco\Laravel\Queue\ArcoSqsQueue;
 use Multiapi\Arco\Laravel\Queue\LambdaWorker;
+use Multiapi\Arco\Laravel\Storage\CloudFrontS3Adapter;
+use Multiapi\Arco\Laravel\Storage\CloudFrontUrls;
 use Multiapi\Arco\Laravel\Contracts\TenantDomains;
 use Multiapi\Arco\Laravel\TenantDomains\Exceptions\TenantDomainsUnavailable;
 use Multiapi\Arco\Laravel\TenantDomains\LambdaTenantDomains;
@@ -142,6 +146,13 @@ final class ArcoServiceProvider extends ServiceProvider
         if (! is_array($storage) || $config === null) {
             return;
         }
+        $cdn = [];
+        foreach ($storage as $entry) {
+            if (is_array($entry) && is_string($entry['bucket'] ?? null) && is_array($entry['cdn'] ?? null) && is_string($entry['cdn']['url'] ?? null)) {
+                $cdn[$entry['bucket']] = $entry['cdn']['url'];
+            }
+        }
+        $this->signThroughCloudFront($cdn);
         foreach ($storage as $name => $entry) {
             if (! is_string($name) || $name === '' || str_contains($name, '.') || ! is_array($entry) || ! is_string($entry['bucket'] ?? null)) {
                 continue;
@@ -160,6 +171,43 @@ final class ArcoServiceProvider extends ServiceProvider
                 ...(Env::get('AWS_USE_PATH_STYLE_ENDPOINT') === 'true' ? ['use_path_style_endpoint' => true] : []),
             ]);
         }
+    }
+
+    /**
+     * Storages served through the CDN (`cdn` in ARCO_STORAGE, bucket => CDN base): every s3 disk on one of those buckets,
+     * the named disk above or the app's own (the stock `s3` disk with FILESYSTEM_DISK=s3 and AWS_BUCKET), gets
+     * CloudFront signed temporary URLs. The disk config stays as it is; only Laravel's s3 driver is wrapped, when the
+     * filesystem manager is resolved. An app that registers its own `s3` driver afterwards replaces this. Without a
+     * valid ARCO_CDN_KEY nothing changes: S3 presigned URLs, as before.
+     *
+     * @param array<string, string> $cdn
+     */
+    private function signThroughCloudFront(array $cdn): void
+    {
+        if ($cdn === []) {
+            return;
+        }
+        $wrap = static function (mixed $manager) use ($cdn): void {
+            if (! $manager instanceof FilesystemManager) {
+                return;
+            }
+            $urls = CloudFrontUrls::fromEnvironment();
+            if ($urls === null) {
+                return;
+            }
+            // Not static: extend() binds the creator to the manager.
+            $manager->extend('s3', function (mixed $app, array $config) use ($manager, $cdn, $urls): mixed {
+                $disk = $manager->createS3Driver($config);
+                $bucket = $config['bucket'] ?? null;
+                return is_string($bucket) && isset($cdn[$bucket]) && $disk instanceof AwsS3V3Adapter
+                    ? CloudFrontS3Adapter::from($disk, $urls, $cdn[$bucket])
+                    : $disk;
+            });
+        };
+        if ($this->app->resolved('filesystem')) {
+            $wrap($this->app->make('filesystem'));
+        }
+        $this->app->afterResolving('filesystem', $wrap);
     }
 
     /**
@@ -227,8 +275,11 @@ final class ArcoServiceProvider extends ServiceProvider
         return $config instanceof Repository ? $config : null;
     }
 
-    /** @param array<string, mixed> $line */
-    private static function log(array $line): void
+    /**
+     * @internal One JSON log line (stderr, or $log in tests).
+     * @param array<string, mixed> $line
+     */
+    public static function log(array $line): void
     {
         (self::$log ?? LambdaWorker::stderr(...))($line);
     }

@@ -9,6 +9,12 @@ use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Log\LogManager;
 use Multiapi\Arco\Laravel\ArcoServiceProvider;
 use Multiapi\Arco\Laravel\Http\ShareRequestId;
+use Multiapi\Arco\Laravel\Storage\CloudFrontUrls;
+use Multiapi\Arco\Tests\Unit\Laravel\Fixtures\CdnTestKey;
+use Illuminate\Filesystem\FilesystemManager;
+use Illuminate\Filesystem\FilesystemServiceProvider;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -17,8 +23,12 @@ final class ArcoServiceProviderTest extends TestCase
     protected function tearDown(): void
     {
         TrustProxies::flushState();
+        CloudFrontUrls::flushState();
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication(null);
         ArcoServiceProvider::$log = null;
         unset(
+            $_SERVER['ARCO_CDN_KEY'],
             $_SERVER['ARCO'], $_SERVER['AWS_ACCESS_KEY_ID'], $_SERVER['AWS_SECRET_ACCESS_KEY'], $_SERVER['AWS_SESSION_TOKEN'],
             $_SERVER['AWS_REGION'], $_SERVER['AWS_DEFAULT_REGION'], $_SERVER['ARCO_STORAGE'], $_SERVER['ARCO_CACHE_TABLE'],
             $_SERVER['ARCO_FAILED_JOBS_TABLE'], $_SERVER['AWS_USE_PATH_STYLE_ENDPOINT'], $_SERVER['SES_REGION'],
@@ -419,5 +429,129 @@ final class ArcoServiceProviderTest extends TestCase
         $app->make('events')->dispatch('Laravel\\Octane\\Events\\RequestTerminated');
 
         self::assertSame(0, $connection->disconnects);
+    }
+
+    private const CDN_STORAGE = '{"files":{"bucket":"shop-prod-files","url":"https://shop.example.com/files","cdn":{"url":"https://shop.example.com/files"}},'
+        . '"exports":{"bucket":"shop-prod-exports","url":"https://shop-prod-exports.s3.sa-east-1.amazonaws.com"}}';
+
+    /** An app whose default disk is Laravel's stock s3 disk pointed at the cdn storage's bucket (FILESYSTEM_DISK=s3, AWS_BUCKET). */
+    private static function cdnApp(): FilesystemManager
+    {
+        self::lambdaCredentials();
+        $_SERVER['ARCO_STORAGE'] = self::CDN_STORAGE;
+        $app = new Application(sys_get_temp_dir());
+        $app->instance('config', new Repository(['filesystems' => [
+            'default' => 's3',
+            'disks' => [
+                'local' => ['driver' => 'local', 'root' => sys_get_temp_dir()],
+                'payroll' => [
+                    'driver' => 's3', 'key' => 'ASIA1', 'secret' => 'secret', 'region' => 'sa-east-1',
+                    'bucket' => 'shop-prod-files', 'root' => 'payroll',
+                ],
+                's3' => [
+                    'driver' => 's3', 'key' => 'ASIA1', 'secret' => 'secret', 'region' => 'sa-east-1',
+                    'bucket' => 'shop-prod-files', 'url' => 'https://shop.example.com/files',
+                ],
+            ],
+        ]]));
+        (new ArcoServiceProvider($app))->register();
+        $app->register(FilesystemServiceProvider::class);
+        Facade::setFacadeApplication($app);
+        $manager = $app->make('filesystem');
+        self::assertInstanceOf(FilesystemManager::class, $manager);
+        return $manager;
+    }
+
+    public function test_a_cdn_storage_disk_signs_temporary_urls_through_cloudfront(): void
+    {
+        $_SERVER['ARCO_CDN_KEY'] = CdnTestKey::json();
+        $expires = time() + 300;
+
+        $url = self::cdnApp()->disk('files')->temporaryUrl('payroll/a b.pdf', new \DateTimeImmutable("@$expires"), [
+            'ResponseContentDisposition' => 'attachment; filename="a b.pdf"',
+        ]);
+
+        self::assertStringStartsWith('https://shop.example.com/files/payroll/a%20b.pdf?response-content-disposition=attachment%3B%20filename%3D%22a%20b.pdf%22&Expires=', $url);
+        CdnTestKey::assertSigned($url, $expires);
+    }
+
+    public function test_the_default_stock_s3_disk_on_a_cdn_bucket_signs_through_cloudfront(): void
+    {
+        $_SERVER['ARCO_CDN_KEY'] = CdnTestKey::json();
+        $expires = time() + 300;
+        self::cdnApp();
+
+        $url = Storage::temporaryUrl('a.pdf', new \DateTimeImmutable("@$expires"));
+
+        self::assertStringStartsWith('https://shop.example.com/files/a.pdf?Expires=', $url);
+        CdnTestKey::assertSigned($url, $expires);
+        self::assertSame('https://shop.example.com/files/a.pdf', Storage::url('a.pdf'));
+    }
+
+    public function test_an_app_disk_with_a_root_on_a_cdn_bucket_signs_the_full_key(): void
+    {
+        $_SERVER['ARCO_CDN_KEY'] = CdnTestKey::json();
+        $expires = time() + 300;
+
+        $url = self::cdnApp()->disk('payroll')->temporaryUrl('a.pdf', new \DateTimeImmutable("@$expires"));
+
+        self::assertStringStartsWith('https://shop.example.com/files/payroll/a.pdf?Expires=', $url);
+        CdnTestKey::assertSigned($url, $expires);
+    }
+
+    public function test_a_disk_on_another_bucket_keeps_s3_presigning(): void
+    {
+        $_SERVER['ARCO_CDN_KEY'] = CdnTestKey::json();
+
+        $url = self::cdnApp()->disk('exports')->temporaryUrl('a.pdf', new \DateTimeImmutable('+5 minutes'));
+
+        self::assertStringContainsString('shop-prod-exports', $url);
+        self::assertStringNotContainsString('shop.example.com', $url);
+        self::assertStringContainsString('X-Amz-Signature=', $url);
+    }
+
+    public function test_temporary_upload_urls_of_a_cdn_disk_stay_s3_presigned(): void
+    {
+        $_SERVER['ARCO_CDN_KEY'] = CdnTestKey::json();
+
+        $upload = self::cdnApp()->disk('files')->temporaryUploadUrl('a.pdf', new \DateTimeImmutable('+5 minutes'));
+
+        self::assertIsArray($upload);
+        self::assertIsString($upload['url']);
+        self::assertStringContainsString('shop-prod-files', $upload['url']);
+        self::assertStringContainsString('X-Amz-Signature=', $upload['url']);
+    }
+
+    public function test_an_invalid_cdn_key_keeps_s3_presigning_and_logs_once(): void
+    {
+        $lines = [];
+        ArcoServiceProvider::$log = static function (array $line) use (&$lines): void { $lines[] = $line; };
+        $_SERVER['ARCO_CDN_KEY'] = '{"keyPairId":"K1","privateKey":"not a key"}';
+
+        $manager = self::cdnApp();
+        $first = $manager->disk('files')->temporaryUrl('a.pdf', new \DateTimeImmutable('+5 minutes'));
+        $second = self::cdnApp()->temporaryUrl('a.pdf', new \DateTimeImmutable('+5 minutes'));
+
+        self::assertStringContainsString('X-Amz-Signature=', $first);
+        self::assertStringContainsString('X-Amz-Signature=', $second);
+        self::assertSame([['arco' => 'cdn_key_invalid']], $lines);
+    }
+
+    public function test_storage_without_cdn_never_reads_the_cdn_key(): void
+    {
+        $lines = [];
+        ArcoServiceProvider::$log = static function (array $line) use (&$lines): void { $lines[] = $line; };
+        self::lambdaCredentials();
+        $_SERVER['ARCO_STORAGE'] = '{"exports":{"bucket":"shop-prod-exports","url":"https://e"}}';
+        $_SERVER['ARCO_CDN_KEY'] = 'not json';
+        $app = new Application(sys_get_temp_dir());
+        $app->instance('config', new Repository(['filesystems' => ['disks' => []]]));
+        (new ArcoServiceProvider($app))->register();
+        $app->register(FilesystemServiceProvider::class);
+
+        $url = $app->make('filesystem')->disk('exports')->temporaryUrl('a.pdf', new \DateTimeImmutable('+5 minutes'));
+
+        self::assertStringContainsString('X-Amz-Signature=', $url);
+        self::assertSame([], $lines);
     }
 }

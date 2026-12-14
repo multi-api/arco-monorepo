@@ -1031,6 +1031,21 @@ that still sign with the previous key). `--force` is for a leaked key: it revoke
 signed with them stop working, and warm functions keep signing with a revoked key until they recycle. Run `arco deploy`
 right after `--force`.
 
+In Laravel (`multiapi/arco-laravel`), `temporaryUrl()` of a cdn storage returns a CloudFront signed URL under the
+domain, `https://shop.example.com/files/<key>?Expires=...&Signature=...&Key-Pair-Id=...`, signed in the function with
+no AWS call. No app code changes:
+
+- It applies to every `s3` disk on that storage's bucket: the named disk (`Storage::disk('files')`) and, when the cdn
+  storage is the default one, Laravel's stock `s3` disk, so `Storage::temporaryUrl($path, $expiry)` works too. For a
+  default cdn storage `AWS_URL` is the CDN base, so `Storage::url()` points at the domain as well.
+- Supported options: `ResponseContentDisposition` and `ResponseContentType` (sent as `response-content-disposition`
+  and `response-content-type`, part of what is signed). Any other option throws an `InvalidArgumentException` naming it.
+- The expiry can be at most 7 days away, as with S3 presigned URLs; later throws an `InvalidArgumentException`.
+- Uploads are unchanged: writes go to S3 as before, and `temporaryUploadUrl()` still returns an S3 presigned URL.
+- If the signing key (`ARCO_CDN_KEY`) cannot be read, the function logs `{"arco":"cdn_key_invalid"}` once and those
+  disks keep S3 presigned URLs.
+- An app that registers its own `s3` driver (`Storage::extend('s3', ...)`) replaces this.
+
 ### Public prefixes
 
 `public: ['avatars/']` adds a bucket policy that lets anyone read (`s3:GetObject`) the objects under each
