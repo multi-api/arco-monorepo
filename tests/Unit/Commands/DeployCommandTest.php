@@ -449,7 +449,7 @@ final class DeployCommandTest extends TestCase
         file_put_contents("$this->project/composer.json", '{"require": {"multiapi/arco-laravel": "^0.32"}}');
         // composer install leaves what storage() needs in the staged copy.
         $runner = new FakeRunner(onRun: function (array $command, string $cwd): void {
-            foreach (['vendor/league/flysystem-aws-s3-v3/AwsS3V3Adapter.php' => '<?php', 'vendor/aws/aws-sdk-php/src/Sdk.php' => '<?php', 'vendor/multiapi/arco-laravel/src/ArcoServiceProvider.php' => "<?php Env::get('ARCO_STORAGE');"] as $file => $code) {
+            foreach (['vendor/league/flysystem-aws-s3-v3/AwsS3V3Adapter.php' => '<?php', 'vendor/aws/aws-sdk-php/src/Sdk.php' => '<?php', 'vendor/multiapi/arco-laravel/src/Storage/CloudFrontS3Adapter.php' => '<?php', 'vendor/multiapi/arco-laravel/src/ArcoServiceProvider.php' => "<?php Env::get('ARCO_STORAGE');"] as $file => $code) {
                 if (is_dir($cwd)) {
                     @mkdir(dirname("$cwd/$file"), 0777, true);
                     file_put_contents("$cwd/$file", $code);

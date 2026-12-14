@@ -3,6 +3,11 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## 0.33.0
+
+- **Added:** `temporaryUrl()` on the `s3` disks of a `storage(..., cdn: ...)` bucket returns CloudFront signed URLs
+  (options `ResponseContentDisposition` and `ResponseContentType`, at most 7 days).
+
 ## 0.32.0
 
 - **Added:** the `SES_REGION` variable sets `services.ses.region` on Lambda. Laravel's stock config takes the SES region
