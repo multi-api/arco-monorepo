@@ -3,7 +3,11 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.34.0
+
+Released 2026-12-14. Public suffix list refreshed (`VERSION: 2026-12-12_19-33-27_UTC`). Upgrade `multiapi/arco-laravel`
+to `^0.34` too: the Octane worker for event web mode and `http()` functions is in it, and `arco init` and the deploy
+check now ask for `^0.34`. The real-AWS end-to-end suite was not run for this release; e2e on Floci runs in CI.
 
 - **Changed:** event web mode (`web('event')`) and `http()` functions run every request through Laravel Octane's worker,
   as web functions do, instead of `multiapi/arco-laravel`'s own reset between requests: a sandbox of the app and its
