@@ -1022,7 +1022,22 @@ Arco sets these variables on the web, console and worker functions:
   share one, and it cannot be the first segment of a route of an `http()` function with `via: 'domain'`.
 - Each cdn storage takes one CloudFront cache behavior plus one per `public` prefix, counted toward the distribution's
   behavior quota.
-- An account holds at most 10 CloudFront key groups, and each environment with `cdn` uses one.
+- By default CloudFront allows 10 public keys and 10 key groups per account. Each environment with `cdn` uses one key
+  group and up to two public keys (two while a rotation is under way), so about 4 or 5 cdn environments fit before you
+  ask AWS to raise the quotas.
+- The `public` prefixes of a cdn storage go through the CDN too (no signature). They are cached only when the object
+  sets `Cache-Control`: the default TTL is 0.
+- Cost (state of 2026-12): in `sa-west-1`, data transferred out of S3 directly costs $0.2052/GB, against about
+  $0.11/GB from the CloudFront edges of South America. Check the current [S3](https://aws.amazon.com/s3/pricing/) and
+  [CloudFront](https://aws.amazon.com/cloudfront/pricing/) pricing pages for your region.
+- Turning `cdn` **on**: during the first deploy, new CDN links can answer 404 for a few minutes, until the
+  distribution update finishes.
+- Turning `cdn` **off**: during the deploy the old CDN links stop working (403). The signing keys and the SSM
+  parameter are deleted only once every function has moved; until then the deploy warns `deploy.cdn_keys_kept` and the
+  next deploy deletes them.
+- `arco rollback` to a version from before a cdn turn-off cannot start once the key is deleted (`secrets_missing`):
+  turn `cdn` back on and deploy instead.
+- Process apps (no `domain()`) are refused by the validation.
 
 Signed URLs live at most 7 days. To rotate the signing key run `arco storage:rotate-key --env=<env>`: the new key is
 trusted next to the current one, functions that start from then on sign with it, and the older key is deleted. The
@@ -1043,7 +1058,7 @@ no AWS call. No app code changes:
 - The expiry can be at most 7 days away, as with S3 presigned URLs; later throws an `InvalidArgumentException`.
 - Uploads are unchanged: writes go to S3 as before, and `temporaryUploadUrl()` still returns an S3 presigned URL.
 - If the signing key (`ARCO_CDN_KEY`) cannot be read, the function logs `{"arco":"cdn_key_invalid"}` once and those
-  disks keep S3 presigned URLs.
+  disks keep S3 presigned URLs. A missing `ARCO_CDN_KEY` (variable not set) falls back to S3 presigned URLs as well.
 - An app that registers its own `s3` driver (`Storage::extend('s3', ...)`) replaces this.
 
 ### Public prefixes
