@@ -223,6 +223,7 @@ question either takes its default, is answered by a flag, or stops the command:
 | `scheduler:set` / `scheduler:remove`: "apply now in AWS?" | only `arco.php` is edited | `--apply` (with `--env`) |
 | `init` questions (console, migrations, scheduler, queues, ...) | only what the flags say; prints the `arco ...:add` lines for what it left out | `--console`, `--migrate`, `--scheduler=N`, `--queue=<name>`, ... |
 | `domain:add`: where is the DNS? | error naming the flag to pass when the configured place lacks a zone | `--dns-profile=<p>`, `--dns=cloudflare`, `--dns=manual` |
+| `storage:rotate-key` | none | runs without a prompt; with `--force` it revokes the old keys at once |
 | `secret:set` value | read from stdin | pipe the value in |
 | `tenants:restore` | never asks; `--json` writes one document | `--env=<env>`, `--profile=<name>` (as every AWS command) |
 | `remove` on an environment with customer domains | `--yes` stops with `remove.tenants_need_force`; `--force` on the command line (also with `--json`) is the explicit authorization and nothing asks again | `--force`, only when the user said so |
@@ -238,12 +239,12 @@ would otherwise give.
 
 - **Exit codes:** `0` success, `1` failure. Two exceptions: `arco command` exits with the remote command's own exit
   code, and a deploy stopped by a failing deploy command exits with that command's code.
-- **`--json`** exists on `info`, `info --resources`, `logs`, `queue:list`, `storage:list`, `profile`, `tenants:restore`,
+- **`--json`** exists on `info`, `info --resources`, `logs`, `queue:list`, `storage:list`, `storage:rotate-key`, `profile`, `tenants:restore`,
   `deploy` and `remove`. Every document (every line, for the NDJSON ones) starts with `"schema": 1`; within a schema keys are only
   added, never renamed or removed.
   - `info`, `queue:list`, `storage:list`, `profile`, `tenants:restore` print one JSON document (`tenants:restore` puts the
     error in `error.key`/`error.message`/`error.params` next to an `outcome`). On failure `queue:list`, `storage:list`
-    and `profile` print `{"schema": 1, "error": "..."}`; `info` adds an `error` key when AWS could not be read.
+    and `profile` print `{"schema": 1, "error": "..."}` (`storage:rotate-key` puts `{key, message, params}` in `error`); `info` adds an `error` key when AWS could not be read.
   - `logs --json` prints raw events, one per line.
   - `deploy --json` and `remove --json` print NDJSON on stdout: `step` lines (`key`, `status`: `started`, `done`,
     `warning` or `note`, `params`, `message`), `progress` lines (`key`, `percent`), and exactly one final
@@ -401,6 +402,7 @@ There is no command for `variables()`, `permissions()`, `runtime()`, `deployComm
 | `queue:list` | Each queue from AWS: URL, messages waiting and in flight, dead-letter queue and count, worker version | `--env`, `--profile`, `--json` |
 | `queue:dlq <name>` | Count and a sample (up to 10) of the dead-letter queue | `--env`, `--profile`, `--redrive` (move the messages back: **changes AWS**), `-y/--yes` |
 | `storage:list` | Each storage's bucket, URL and options, and retained buckets no longer in `arco.php` | `--env`, `--profile`, `--json` |
+| `storage:rotate-key` | **Changes AWS** (ask first). Issues a new CloudFront signing key for the environment's `cdn` storages: the key group trusts the current and the new key, the SSM parameter `/arco/<app>/<env>/cdn-key` holds the new one, older keys are deleted. Refused for 8 days after the last rotation. `--force` (leaked key): revokes the old keys at once, so warm functions sign broken URLs until they recycle; run `arco deploy --env=<env>` right after (the command warns). No prompt, so it runs without a terminal. `--json` prints `{"schema": 1, "keyPairId", "removed": [key ids], "forced": bool}`; on failure `{"schema": 1, "error": {"key", "message", "params"?}}` | `--env`, `--profile`, `--force`, `--json` |
 
 Failed jobs are the app's, not AWS's: read them with `vendor/bin/arco command "arco:failed-jobs --json" --env=<env> -n`
 (`--yes` on a protected environment; one JSON line, `{store, total, queues, jobs}`, the 200 newest with their

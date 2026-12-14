@@ -1024,6 +1024,13 @@ Arco sets these variables on the web, console and worker functions:
   behavior quota.
 - An account holds at most 10 CloudFront key groups, and each environment with `cdn` uses one.
 
+Signed URLs live at most 7 days. To rotate the signing key run `arco storage:rotate-key --env=<env>`: the new key is
+trusted next to the current one, functions that start from then on sign with it, and the older key is deleted. The
+command refuses while the current key is less than 8 days old (the 7-day maximum URL plus one day for warm containers
+that still sign with the previous key). `--force` is for a leaked key: it revokes every older key at once, so URLs
+signed with them stop working, and warm functions keep signing with a revoked key until they recycle. Run `arco deploy`
+right after `--force`.
+
 ### Public prefixes
 
 `public: ['avatars/']` adds a bucket policy that lets anyone read (`s3:GetObject`) the objects under each

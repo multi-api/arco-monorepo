@@ -1034,6 +1034,8 @@ return [
     'storage.rotate_key_too_soon' => 'La clave de firma de la CDN de almacenamiento se emitió hace menos de 8 días: las URL firmadas con la clave anterior pueden seguir en uso (duran hasta 7 días). Vuelve a rotarla en {days} días, o usa --force si la clave se filtró (toda URL firmada con una clave anterior deja de funcionar al instante).',
     'storage.rotate_key_too_soon_one_day' => 'La clave de firma de la CDN de almacenamiento se emitió hace menos de 8 días: las URL firmadas con la clave anterior pueden seguir en uso (duran hasta 7 días). Vuelve a rotarla en 1 día, o usa --force si la clave se filtró (toda URL firmada con una clave anterior deja de funcionar al instante).',
     'storage.rotate_key_done' => 'CDN de almacenamiento: nueva clave de firma {keyPairId}; claves quitadas del grupo: {removed}',
+    'storage.rotate_key_no_cdn' => 'Ningún almacenamiento de arco.php para {env} tiene cdn: no hay clave de firma de la CDN de almacenamiento que rotar.',
+    'storage.rotate_key_forced_deploy' => 'Las claves de firma antiguas ya no son de confianza para CloudFront: las funciones calientes que aún firman con una clave revocada generan URL rotas hasta que se reciclen. Ejecuta "arco deploy --env={env}" ahora mismo.',
     'storage.rotate_key_not_deployed' => 'El entorno {env} aún no tiene claves de firma de la CDN de almacenamiento: la rotación es para un entorno desplegado. Despliégalo primero con un almacenamiento que tenga cdn.',
     'storage.list_bucket' => 'Bucket',
     'storage.list_url' => 'URL',
