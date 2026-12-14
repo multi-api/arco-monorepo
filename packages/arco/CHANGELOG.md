@@ -3,7 +3,12 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.35.2
+
+Released 2026-12-14. Public suffix list downloaded again (`VERSION: 2026-12-13_18-26-49_UTC`). `arco info --resources`
+lists CloudFront for apps outside us-east-1; nothing else changed. `multiapi/arco-laravel` and `multiapi/arco-secrets`
+have no changes of their own and follow as 0.35.2. The real-AWS end-to-end suite was not run for this release; e2e on
+Floci runs in CI. No runtime rebuild.
 
 - **Fixed:** `arco info --resources` (and Arco Cloud's map, which reads it) lists the CloudFront distribution, its
   CloudFront function and the us-east-1 certificate of a `domain()` app outside us-east-1. The Tagging API lists those
