@@ -7,6 +7,7 @@ use Aws\Credentials\Credentials;
 use Aws\Credentials\CredentialSources;
 use Aws\MockHandler;
 use Aws\Result;
+use GuzzleHttp\Promise\Create;
 use Multiapi\Arco\Tests\Support\TempPaths;
 use Psr\Http\Message\RequestInterface;
 use Multiapi\Arco\Aws\AwsClients;
@@ -254,6 +255,30 @@ final class AwsClientsTest extends TestCase
         }
         self::assertSame(0, $mock->count());
         self::assertNull($mock->getLastCommand());
+    }
+
+    /**
+     * The same with the SDK's default command handler, as a real deploy has it: only the HTTP layer is replaced, to
+     * see whether a request leaves. Arco 0.34.0 passed a `handler` to the client, which the SDK did not use there, so
+     * GetWebFunction reached AWS in sa-west-1 and the deploy failed with its 403.
+     */
+    public function test_lambda_web_in_a_region_without_web_functions_sends_no_http_request(): void
+    {
+        $sent = 0;
+        $http = static function () use (&$sent): \GuzzleHttp\Promise\PromiseInterface {
+            $sent++;
+            return Create::promiseFor(new \GuzzleHttp\Psr7\Response(200, [], '{}'));
+        };
+        $clients = new AwsClients(null, 'sa-west-1', ['http_handler' => $http, 'credentials' => new Credentials('k', 's')]);
+
+        try {
+            $clients->lambdaWeb()->getWebFunction(['functionName' => 'shop-production']);
+            self::fail('expected ResourceNotFoundException');
+        } catch (\Aws\Exception\AwsException $e) {
+            self::assertSame('ResourceNotFoundException', $e->getAwsErrorCode());
+            self::assertStringContainsString('sa-west-1', $e->getMessage());
+        }
+        self::assertSame(0, $sent);
     }
 
     public function test_lambda_web_in_a_web_functions_region_sends_the_request(): void
