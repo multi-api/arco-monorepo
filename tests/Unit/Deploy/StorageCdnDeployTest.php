@@ -167,6 +167,7 @@ final class StorageCdnDeployTest extends TestCase
 
         try {
             (new AwsDeployer($aws->clients(), AwsMocks::noSleep(), http: $http))->attachDomains($config, new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), ['/build/*'], $this->step(), '/up');
+            self::fail('expected domains.distribution_missing from the fake tenant stack');
         } catch (\Multiapi\Arco\Deploy\DeployException $e) {
             // The fake's tenant stack has no connection group output: the deploy stops right after its template.
             self::assertSame('domains.distribution_missing', $e->key);
@@ -180,7 +181,137 @@ final class StorageCdnDeployTest extends TestCase
         self::assertStringContainsString('/build/*', $tenant, 'the tenant stack still gets what it always had');
     }
 
+    public function test_a_missing_key_group_at_attach_is_refused(): void
+    {
+        $aws = self::aws();
+        self::existingWebFunction($aws);
+
+        try {
+            (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->attachDomains(self::functionConfig(), new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), ['/build/*'], $this->step(), '/up');
+            self::fail('expected deploy.cdn_key_group_missing');
+        } catch (\Multiapi\Arco\Deploy\DeployException $e) {
+            self::assertSame('deploy.cdn_key_group_missing', $e->key);
+            self::assertSame(['group' => self::GROUP], $e->params);
+        }
+        self::assertNotContains('CreateStack', $aws->calls, 'never a distribution without the signed routes the functions already use');
+    }
+
+    public function test_behind_an_emulator_routes_and_policy_still_follow(): void
+    {
+        $log = [];
+        $templates = [];
+        $policy = null;
+        $stackExists = false;
+        $handler = function (\Aws\CommandInterface $command) use (&$log, &$templates, &$policy, &$stackExists): \GuzzleHttp\Promise\PromiseInterface {
+            $name = $command->getName();
+            $log[] = $name;
+            $answer = match ($name) {
+                'ListKeyGroups' => new \Aws\Result(['KeyGroupList' => ['Quantity' => 1, 'Items' => [['KeyGroup' => ['Id' => 'G1', 'KeyGroupConfig' => ['Name' => self::GROUP, 'Items' => ['K1'], 'Comment' => 'Arco shop/production']]]]]]),
+                'DescribeStacks' => $stackExists
+                    ? new \Aws\Result(['Stacks' => [['StackName' => 'arco-shop-production', 'StackStatus' => 'CREATE_COMPLETE', 'Tags' => [['Key' => 'arco:app', 'Value' => 'shop'], ['Key' => 'arco:environment', 'Value' => 'production']],
+                        'Outputs' => [['OutputKey' => 'DistributionId', 'OutputValue' => 'E123'], ['OutputKey' => 'DistributionDomain', 'OutputValue' => 'd111.cloudfront.net']]]]])
+                    : AwsMocks::error(\Aws\CloudFormation\Exception\CloudFormationException::class, $name, 'ValidationError', 400, 'Stack with id arco-shop-production does not exist'),
+                'DescribeCertificate' => new \Aws\Result(['Certificate' => ['CertificateArn' => self::CERTIFICATE, 'DomainName' => 'shop.example.com', 'SubjectAlternativeNames' => ['shop.example.com'], 'Status' => 'ISSUED', 'Type' => 'AMAZON_ISSUED', 'KeyAlgorithm' => 'RSA-2048']]),
+                'CreateStack' => (function () use ($command, &$templates, &$stackExists): \Aws\Result {
+                    $templates[] = (string) $command['TemplateBody'];
+                    $stackExists = true;
+                    return new \Aws\Result([]);
+                })(),
+                'GetBucketPolicy' => AwsMocks::error(\Aws\S3\Exception\S3Exception::class, $name, 'NoSuchBucketPolicy', 404),
+                'PutBucketPolicy' => (function () use ($command, &$policy): \Aws\Result {
+                    $policy = (string) $command['Policy'];
+                    return new \Aws\Result([]);
+                })(),
+                default => throw new \LogicException("unexpected $name"),
+            };
+            return $answer instanceof \Throwable ? \GuzzleHttp\Promise\Create::rejectionFor($answer) : \GuzzleHttp\Promise\Create::promiseFor($answer);
+        };
+        $saved = getenv('AWS_ENDPOINT_URL');
+        putenv('AWS_ENDPOINT_URL=http://localhost:4566');
+        try {
+            $clients = new \Multiapi\Arco\Aws\AwsClients(null, 'us-east-1', ['handler' => $handler, 'credentials' => false, 'validate' => false, 'retries' => 0]);
+            (new AwsDeployer($clients, AwsMocks::noSleep()))->attachDomains(self::functionConfig(), new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), ['/build/*'], $this->step(), '/up');
+        } finally {
+            putenv($saved === false ? 'AWS_ENDPOINT_URL' : "AWS_ENDPOINT_URL=$saved");
+        }
+
+        self::assertContains('deploy.endpoint_unprotected_emulator', array_column($this->steps, 0));
+        $distribution = json_decode($templates[0], true)['Resources']['Distribution']['Properties']['DistributionConfig'];
+        self::assertSame(['/files/pub/*', '/files/*', '/build/*'], array_column($distribution['CacheBehaviors'], 'PathPattern'));
+        self::assertSame(['G1'], $distribution['CacheBehaviors'][1]['TrustedKeyGroups']);
+        self::assertLessThan(array_search('PutBucketPolicy', $log, true), array_search('CreateStack', $log, true));
+        self::assertStepBefore('deploy.cdn_policy', 'domains.step_dns');
+        self::assertStringContainsString(self::DISTRIBUTION, (string) $policy);
+    }
+
     // --- turning off, remove --------------------------------------------------------------------------------
+
+    public function test_turn_off_keeps_the_role_grant_while_the_parameter_exists(): void
+    {
+        $aws = self::aws();
+        self::keys($aws);
+        $config = self::functionConfig(cdn: false, web: 'event');
+        $variables = DeployPipeline::variables($config, new PlainPhpPreset());
+        self::assertArrayNotHasKey('ARCO_CDN_KEY', $variables);
+
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $deployer->checkOwnership($config, $this->step());
+        $prepared = $deployer->prepare($config, $this->package(), $this->console(), $variables, $this->step());
+
+        self::assertSame(['arn:aws:ssm:us-east-1:111111111111:parameter' . self::PARAMETER], self::parameterGrant($aws), 'a rollback to the cdn version can still read its key');
+        self::assertTrue($prepared->cdnKeyLeft);
+        // The verification fails: prune never runs, the rollback target keeps its key and its grant.
+        self::assertArrayHasKey(self::PARAMETER, $aws->parameters);
+
+        // Once the parameter is gone, the grant goes too.
+        $aws = self::aws();
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $deployer->checkOwnership($config, $this->step());
+        $prepared = $deployer->prepare($config, $this->package(), $this->console(), $variables, $this->step());
+        self::assertNull(self::parameterGrant($aws));
+        self::assertFalse($prepared->cdnKeyLeft);
+    }
+
+    public function test_turn_off_keeps_keys_while_an_alias_is_behind(): void
+    {
+        $aws = self::aws();
+        self::keys($aws);
+        $config = self::functionConfig(cdn: false);
+
+        (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->prune($config, new PreparedDeploy('rev-2', 'rev-1', 'b', 'k', null, null, cdnKeyLeft: true, aliasesBehind: true), $this->step());
+
+        self::assertArrayHasKey('G1', $aws->keyGroups);
+        self::assertArrayHasKey(self::PARAMETER, $aws->parameters);
+        self::assertContains(['deploy.cdn_keys_kept', ['group' => self::GROUP, 'parameter' => self::PARAMETER]], $this->steps);
+        self::assertContains('deploy.cdn_keys_kept', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
+    }
+
+    public function test_turn_off_with_domain_left_deletes_the_keys_once_the_stack_is_gone(): void
+    {
+        // domain() left with its stack: the distribution still routes /files with the key group, so it stays.
+        $aws = self::aws();
+        self::keys($aws);
+        self::domainStack($aws);
+        $config = self::functionConfig(cdn: false, domain: false);
+        (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->prune($config, new PreparedDeploy('rev-2', 'rev-1', 'b', 'k', null, null, cdnKeyLeft: true), $this->step());
+        self::assertArrayHasKey('G1', $aws->keyGroups);
+        self::assertContains(['deploy.cdn_keys_kept', ['group' => self::GROUP, 'parameter' => self::PARAMETER]], $this->steps);
+
+        // The stack gone: nothing uses them any more.
+        $this->steps = [];
+        unset($aws->stacks['arco-shop-production']);
+        (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->prune($config, new PreparedDeploy('rev-2', 'rev-1', 'b', 'k', null, null, cdnKeyLeft: true), $this->step());
+        self::assertSame([], $aws->keyGroups);
+        self::assertSame([], $aws->parameters);
+        self::assertContains(['deploy.cdn_keys_removed', ['group' => self::GROUP, 'parameter' => self::PARAMETER]], $this->steps);
+    }
+
+    public function test_without_domain_and_without_a_parameter_prune_makes_no_cdn_call(): void
+    {
+        $aws = self::aws();
+        (new AwsDeployer($aws->clients(), AwsMocks::noSleep()))->prune(self::functionConfig(cdn: false, domain: false), new PreparedDeploy('rev-2', 'rev-1', 'b', 'k', null, null), $this->step());
+        self::assertNotContains('ListKeyGroups', $aws->calls);
+    }
 
     public function test_turn_off_deletes_keys_after_release(): void
     {
@@ -283,15 +414,18 @@ final class StorageCdnDeployTest extends TestCase
         $aws->parameters[self::PARAMETER] = '2026-12-01T12:00:01Z';
     }
 
-    private static function functionConfig(bool $cdn = true, bool $tenants = false, bool $media = false): AppConfig
+    private static function functionConfig(bool $cdn = true, bool $tenants = false, bool $media = false, bool $domain = true, string $web = 'function'): AppConfig
     {
-        $app = App::make('shop')->console()->region('us-east-1')
+        $app = App::make('shop')->console()->region('us-east-1')->web($web)
             ->storage('files', public: ['pub/'], cdn: $cdn ? true : null);
         if ($media) {
             $app->storage('media', default: false);
         }
-        return ConfigResolver::resolve($app->environment('production', function (Environment $e) use ($tenants): void {
-            $e->account('111111111111')->domain(['shop.example.com'])->dns(false)->certificate(self::CERTIFICATE);
+        return ConfigResolver::resolve($app->environment('production', function (Environment $e) use ($tenants, $domain): void {
+            $e->account('111111111111');
+            if ($domain) {
+                $e->domain(['shop.example.com'])->dns(false)->certificate(self::CERTIFICATE);
+            }
             if ($tenants) {
                 $e->tenantDomains('routing.example.com');
             }
@@ -380,6 +514,18 @@ final class StorageCdnDeployTest extends TestCase
             }
         }
         self::fail("no $operation" . ($bucket === null ? '' : " on $bucket") . ' in ' . implode(', ', $aws->calls));
+    }
+
+    /** @return list<string>|null the ArcoParameters resources of the role policy prepare() wrote */
+    private static function parameterGrant(FakeEventAws $aws): ?array
+    {
+        $policy = json_decode((string) $aws->paramsOf('PutRolePolicy')[0]['PolicyDocument'], true);
+        foreach ($policy['Statement'] as $statement) {
+            if (($statement['Sid'] ?? null) === 'ArcoParameters') {
+                return $statement['Resource'];
+            }
+        }
+        return null;
     }
 
     /** @return array<string, mixed> the ArcoCdnRead statement of the live bucket policy */

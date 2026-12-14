@@ -3283,6 +3283,7 @@ final class AwsDeployerTest extends TestCase
             new Result([]),                                   // HeadBucket
             new Result([]), new Result([]), new Result([]), new Result([]),
             new Result(['VersionId' => 'v1']),                // HeadObject (web zip)
+            new Result(['Parameters' => []]),                 // DescribeParameters: no storage CDN key left
             new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]), // GetRole
             new Result([]),                                   // PutRolePolicy
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),

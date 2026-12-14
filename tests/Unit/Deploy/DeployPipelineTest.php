@@ -1912,6 +1912,23 @@ final class DeployPipelineTest extends TestCase
         self::assertContains('deploy.workers_sync_failed', \Multiapi\Arco\Cli\StepPrinter::WARNINGS);
     }
 
+    public function test_prune_knows_when_every_alias_moved(): void
+    {
+        $deployer = new FakeDeployer('rev-1', consoleVersion: '7', previousConsoleVersion: '6');
+        $this->pipeline()->deploy($this->config(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+        self::assertFalse($deployer->pruned?->aliasesBehind, 'a clean deploy: the storage CDN keys may go');
+
+        $deployer = new FakeDeployer('rev-1', consoleVersion: '7', previousConsoleVersion: '6');
+        $deployer->activateError = new \RuntimeException('not authorized to perform: lambda:UpdateAlias');
+        $this->pipeline()->deploy($this->config(), new PlainPhpPreset(), $this->project, $deployer, new FakeVerifier(true), fn () => null);
+        self::assertTrue($deployer->pruned?->aliasesBehind, 'the console alias still serves the previous version');
+
+        $deployer = new FakeDeployer('rev-1');
+        $deployer->workersError = new \RuntimeException('no lambda:CreateEventSourceMapping');
+        $this->pipeline()->deployPackage($this->workersOnlyConfig(), new PlainPhpPreset(), self::webPackage(null), $deployer, new FakeVerifier(true), fn () => null);
+        self::assertTrue($deployer->pruned?->aliasesBehind, 'a worker alias may still serve the previous version');
+    }
+
     public function test_workers_follow_a_verified_revision_only(): void
     {
         $deployer = new FakeDeployer('rev-1');

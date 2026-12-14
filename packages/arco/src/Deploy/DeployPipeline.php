@@ -30,6 +30,15 @@ use Throwable;
 
 final class DeployPipeline
 {
+    /**
+     * Steps that leave a live alias (console, worker, HTTP function) or an old-mode function on a version from before
+     * the deploy, still configured as it was.
+     */
+    private const ALIASES_BEHIND = [
+        'deploy.console_skipped_size', 'deploy.console_not_activated', 'deploy.console_remove_failed', 'deploy.worker_failed',
+        'deploy.workers_sync_failed', 'deploy.http_failed', 'deploy.http_sync_failed', 'deploy.web_switch_failed',
+    ];
+
     /** @var Closure(string): (list<array{task: string, minutes: list<int>}>|null) the app's scheduled tasks, read in the build's app dir */
     private readonly Closure $scheduleInspector;
 
@@ -484,6 +493,16 @@ final class DeployPipeline
      */
     private function deployBuilt(AppConfig $config, FrameworkPreset $preset, Package $package, Deployer $deployer, Verifier $verifier, callable $onStep, ?CommandPlan $plan, bool $removeConsole, string $projectDir): DeployOutcome
     {
+        // Whether a live alias may still serve an earlier version: prune() then keeps what that version uses.
+        $aliasesBehind = false;
+        $reported = $onStep;
+        $onStep = static function (string $key, array $params = []) use ($reported, &$aliasesBehind): void {
+            /** @var array<string, string|int> $params */
+            if (in_array($key, self::ALIASES_BEHIND, true)) {
+                $aliasesBehind = true;
+            }
+            $reported($key, $params);
+        };
         $variables = self::variables($config, $preset);
         foreach (array_keys(self::injectedVariables($config)) as $key) {
             // ARCO_* values are Arco's own wiring: a user value for them is not an override worth a note.
@@ -706,7 +725,7 @@ final class DeployPipeline
             }
             // Old console versions and packages go only once this deploy is verified and live points at it.
             if ($verification->ok) {
-                $deployer->prune($config, $prepared, $onStep);
+                $deployer->prune($config, $aliasesBehind ? $prepared->withAliasesBehind() : $prepared, $onStep);
             }
             return new DeployOutcome($result, $verification, $rolledBack, $package->bytes, $ran, $coldStartLookup);
         } finally {

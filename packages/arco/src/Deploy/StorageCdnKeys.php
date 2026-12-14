@@ -56,6 +56,12 @@ final class StorageCdnKeys
         return "Arco {$config->app}/{$config->environment}";
     }
 
+    /** Whether the parameter exists, from its metadata (never its value). */
+    public function parameterExists(AppConfig $config): bool
+    {
+        return $this->parameter($config)[0];
+    }
+
     /** @throws DeployException deploy.cdn_key_group_foreign */
     public function keyGroupId(AppConfig $config): ?string
     {
