@@ -11,6 +11,15 @@ composer require multiapi/arco-laravel:^0.33
 vendor/bin/arco info --env=staging     # validation runs here: errors and deprecations name the fix
 ```
 
+## Unreleased: Octane's worker in event web mode and HTTP functions
+
+`multiapi/arco-laravel` now requires `laravel/octane`, which Arco's Laravel preset already required, and runs each
+request of event web mode and of `http()` functions through Octane's worker, as a web function does (see
+[A warm function keeps Laravel booted](configuration.md#a-warm-function-keeps-laravel-booted)). Most apps need no
+change. Check two things on staging: code that counted on a `config()->set()` made in one request still being there in
+the next (it now lasts for its request only, as under Octane), and a published `config/octane.php`, whose `listeners`,
+`warm` and `flush` now apply to these functions too.
+
 ## Upgrading to 0.33.0: storage cdn
 
 Existing configurations need no change: serving a storage through the domain's CloudFront (`storage(..., cdn: true)`)

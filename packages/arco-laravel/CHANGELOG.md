@@ -3,6 +3,22 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Changed:** `LambdaHttpLoop` (event web mode and `http()` functions) runs every request through Octane's
+  `Laravel\Octane\Worker`, as Bref's Octane handler does and as a web function does, instead of its own partial reset
+  (`resetState()`). Each request gets a sandbox (a clone) of the booted app and its config; Octane's listeners reset
+  the state (Inertia's shared props, Vite, `once()`, the `array` cache, `Str`, the translator, the paginator, the URL
+  generator, among others); and `RequestReceived`, `RequestHandled` and `RequestTerminated` reach the app, so Sentry
+  keeps each request's user and breadcrumbs in their own scope. Kept from the loop: the answer goes out before
+  terminate callbacks and `defer()`, open transactions are rolled back (now on `RequestTerminated`, or
+  `WorkerErrorOccurred` when the request threw), `releaseDatabaseConnections()`, warm-ups, the origin header,
+  `/.arco-http-check`, public files, binary and gzip answers, `arco.request_context`, the large-headers warning,
+  `requestsPerProcess` and the clean-up of uploaded files. The request and trace ids are set in the log context after
+  Octane's `FlushLogContext`. The sandbox costs about 0.5 ms per request and about 40 ms once at start-up (deferred
+  providers and Octane's warmed services).
+- **Changed:** `laravel/octane` (`^2.0`) is now a requirement of this package; Arco's Laravel preset already required it.
+
 ## 0.33.0
 
 - **Added:** `temporaryUrl()` on the `s3` disks of a `storage(..., cdn: ...)` bucket returns CloudFront signed URLs

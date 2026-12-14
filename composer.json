@@ -16,12 +16,15 @@
     },
     "require-dev": {
         "brianium/paratest": "^7.8",
+        "inertiajs/inertia-laravel": "^2.0 || ^3.0",
         "laravel/framework": "^11.0 || ^12.0 || ^13.0",
+        "laravel/octane": "^2.0",
         "laravel/tinker": "^2.10 || ^3.0",
         "league/flysystem-aws-s3-v3": "^3.0",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.5",
-        "psy/psysh": "^0.12"
+        "psy/psysh": "^0.12",
+        "sentry/sentry-laravel": "^4.0"
     },
     "replace": {
         "multiapi/arco": "self.version",

@@ -2,12 +2,18 @@
 
 namespace Multiapi\Arco\Laravel\Http;
 
+use Closure;
 use Illuminate\Contracts\Debug\ExceptionHandler;
-use Illuminate\Contracts\Http\Kernel;
-use Illuminate\Contracts\Routing\ResponseFactory;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Facade;
+use Laravel\Octane\Events\RequestReceived;
+use Laravel\Octane\Events\RequestTerminated;
+use Laravel\Octane\Events\WorkerErrorOccurred;
+use Laravel\Octane\OctaneResponse;
+use Laravel\Octane\OctaneServiceProvider;
+use Laravel\Octane\RequestContext;
+use Laravel\Octane\Worker;
 use Multiapi\Arco\ConsoleRuntime\Telemetry;
 use Multiapi\Arco\Laravel\Database\DatabaseConnections;
 use Multiapi\Arco\Laravel\Log\LogContext;
@@ -17,40 +23,53 @@ use Throwable;
 /**
  * The loop of an HTTP function: Laravel boots once per execution environment (in web mode, as public/index.php
  * does, not through artisan) and every invocation, an API Gateway payload 2.0 event (a Lambda Function URL's has the
- * same shape), runs through the app's HTTP kernel. In http mode only the listed routes reach the app, except behind
- * CloudFront (`$trustedProxy`: a function only CloudFront reaches, `ARCO_HTTP_BEHIND_CLOUDFRONT=1`), where its
- * behaviors decide what arrives. In event mode every path does, after the loop answered warm-ups, checked the origin
- * secret CloudFront adds and served public files. Behind CloudFront the viewer's host and address come from the
- * headers CloudFront sets, see FunctionUrlEvent. Arco's http runtime starts it (runtime/http-loop.php).
+ * same shape), runs through Octane's Worker, as in a web function: each request gets a sandbox (a clone) of the
+ * booted app, Octane's listeners reset what a request may leave behind and RequestReceived / RequestTerminated reach
+ * the app's listeners. In http mode only the listed routes reach the app, except behind CloudFront (`$trustedProxy`:
+ * a function only CloudFront reaches, `ARCO_HTTP_BEHIND_CLOUDFRONT=1`), where its behaviors decide what arrives. In
+ * event mode every path does, after the loop answered warm-ups, checked the origin secret CloudFront adds and served
+ * public files. Behind CloudFront the viewer's host and address come from the headers CloudFront sets, see
+ * FunctionUrlEvent. Arco's http runtime starts it (runtime/http-loop.php).
  */
 final class LambdaHttpLoop
 {
     /** Answered by the loop itself, never by the app: `arco deploy` calls it to prove the function boots. */
     public const CHECK_PATH = '/.arco-http-check';
 
-    /** The locale the app booted with, put back after every request. */
-    private readonly ?string $locale;
+    /** Where a request's sandbox finds the loop serving it (listen()). */
+    private const BINDING = 'arco.http-loop';
 
     private readonly LoopOptions $options;
 
     private readonly ResponseWriter $writer;
 
+    private readonly OctaneClient $client;
+
+    private readonly Worker $worker;
+
     /** releaseDatabaseConnections() (ARCO_RELEASE_DB_CONNECTIONS=1): the connections close after each request. */
     private readonly bool $releasesConnections;
 
-    /**
-     * What is left of the request once its answer is out: terminate callbacks (defer(), app()->terminating()), the
-     * uploaded files and the per-request state. Run by finish().
-     */
-    private ?\Closure $pending = null;
+    /** @var array{requestId: string, traceId: string|null}|null the log context of the request in the Worker */
+    private ?array $context = null;
 
-    /** The request's time limit is armed (event mode with a timeout) until finish() disarms it. */
+    /** serve()'s invocation, which deliver() answers. */
+    private ?string $invocationId = null;
+
+    /** @var 'warm'|'request'|null what deliver() sent for serve()'s invocation */
+    private ?string $answered = null;
+
+    /** The Runtime API failed while deliver() sent the answer: serve() throws it once the request is done. */
+    private ?Throwable $failure = null;
+
+    /** The request's time limit is armed (event mode with a timeout) until disarm(). */
     private bool $armed = false;
 
     /** Above this many bytes of headers API Gateway may refuse the answer. */
     private const HEADERS_WARNING_BYTES = 9500;
 
     /**
+     * @param Application $app booted (runtime/http-loop.php); with laravel/octane installed, which Arco's Laravel preset requires
      * @param list<string>|LoopOptions $options a list is http mode with those routes
      */
     public function __construct(
@@ -63,9 +82,19 @@ final class LambdaHttpLoop
     ) {
         $this->options = $options instanceof LoopOptions ? $options : new LoopOptions(LoopOptions::HTTP, $options);
         $this->writer = $writer ?? BufferedResponseWriter::forApi($api);
-        $locale = $app->getLocale();
-        $this->locale = $locale !== '' ? $locale : null;
         $this->releasesConnections = DatabaseConnections::releaseEnabled();
+        if (! $app->providerIsLoaded(OctaneServiceProvider::class)) {
+            // Package discovery registers it; an app that opted out of discovery still gets Octane's listeners.
+            $app->register(OctaneServiceProvider::class);
+        }
+        if (! $app->bound('request')) {
+            // The Worker keeps the request the app booted with, to put back between requests.
+            $app->instance('request', Request::create('http://localhost/'));
+        }
+        $this->listen();
+        $this->client = new OctaneClient();
+        $this->worker = new Worker(new BootedApplicationFactory($app), $this->client);
+        $this->worker->boot();
     }
 
     /** Serves invocations until the Runtime API fails; the exception ends the process and Lambda starts a new one. */
@@ -89,36 +118,65 @@ final class LambdaHttpLoop
                 putenv("_X_AMZN_TRACE_ID={$invocation['traceId']}");
             }
             $traceId = LogContext::traceId($invocation['traceId']);
-            // The answer goes out first; terminate callbacks and defer() run after it (finish()), before the next
-            // invocation is asked for, as fastcgi_finish_request() does under PHP-FPM.
+            // The answer goes out as soon as there is one; terminate callbacks and defer() run after it, inside
+            // Octane's Worker, before the next invocation is asked for, as fastcgi_finish_request() does under PHP-FPM.
+            $this->invocationId = $requestId;
+            $this->answered = null;
+            $this->failure = null;
             try {
                 try {
                     $event = json_decode($invocation['body'], true, flags: JSON_THROW_ON_ERROR);
                     if (! is_array($event)) {
                         throw new \InvalidArgumentException('The event is not a JSON object.');
                     }
-                    $response = $this->answer($event, $requestId, $traceId);
+                    $this->answer($event, $requestId, $traceId, $this->deliver(...));
                 } catch (Throwable $e) {
-                    // Not a Function URL event: nothing an HTTP client sent.
                     $this->report($e);
-                    $this->api->invocationError($requestId, $e::class, $e->getMessage());
-                    $this->count();
-                    continue;
+                    if ($this->answered === null) {
+                        // Not a Function URL event: nothing an HTTP client sent.
+                        $this->api->invocationError($requestId, $e::class, $e->getMessage());
+                        $this->count();
+                        continue;
+                    }
                 }
-                if (! isset($response['statusCode'])) {
-                    // A warm-up: answered, not a request.
-                    $this->api->respond($requestId, json_encode($response, JSON_THROW_ON_ERROR));
-                    continue;
+                if ($this->failure !== null) {
+                    throw $this->failure;
                 }
-                $this->warnAboutHeaders($response, $requestId);
-                $this->writer->write($requestId, $response + ['cookies' => []]);
-                $this->count();
-                if ($this->options->requestsPerProcess !== null && ++$served >= $this->options->requestsPerProcess) {
+                if ($this->answered === 'request' && $this->options->requestsPerProcess !== null && ++$served >= $this->options->requestsPerProcess) {
                     return $served;
                 }
             } finally {
-                $this->finish();
+                $this->disarm();
+                $this->invocationId = null;
             }
+        }
+    }
+
+    /**
+     * Sends the answer of serve()'s invocation. A Runtime API failure is kept for serve() to throw once the request
+     * is done, rather than thrown into Octane's Worker, which would take it for the app's and try to answer again.
+     *
+     * @param array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string} $response
+     */
+    private function deliver(array $response): void
+    {
+        $requestId = $this->invocationId;
+        if ($requestId === null) {
+            return;
+        }
+        try {
+            if (isset($response['arco'])) {
+                // A warm-up: answered, not a request.
+                $this->answered = 'warm';
+                $this->api->respond($requestId, json_encode($response, JSON_THROW_ON_ERROR));
+                return;
+            }
+            $this->answered = 'request';
+            $this->warnAboutHeaders($response, $requestId);
+            $this->writer->write($requestId, $response + ['cookies' => []]);
+            $this->count();
+        } catch (Throwable $e) {
+            $this->failure = $e;
         }
     }
 
@@ -132,58 +190,60 @@ final class LambdaHttpLoop
      */
     public function handle(array $event, string $requestId, ?string $traceId): array
     {
+        $answer = null;
         try {
-            return $this->answer($event, $requestId, $traceId);
+            $this->answer($event, $requestId, $traceId, static function (array $response) use (&$answer): void {
+                $answer = $response;
+            });
         } finally {
-            $this->finish();
+            $this->disarm();
         }
+        if ($answer === null) {
+            throw new \LogicException('The request ended without an answer.');
+        }
+        return $answer;
     }
 
     /**
+     * Hands the event's answer to $deliver, then finishes the request.
+     *
      * @param array<array-key, mixed> $event
-     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string}
+     * @param Closure(array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string}): void $deliver
      */
-    private function answer(array $event, string $requestId, ?string $traceId): array
+    private function answer(array $event, string $requestId, ?string $traceId, Closure $deliver): void
     {
         if ($this->options->mode === LoopOptions::EVENT) {
             if (($event['arco'] ?? null) === 'warm') {
-                return ['arco' => 'warm'];
+                $deliver(['arco' => 'warm']);
+                return;
             }
             if ($this->options->timeout !== null) {
                 // Per request, work after the answer included: a CLI limit would otherwise count the whole process.
-                // finish() disarms it on every way out: under FrankenPHP (ZTS) the limit runs on the wall clock, so
-                // left armed the wait for the next invocation (or a frozen sandbox) used it up and the next request
-                // died at once with "Maximum execution time".
+                // disarm() runs on every way out: under FrankenPHP (ZTS) the limit runs on the wall clock, so left
+                // armed the wait for the next invocation (or a frozen sandbox) used it up and the next request died
+                // at once with "Maximum execution time".
                 set_time_limit($this->options->timeout);
                 $this->armed = true;
             }
         }
 
-        return $this->handleRequest($event, $requestId, $traceId);
+        $this->handleRequest($event, $requestId, $traceId, $deliver);
     }
 
-    /** Runs what is left of the request once its answer is out, then disarms its time limit. */
-    private function finish(): void
+    /** Disarms the request's time limit once the request is done. */
+    private function disarm(): void
     {
-        $pending = $this->pending;
-        $this->pending = null;
-        try {
-            if ($pending !== null) {
-                $pending();
-            }
-        } finally {
-            if ($this->armed) {
-                set_time_limit(0);
-                $this->armed = false;
-            }
+        if ($this->armed) {
+            set_time_limit(0);
+            $this->armed = false;
         }
     }
 
     /**
      * @param array<array-key, mixed> $event
-     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}
+     * @param Closure(array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}): void $deliver
      */
-    private function handleRequest(array $event, string $requestId, ?string $traceId): array
+    private function handleRequest(array $event, string $requestId, ?string $traceId, Closure $deliver): void
     {
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
         $path = rawurldecode(FunctionUrlEvent::path($event));
@@ -193,57 +253,69 @@ final class LambdaHttpLoop
             $secret = $this->options->originSecret;
             if ($secret !== null) {
                 if (! hash_equals($secret, self::header($event, 'x-arco-origin'))) {
-                    return ['statusCode' => 403, 'headers' => ['x-arco-web' => 'origin-denied'], 'body' => '', 'isBase64Encoded' => false];
+                    $deliver(['statusCode' => 403, 'headers' => ['x-arco-web' => 'origin-denied'], 'body' => '', 'isBase64Encoded' => false]);
+                    return;
                 }
                 $trusted = true;
             }
             if (RouteMatcher::matches([self::CHECK_PATH], $path)) {
-                return self::notServed();
+                $deliver(self::notServed());
+                return;
             }
             $static = $this->staticFile($event, $path);
             if ($static !== null) {
-                return $static;
+                $deliver($static);
+                return;
             }
         } elseif (RouteMatcher::matches([self::CHECK_PATH], $path) || (! $this->trustedProxy && ! RouteMatcher::matches($this->options->routes, $path))) {
             // Behind CloudFront its behaviors are the route gate: whatever arrives through the domain goes to the app.
-            return self::notServed();
+            $deliver(self::notServed());
+            return;
         }
 
-        $kernel = $this->app->make(Kernel::class);
-        $request = null;
         try {
             $request = FunctionUrlEvent::toRequest($event, $trusted);
-            $response = $kernel->handle($request);
-            $payload = FunctionUrlResponse::fromResponse(
-                $response,
-                $this->options->mode === LoopOptions::EVENT ? self::header($event, 'accept-encoding') : null,
-            );
         } catch (Throwable $e) {
-            // The client gets HTTP, not a Lambda error page.
             $this->report($e);
-            $this->pending = fn () => $this->endRequest($request);
-            return ['statusCode' => 500, 'headers' => ['content-type' => 'text/plain; charset=UTF-8'], 'body' => 'Server Error', 'isBase64Encoded' => false];
+            $deliver(self::serverError());
+            return;
         }
-        // Runs after the answer is sent (finish()).
-        $this->pending = function () use ($kernel, $request, $response): void {
-            try {
-                $kernel->terminate($request, $response);
-            } catch (Throwable $e) {
-                $this->report($e);
-            } finally {
-                $this->endRequest($request);
+        $acceptEncoding = $this->options->mode === LoopOptions::EVENT ? self::header($event, 'accept-encoding') : null;
+        $this->client->expect(
+            static function (OctaneResponse $response) use ($deliver, $acceptEncoding): void {
+                if (is_string($response->outputBuffer) && $response->outputBuffer !== '') {
+                    // What the app echoed outside the response goes where it went before Octane: the function's log.
+                    fwrite(\STDOUT, $response->outputBuffer);
+                }
+                $deliver(FunctionUrlResponse::fromResponse($response->response, $acceptEncoding));
+            },
+            // The client gets HTTP, not a Lambda error page; Octane reports the exception (WorkerErrorOccurred).
+            static function () use ($deliver): void {
+                $deliver(self::serverError());
+            },
+        );
+        $this->context = ['requestId' => $requestId, 'traceId' => $traceId];
+        $level = ob_get_level();
+        try {
+            // Octane's Worker: a sandbox (clone) of the booted app, RequestReceived (Octane's listeners reset the
+            // state a request may have left), the HTTP kernel, the answer (OctaneClient), then terminate callbacks
+            // and RequestTerminated.
+            $this->worker->handle($request, new RequestContext());
+        } finally {
+            // Octane leaves its output buffer open when the kernel throws.
+            while (ob_get_level() > $level) {
+                ob_end_clean();
             }
-        };
-        return $payload;
-    }
-
-    /** The uploaded files go and the per-request state is put back. */
-    private function endRequest(?Request $request): void
-    {
-        if ($request !== null) {
+            $this->client->forget();
+            $this->context = null;
             FunctionUrlEvent::cleanUp($request);
         }
-        $this->resetState();
+    }
+
+    /** @return array{statusCode: int, headers: array<string, string>, body: string, isBase64Encoded: bool} */
+    private static function serverError(): array
+    {
+        return ['statusCode' => 500, 'headers' => ['content-type' => 'text/plain; charset=UTF-8'], 'body' => 'Server Error', 'isBase64Encoded' => false];
     }
 
     /** @return array{statusCode: int, headers: array<string, string>, body: string, isBase64Encoded: bool} */
@@ -306,76 +378,70 @@ final class LambdaHttpLoop
     }
 
     /**
-     * What the app must forget between two requests, like Octane does, so nothing one caller did reaches the next.
-     * Reset: scoped container instances, resolved facades, the auth guards (a guard caches its user), the session
-     * manager and store (a store keeps its attributes), the redirector, response factory and StartSession middleware (they
-     * hold the store or the manager), the cookies queued for the response, the log context and the
-     * uploaded files' temporary copies, the locale (back to the boot-time one) and any database transaction a
-     * request left open (rolled back to level 0 on every connection resolved so far, so the next request
-     * never runs inside it). Kept on purpose: every other singleton (config, routes, the database
-     * connections themselves, the cache, the container itself) and the `request` instance until the kernel replaces it with
-     * the next one, which also moves the URL generator over (forgetting it would leave the generator on the old request).
+     * Octane's listeners reset the app's state on RequestReceived; these run after them. RequestReceived: the request's
+     * ids go to the log context (Octane's FlushLogContext just emptied it). RequestTerminated, or WorkerErrorOccurred
+     * when the request threw: what Octane leaves alone is put back (operationEnded()).
      */
-    private function resetState(): void
+    private function listen(): void
     {
-        $this->app->forgetScopedInstances();
-        if ($this->app->resolved('auth')) {
-            $auth = $this->app->make('auth');
-            if (is_object($auth) && method_exists($auth, 'forgetGuards')) {
-                $auth->forgetGuards();
-            }
-        }
-        // `redirect` captured the old session store when it was built, the response factory holds the redirector and
-        // the StartSession middleware is a singleton holding the session manager: all follow the new store.
-        foreach (['auth.driver', 'session', 'session.store', 'redirect', ResponseFactory::class, 'Illuminate\\Session\\Middleware\\StartSession'] as $abstract) {
-            $this->app->forgetInstance($abstract);
-        }
-        if ($this->app->resolved('cookie')) {
-            $cookies = $this->app->make('cookie');
-            if (is_object($cookies) && method_exists($cookies, 'flushQueuedCookies')) {
-                $cookies->flushQueuedCookies();
-            }
-        }
-        Facade::clearResolvedInstances();
-        $this->restoreLocale();
-        $this->rollBackTransactions();
-        if ($this->releasesConnections) {
-            $this->releaseConnections();
-        }
-    }
-
-    /** releaseDatabaseConnections(): an idle database (Aurora Serverless v2 at 0 ACU) can pause while this function stays warm. */
-    private function releaseConnections(): void
-    {
-        try {
-            DatabaseConnections::release($this->app);
-        } catch (Throwable $e) {
-            $this->report($e);
-        }
-    }
-
-    private function restoreLocale(): void
-    {
-        if ($this->locale === null) {
+        $registered = $this->app->bound(self::BINDING);
+        // The sandbox of each request is a clone of the app: it finds the loop serving it here.
+        $this->app->instance(self::BINDING, $this);
+        $events = $this->app->make('events');
+        if ($registered || ! $events instanceof Dispatcher) {
             return;
         }
-        try {
-            if ($this->app->getLocale() !== $this->locale) {
-                $this->app->setLocale($this->locale);
+        $events->listen(RequestReceived::class, static function (RequestReceived $event): void {
+            self::of($event->sandbox)?->requestReceived($event->sandbox);
+        });
+        $events->listen(RequestTerminated::class, static function (RequestTerminated $event): void {
+            self::of($event->sandbox)?->operationEnded($event->sandbox);
+        });
+        $events->listen(WorkerErrorOccurred::class, static function (WorkerErrorOccurred $event): void {
+            self::of($event->sandbox)?->operationEnded($event->sandbox);
+        });
+    }
+
+    private static function of(Application $sandbox): ?self
+    {
+        $loop = $sandbox->bound(self::BINDING) ? $sandbox->make(self::BINDING) : null;
+        return $loop instanceof self ? $loop : null;
+    }
+
+    private function requestReceived(Application $sandbox): void
+    {
+        if ($this->context !== null) {
+            LogContext::replace($sandbox, $this->context);
+        }
+    }
+
+    /**
+     * After every request: any database transaction it left open is rolled back (to level 0, on every connection
+     * resolved so far), so the next request never runs inside it; with releaseDatabaseConnections() the connections
+     * close. Octane does neither.
+     */
+    private function operationEnded(Application $sandbox): void
+    {
+        $this->rollBackTransactions($sandbox);
+        if ($this->releasesConnections) {
+            try {
+                // releaseDatabaseConnections(): an idle database (Aurora Serverless v2 at 0 ACU) can pause while this
+                // function stays warm.
+                DatabaseConnections::release($sandbox);
+            } catch (Throwable $e) {
+                $this->report($e);
             }
-        } catch (Throwable $e) {
-            $this->report($e);
         }
     }
 
     /** A request that threw or returned inside DB::beginTransaction() would leave the next one in its transaction. */
-    private function rollBackTransactions(): void
+    private function rollBackTransactions(Application $sandbox): void
     {
-        if (! $this->app->resolved('db')) {
+        if (! $sandbox->resolved('db')) {
             return;
         }
         try {
-            $manager = $this->app->make('db');
+            $manager = $sandbox->make('db');
             $connections = is_object($manager) && method_exists($manager, 'getConnections') ? $manager->getConnections() : [];
             foreach (is_iterable($connections) ? $connections : [] as $connection) {
                 if (is_object($connection) && method_exists($connection, 'transactionLevel') && method_exists($connection, 'rollBack') && $connection->transactionLevel() > 0) {
