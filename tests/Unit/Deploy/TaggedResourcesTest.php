@@ -51,6 +51,51 @@ final class TaggedResourcesTest extends TestCase
         return ['ResourceARN' => $arn, 'Tags' => $tags];
     }
 
+    public function test_an_app_outside_us_east_1_also_lists_its_cloudfront_and_certificates_from_us_east_1(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(['ResourceTagMappingList' => [
+                self::mapping('arn:aws:lambda:sa-west-1:111111111111:function:shop-production-web'),
+            ]]),
+            // us-east-1: only CloudFront and certificates are kept; anything else there is another region's business.
+            new Result(['ResourceTagMappingList' => [
+                self::mapping('arn:aws:cloudfront::111111111111:distribution/E123ABC'),
+                self::mapping('arn:aws:cloudfront::111111111111:function/arco-shop-production-host'),
+                self::mapping('arn:aws:acm:us-east-1:111111111111:certificate/abc-123'),
+                self::mapping('arn:aws:lambda:us-east-1:111111111111:function:shop-production-web'),
+                self::mapping('arn:aws:cloudfront::111111111111:distribution/EOTHER', 'other'),
+            ]]),
+        );
+        $mocks->handler->append(AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404));
+        $mocks->handler->append(AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404));
+        $clients = $mocks->clients();
+        $config = ConfigResolver::resolve(App::make('shop')->region('sa-west-1')->environment('production')->toArray(), 'production');
+
+        $resources = (new TaggedResources($clients->taggingApi(), new OwnershipGuard($clients), $clients->globalTaggingApi()))->list($config);
+
+        $this->assertSame([
+            'acm:certificate abc-123',
+            'cloudfront:distribution E123ABC',
+            'cloudfront:function arco-shop-production-host',
+            'lambda:function shop-production-web',
+        ], array_map(fn (array $r) => $r['type'] . ' ' . $r['name'], $resources));
+    }
+
+    public function test_an_app_in_us_east_1_reads_the_tagging_api_once(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(new Result(['ResourceTagMappingList' => [self::mapping('arn:aws:cloudfront::111111111111:distribution/E123ABC')]]));
+        $mocks->handler->append(AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404));
+        $mocks->handler->append(AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404));
+        $clients = $mocks->clients();
+
+        $resources = (new TaggedResources($clients->taggingApi(), new OwnershipGuard($clients), $clients->globalTaggingApi()))->list($this->config());
+
+        $this->assertSame(['cloudfront:distribution E123ABC'], array_map(fn (array $r) => $r['type'] . ' ' . $r['name'], $resources));
+        $this->assertSame(0, count($mocks->handler));
+    }
+
     public function test_lists_every_resource_tagged_for_the_environment_with_whether_remove_keeps_it(): void
     {
         $mocks = new AwsMocks();

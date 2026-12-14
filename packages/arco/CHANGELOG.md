@@ -3,6 +3,13 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Fixed:** `arco info --resources` (and Arco Cloud's map, which reads it) lists the CloudFront distribution, its
+  CloudFront function and the us-east-1 certificate of a `domain()` app outside us-east-1. The Tagging API lists those
+  only in us-east-1, so an app in another region (sa-west-1, for one) showed its domains with nothing between them and
+  the web. Arco now also reads us-east-1 for those types, and a failed read there leaves the list as before.
+
 ## 0.35.1
 
 Released 2026-12-14. Public suffix list downloaded again, unchanged (`VERSION: 2026-12-12_19-33-27_UTC`). Faster
