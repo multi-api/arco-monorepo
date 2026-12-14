@@ -719,6 +719,7 @@ return [
     'info.storage_default' => 'default disk',
     'info.storage_default_overridden' => 'default disk (overridden by variables(): {keys})',
     'info.storage_public' => 'public: {prefixes}',
+    'info.storage_cdn' => 'cdn: {url} (signed URLs)',
     'info.existing' => '{name} (existing, not managed by Arco)',
     'info.cache_table' => 'Cache table',
     'info.failed_jobs_table' => 'Failed jobs table',

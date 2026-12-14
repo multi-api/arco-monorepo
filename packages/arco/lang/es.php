@@ -719,6 +719,7 @@ return [
     'info.storage_default' => 'disco por defecto',
     'info.storage_default_overridden' => 'disco por defecto (reemplazado por variables(): {keys})',
     'info.storage_public' => 'público: {prefixes}',
+    'info.storage_cdn' => 'cdn: {url} (URL firmadas)',
     'info.existing' => '{name} (existente, no lo gestiona Arco)',
     'info.cache_table' => 'Tabla de caché',
     'info.failed_jobs_table' => 'Tabla de trabajos fallidos',
