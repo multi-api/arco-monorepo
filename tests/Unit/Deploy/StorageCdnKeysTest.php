@@ -150,11 +150,11 @@ final class StorageCdnKeysTest extends TestCase
 
     public function test_ensure_reuses(): void
     {
-        $this->aws->handler->append(self::keyGroups(['KCUR']), self::parameter('-20 days'));
+        $this->aws->handler->append(self::keyGroups(['KCUR']), self::parameter('-20 days'), self::publicKeys(['KCUR' => '-20 days -1 minute']));
 
         self::assertSame('G1', $this->keys()->ensure(self::config(), $this->step()));
 
-        self::assertSame(['ListKeyGroups', 'DescribeParameters'], $this->aws->calls, 'metadata only: the parameter value is never read');
+        self::assertSame(['ListKeyGroups', 'DescribeParameters', 'ListPublicKeys'], $this->aws->calls, 'metadata only: the parameter value is never read');
         self::assertSame([['deploy.cdn_key_reused', ['group' => self::GROUP]]], $this->steps);
         self::assertSame('G1', $this->keyGroupIdAfterReuse());
     }
@@ -385,6 +385,71 @@ final class StorageCdnKeysTest extends TestCase
         $this->keys()->remove(self::config(), $this->step());
         self::assertSame(['ListKeyGroups', 'DeleteParameter'], $this->aws->calls);
         self::assertSame([], $this->steps, 'nothing was there to delete');
+    }
+
+    public function test_ensure_repairs_when_no_group_key_predates_the_parameter(): void
+    {
+        // An interrupted repair: the parameter holds a key that is no longer (or never was) in the group.
+        $this->aws->handler->append(self::keyGroups(['KOLD']), self::parameter('-20 days'), self::publicKeys(['KOLD' => '-1 day']),
+            self::createdKey(), self::group(['KOLD']), new Result([]), new Result([]), new Result([]));
+
+        self::assertSame('G1', $this->keys()->ensure(self::config(), $this->step()));
+
+        self::assertSame(['ListKeyGroups', 'DescribeParameters', 'ListPublicKeys', 'CreatePublicKey', 'GetKeyGroup', 'UpdateKeyGroup', 'PutParameter', 'AddTagsToResource'], $this->aws->calls);
+        self::assertSame(['KOLD', 'KNEW'], $this->aws->params[5]['KeyGroupConfig']['Items']);
+        self::assertSame('KNEW', $this->value(6)['keyPairId']);
+        self::assertSame([['deploy.cdn_key_repaired', ['group' => self::GROUP, 'keyPairId' => 'KNEW']]], $this->steps);
+    }
+
+    public function test_a_refused_put_parameter_carries_no_private_key(): void
+    {
+        $this->aws->handler->append(self::keyGroups(null), self::parameter(null), self::createdKey(), new Result(['KeyGroup' => ['Id' => 'G1']]),
+            static fn (\Aws\CommandInterface $command): SsmException => new SsmException('Error executing PutParameter: ' . $command['Value'], $command,
+                ['code' => 'ValidationException', 'message' => "Value '" . $command['Value'] . "' failed to satisfy constraint", 'response' => new \GuzzleHttp\Psr7\Response(400, [], (string) $command['Value'])]));
+
+        try {
+            $this->keys()->ensure(self::config(), $this->step());
+            self::fail('PutParameter was refused');
+        } catch (\Aws\Exception\AwsException $e) {
+            self::assertSame('ValidationException', $e->getAwsErrorCode());
+            self::assertSame(400, $e->getStatusCode());
+            for ($error = $e; $error !== null; $error = $error->getPrevious()) {
+                self::assertStringNotContainsString('PRIVATE KEY', $error->getMessage());
+                if ($error instanceof \Aws\Exception\AwsException) {
+                    self::assertStringNotContainsString('PRIVATE KEY', (string) $error->getAwsErrorMessage());
+                    self::assertStringNotContainsString('PRIVATE KEY', (string) json_encode($error->getCommand()->toArray()));
+                    self::assertStringNotContainsString('PRIVATE KEY', (string) $error->getResponse()?->getBody());
+                }
+            }
+        }
+    }
+
+    public function test_rotate_refuses_without_key_group(): void
+    {
+        $this->aws->handler->append(self::parameter('-10 days'), self::keyGroups(null));
+
+        try {
+            $this->keys()->rotate(self::config(), true, $this->step());
+            self::fail('nothing to rotate in an environment without keys');
+        } catch (DeployException $e) {
+            self::assertSame('storage.rotate_key_not_deployed', $e->key);
+            self::assertSame(['env' => 'production'], $e->params);
+        }
+        self::assertSame(['DescribeParameters', 'ListKeyGroups'], $this->aws->calls, 'refused before any change');
+    }
+
+    public function test_rotate_refuses_a_parameter_without_last_modified_date(): void
+    {
+        $this->aws->handler->append(new Result(['Parameters' => [['Name' => self::PARAMETER, 'Type' => 'SecureString']]]));
+
+        try {
+            $this->keys()->rotate(self::config(), false, $this->step());
+            self::fail('an unknown age is not old enough');
+        } catch (DeployException $e) {
+            self::assertSame('storage.rotate_key_too_soon', $e->key);
+            self::assertSame(['days' => 8], $e->params);
+        }
+        self::assertSame(['DescribeParameters'], $this->aws->calls);
     }
 
     public function test_parameter_name(): void

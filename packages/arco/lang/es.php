@@ -1026,6 +1026,7 @@ return [
     'storage.rotate_key_too_soon' => 'La clave de firma de la CDN de almacenamiento se emitió hace menos de 8 días: las URL firmadas con la clave anterior pueden seguir en uso (duran hasta 7 días). Vuelve a rotarla en {days} días, o usa --force si la clave se filtró (toda URL firmada con una clave anterior deja de funcionar al instante).',
     'storage.rotate_key_too_soon_one_day' => 'La clave de firma de la CDN de almacenamiento se emitió hace menos de 8 días: las URL firmadas con la clave anterior pueden seguir en uso (duran hasta 7 días). Vuelve a rotarla en 1 día, o usa --force si la clave se filtró (toda URL firmada con una clave anterior deja de funcionar al instante).',
     'storage.rotate_key_done' => 'CDN de almacenamiento: nueva clave de firma {keyPairId}; claves quitadas del grupo: {removed}',
+    'storage.rotate_key_not_deployed' => 'El entorno {env} aún no tiene claves de firma de la CDN de almacenamiento: la rotación es para un entorno desplegado. Despliégalo primero con un almacenamiento que tenga cdn.',
     'storage.list_bucket' => 'Bucket',
     'storage.list_url' => 'URL',
     'storage.list_kind' => 'Gestión',

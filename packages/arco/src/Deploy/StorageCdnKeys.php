@@ -72,10 +72,12 @@ final class StorageCdnKeys
     public function ensure(AppConfig $config, callable $step): string
     {
         $group = $this->findGroup($config);
-        $parameter = $this->parameterModified($config);
+        [$parameter, $modified] = $this->parameter($config);
         $name = self::groupName($config);
 
-        if ($group !== null && $parameter !== null) {
+        // A group none of whose keys predates the parameter (an interrupted repair) does not trust the parameter's
+        // key: repaired like a missing piece. A parameter without a date cannot be checked and is trusted.
+        if ($group !== null && $parameter && ($modified === null || $this->currentKey($group['items'], $modified, false) !== null)) {
             $step('deploy.cdn_key_reused', ['group' => $name]);
             return $group['id'];
         }
@@ -91,7 +93,7 @@ final class StorageCdnKeys
         }
         $this->writeParameter($config, $key['id'], $key['privateKey']);
 
-        $step($group === null && $parameter === null ? 'deploy.cdn_key_created' : 'deploy.cdn_key_repaired', ['group' => $name, 'keyPairId' => $key['id']]);
+        $step($group === null && ! $parameter ? 'deploy.cdn_key_created' : 'deploy.cdn_key_repaired', ['group' => $name, 'keyPairId' => $key['id']]);
         return $groupId;
     }
 
@@ -103,13 +105,14 @@ final class StorageCdnKeys
      *
      * @param callable(string, array<string, string|int>): void $step
      * @return array{keyPairId: string, removed: list<string>}
-     * @throws DeployException storage.rotate_key_too_soon(_one_day), deploy.cdn_key_group_foreign, deploy.cdn_key_quota
+     * @throws DeployException storage.rotate_key_too_soon(_one_day), storage.rotate_key_not_deployed, deploy.cdn_key_group_foreign, deploy.cdn_key_quota
      */
     public function rotate(AppConfig $config, bool $force, callable $step): array
     {
-        $modified = $this->parameterModified($config);
-        if (! $force && $modified !== null) {
-            $age = ($this->now)()->getTimestamp() - $modified->getTimestamp();
+        [$exists, $modified] = $this->parameter($config);
+        if (! $force && $exists) {
+            // A parameter without a date has an unknown age: not old enough.
+            $age = $modified === null ? 0 : ($this->now)()->getTimestamp() - $modified->getTimestamp();
             if ($age < self::ROTATE_AFTER_SECONDS) {
                 $days = max(1, (int) ceil((self::ROTATE_AFTER_SECONDS - $age) / 86400));
                 throw $days === 1
@@ -119,13 +122,15 @@ final class StorageCdnKeys
         }
 
         $group = $this->findGroup($config);
-        $current = $group === null || $force ? null : $this->currentKey($group['items'], $modified);
+        if ($group === null) {
+            // A group the distribution does not reference would sign URLs CloudFront refuses: deploy first.
+            throw DeployException::make('storage.rotate_key_not_deployed', ['env' => $config->environment]);
+        }
+        $current = $force ? null : $this->currentKey($group['items'], $modified, true);
 
         $key = $this->createKey($config);
         try {
-            $groupId = $group === null
-                ? $this->createGroup($config, $key['id'])
-                : $this->updateGroup($config, $group['id'], fn (array $items): array => [...$items, $key['id']]);
+            $groupId = $this->updateGroup($config, $group['id'], fn (array $items): array => [...$items, $key['id']]);
         } catch (\Throwable $e) {
             $this->deleteKeyQuietly($key['id'], $key['etag']);
             throw $this->quotaError($e);
@@ -134,14 +139,12 @@ final class StorageCdnKeys
 
         $keep = $current === null ? [$key['id']] : [$current, $key['id']];
         $removed = [];
-        if ($group !== null) {
-            $this->updateGroup($config, $groupId, function (array $items) use ($keep, &$removed): array {
-                $removed = array_values(array_diff($items, $keep));
-                return array_values(array_intersect($items, $keep));
-            });
-            foreach ($removed as $id) {
-                $this->deleteKey($id);
-            }
+        $this->updateGroup($config, $groupId, function (array $items) use ($keep, &$removed): array {
+            $removed = array_values(array_diff($items, $keep));
+            return array_values(array_intersect($items, $keep));
+        });
+        foreach ($removed as $id) {
+            $this->deleteKey($id);
         }
 
         $step('storage.rotate_key_done', ['keyPairId' => $key['id'], 'removed' => $removed === [] ? '-' : implode(', ', $removed), 'forced' => $force ? 1 : 0]);
@@ -220,26 +223,31 @@ final class StorageCdnKeys
         return null;
     }
 
-    /** The parameter's LastModifiedDate, from its metadata (never its value); null when it does not exist. */
-    private function parameterModified(AppConfig $config): ?DateTimeImmutable
+    /**
+     * Whether the parameter exists and its LastModifiedDate (null when AWS gives none), from its metadata, never
+     * its value.
+     *
+     * @return array{0: bool, 1: ?DateTimeImmutable}
+     */
+    private function parameter(AppConfig $config): array
     {
         $result = $this->ssm->describeParameters([
             'ParameterFilters' => [['Key' => 'Name', 'Option' => 'Equals', 'Values' => [$this->parameterName($config)]]],
         ]);
         $parameters = $result['Parameters'];
         if (! is_array($parameters) || ! is_array($parameters[0] ?? null)) {
-            return null;
+            return [false, null];
         }
-        return self::time($parameters[0]['LastModifiedDate'] ?? null) ?? new DateTimeImmutable('@0');
+        return [true, self::time($parameters[0]['LastModifiedDate'] ?? null)];
     }
 
     /**
      * The key the parameter holds: the newest of $items created no later than the parameter was written
-     * (the newest of all when no key qualifies or there is no parameter).
+     * (the newest of all when there is no date; when no key qualifies, the newest of all with $fallback, else null).
      *
      * @param list<string> $items
      */
-    private function currentKey(array $items, ?DateTimeImmutable $modified): ?string
+    private function currentKey(array $items, ?DateTimeImmutable $modified, bool $fallback): ?string
     {
         if ($items === []) {
             return null;
@@ -262,6 +270,9 @@ final class StorageCdnKeys
 
         $eligible = $modified === null ? $created : array_filter($created, static fn (int $time): bool => $time <= $modified->getTimestamp());
         if ($eligible === []) {
+            if (! $fallback) {
+                return null;
+            }
             $eligible = $created;
         }
         arsort($eligible);
@@ -318,21 +329,45 @@ final class StorageCdnKeys
         return $id;
     }
 
-    private function writeParameter(AppConfig $config, string $keyPairId, string $privateKey): void
+    private function writeParameter(AppConfig $config, string $keyPairId, #[\SensitiveParameter] string $privateKey): void
     {
         $name = $this->parameterName($config);
-        $this->ssm->putParameter([
-            'Name' => $name,
-            'Value' => json_encode(['keyPairId' => $keyPairId, 'privateKey' => $privateKey, 'createdAt' => ($this->now)()->format(DateTimeInterface::ATOM)], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
-            'Type' => 'SecureString',
-            'Overwrite' => true,
-        ]);
+        try {
+            $this->ssm->putParameter([
+                'Name' => $name,
+                'Value' => json_encode(['keyPairId' => $keyPairId, 'privateKey' => $privateKey, 'createdAt' => ($this->now)()->format(DateTimeInterface::ATOM)], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                'Type' => 'SecureString',
+                'Overwrite' => true,
+            ]);
+        } catch (AwsException $e) {
+            throw self::withoutValue($e);
+        }
         // PutParameter cannot tag when it overwrites: the tags that make it the environment's follow apart.
         $tags = Ownership::tags($config);
         $this->ssm->addTagsToResource([
             'ResourceType' => 'Parameter',
             'ResourceId' => $name,
             'Tags' => array_map(static fn (string $key, string $value): array => ['Key' => $key, 'Value' => $value], array_keys($tags), array_values($tags)),
+        ]);
+    }
+
+    /**
+     * The SDK's exception carries the command (with the Value), the response body and a message that may quote
+     * the value: a copy with only the AWS error code, a message that does not quote it, and the status code.
+     */
+    private static function withoutValue(AwsException $e): AwsException
+    {
+        $code = (string) $e->getAwsErrorCode();
+        $message = (string) $e->getAwsErrorMessage();
+        if ($message === '' || str_contains($message, '-----BEGIN') || str_contains($message, 'privateKey')) {
+            $message = $code !== '' ? $code : 'PutParameter failed';
+        }
+        $status = $e->getStatusCode();
+        return new AwsException("PutParameter: $message", new \Aws\Command('PutParameter'), [
+            'code' => $code,
+            'message' => $message,
+            'type' => $e->getAwsErrorType(),
+            'response' => is_int($status) ? new \GuzzleHttp\Psr7\Response($status) : null,
         ]);
     }
 

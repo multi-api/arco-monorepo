@@ -1026,6 +1026,7 @@ return [
     'storage.rotate_key_too_soon' => 'The storage CDN signing key was issued less than 8 days ago: URLs signed with the previous key may still be in use (they live up to 7 days). Rotate again in {days} days, or use --force if the key leaked (every URL signed with an older key stops working at once).',
     'storage.rotate_key_too_soon_one_day' => 'The storage CDN signing key was issued less than 8 days ago: URLs signed with the previous key may still be in use (they live up to 7 days). Rotate again in 1 day, or use --force if the key leaked (every URL signed with an older key stops working at once).',
     'storage.rotate_key_done' => 'Storage CDN: new signing key {keyPairId}; keys removed from the key group: {removed}',
+    'storage.rotate_key_not_deployed' => 'Environment {env} has no storage CDN signing keys yet: rotation is for a deployed environment. Deploy it with a storage that has cdn first.',
     'storage.list_bucket' => 'Bucket',
     'storage.list_url' => 'URL',
     'storage.list_kind' => 'Managed',
