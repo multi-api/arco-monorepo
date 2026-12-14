@@ -91,6 +91,7 @@ final class FlociE2eTest extends TestCase
             self::fail("[deploy --json] arco deploy --json failed (exit " . self::$jsonDeploy->getExitCode() . "):\n"
                 . self::tail(self::$jsonDeploy->getOutput(), 40) . "\n" . self::tail(self::$jsonDeploy->getErrorOutput(), 40));
         }
+        self::reportSteps('deploy --json', self::$jsonDeploy);
 
         $data = self::$info = self::readInfo();
         $distribution = $data['distribution'] ?? null;
@@ -393,6 +394,7 @@ final class FlociE2eTest extends TestCase
         $gap = null;
         try {
             $events = self::ndjson($deploy->getOutput());
+            self::reportSteps('event deploy', $deploy);
             $result = $events === [] ? [] : $events[array_key_last($events)];
             $context = "\n" . self::tail($deploy->getOutput(), 30) . "\n" . self::tail($deploy->getErrorOutput(), 20);
             $started = static fn (string $key): array => array_values(array_filter($events, static fn (array $e): bool => $e['type'] === 'step' && ($e['key'] ?? null) === $key));
@@ -485,6 +487,29 @@ final class FlociE2eTest extends TestCase
     }
 
     /** @return list<array<string, mixed>> the JSON lines of an NDJSON stdout (other lines are left out) */
+    /**
+     * Where a `--json` deploy spent its time, for finding what to speed up: the wait before its first step, then in
+     * order each step that took half a second or more (a step's elapsed_ms runs until the next step starts, so it
+     * covers the work done after its message), and the time after its last step.
+     */
+    private static function reportSteps(string $label, Process $deploy): void
+    {
+        $steps = array_values(array_filter(self::ndjson($deploy->getOutput()), static fn (array $e): bool => $e['type'] === 'step'));
+        $start = $deploy->getStartTime();
+        $end = $deploy->getLastOutputTime() ?? microtime(true);
+        $times = array_filter(array_map(static fn (array $e): int|false => strtotime((string) ($e['at'] ?? '')), $steps));
+        if ($times === []) {
+            return;
+        }
+        $done = array_filter($steps, static fn (array $e): bool => ($e['status'] ?? null) === 'done' && is_int($e['elapsed_ms'] ?? null) && $e['elapsed_ms'] >= 500);
+        $parts = [sprintf('before the first step %.0f s', min($times) - $start)];
+        foreach ($done as $step) {
+            $parts[] = sprintf('%s %.1f s', $step['key'], $step['elapsed_ms'] / 1000);
+        }
+        $parts[] = sprintf('after the last step %.0f s', $end - max($times));
+        fwrite(STDERR, "[e2e] $label steps: " . implode(', ', $parts) . "\n");
+    }
+
     private static function ndjson(string $stdout): array
     {
         $events = [];
