@@ -6,7 +6,7 @@ use Closure;
 use Multiapi\Arco\Laravel\Queue\RuntimeApiClient;
 
 /**
- * Sends the whole answer as one JSON document. Lambda refuses a response above 6 MB, which the caller would see as
+ * Sends the whole answer (payload 2.0, or 1.0 for a REST API event) as one JSON document. Lambda refuses a response above 6 MB, which the caller would see as
  * an opaque 502, so an answer that would not fit becomes a clear 500 and a log line.
  */
 final class BufferedResponseWriter implements ResponseWriter
@@ -40,13 +40,12 @@ final class BufferedResponseWriter implements ResponseWriter
         $bytes = strlen($json);
         if ($bytes > $this->limit) {
             ($this->log)(json_encode(['arco' => 'error', 'type' => 'response_too_large', 'bytes' => $bytes, 'requestId' => $requestId], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
-            $json = json_encode([
-                'statusCode' => 500,
-                'headers' => ['content-type' => 'text/plain', 'x-arco-error' => 'response-too-large'],
-                'body' => 'Response too large',
-                'isBase64Encoded' => false,
-                'cookies' => [],
-            ], JSON_THROW_ON_ERROR);
+            $headers = ['content-type' => 'text/plain', 'x-arco-error' => 'response-too-large'];
+            $tooLarge = ['statusCode' => 500, 'headers' => $headers, 'body' => 'Response too large', 'isBase64Encoded' => false];
+            // A 1.0 answer (REST API) has multiValueHeaders and no cookies list.
+            $json = json_encode(isset($answer['multiValueHeaders'])
+                ? $tooLarge + ['multiValueHeaders' => array_map(static fn (string $value): array => [$value], $headers)]
+                : $tooLarge + ['cookies' => []], JSON_THROW_ON_ERROR);
         }
         ($this->send)($requestId, $json);
     }
@@ -60,6 +59,15 @@ final class BufferedResponseWriter implements ResponseWriter
     public static function headerBytes(array $answer): int
     {
         $bytes = 0;
+        if (is_array($answer['multiValueHeaders'] ?? null)) {
+            // A 1.0 answer: every header (Set-Cookie included) is in multiValueHeaders.
+            foreach ($answer['multiValueHeaders'] as $name => $values) {
+                foreach (is_array($values) ? $values : [] as $value) {
+                    $bytes += strlen((string) $name) + (is_scalar($value) ? strlen((string) $value) : 0);
+                }
+            }
+            return $bytes;
+        }
         $headers = $answer['headers'] ?? [];
         foreach (is_array($headers) ? $headers : [] as $name => $value) {
             $bytes += strlen((string) $name) + (is_scalar($value) ? strlen((string) $value) : 0);
