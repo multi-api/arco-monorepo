@@ -34,7 +34,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=arco-test:php84
 # Bump procedure: docs/maintainers/e2e.md.
-FLOCI_IMAGE=floci/floci:nightly-11082026
+FLOCI_IMAGE=floci/floci:2.7.0
 # The image Floci runs provided.al2023 functions on (the example app's web, console, queue and HTTP functions).
 LAMBDA_IMAGE=public.ecr.aws/lambda/provided:al2023
 CONTEXT="$ROOT/docker/test"

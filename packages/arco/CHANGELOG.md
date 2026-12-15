@@ -5,6 +5,14 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 ## Unreleased
 
+- **Fixed:** in event web mode the deploy dropped the port of the HTTP API's endpoint: an emulator that hands out
+  `http://<id>.execute-api.<region>.localhost.floci.io:4566` (Floci 2.7.0) was verified on port 80
+  (`deploy.verify_failed`, `Failed to connect`), and the deploy result's `url` and `arco info` showed the endpoint
+  without its port. The port is kept now; a CloudFront origin still takes the bare host. AWS's
+  `https://<id>.execute-api.<region>.amazonaws.com` has none, so nothing changes there.
+- **Changed:** the e2e suite runs Floci 2.7.0, which reports an HTTP API endpoint that reaches it, so
+  `test_event_web_mode` verifies `/up` through the HTTP API instead of skipping that check.
+
 ## 0.36.0
 
 Released 2026-12-15. Tenant domains (still experimental) in event web mode, so apps in `sa-west-1` can use them, and
