@@ -25,8 +25,8 @@ use Symfony\Component\Process\Process;
  * this suite in Floci's network namespace and removes everything on exit. See docs/maintainers/e2e.md.
  *
  * A check that cannot pass because Floci lacks or breaks a whole feature is skipped with
- * "Known Floci gap: …" and the observed error; Arco gets no Floci-only code path. One now: API Gateway v2
- * (test_event_web_mode), see docs/maintainers/e2e.md.
+ * "Known Floci gap: …" and the observed error; Arco gets no Floci-only code path. None is skipped now, see
+ * docs/maintainers/e2e.md.
  */
 #[Group('e2e')]
 final class FlociE2eTest extends TestCase
@@ -432,12 +432,8 @@ final class FlociE2eTest extends TestCase
      * ->web('event') in environment floci-event (its own copy of the example, apart from the main deploy): the
      * classic function <app>-<env>-web, its HTTP API, the warm-up rule; info --json and remove.
      *
-     * Floci serves API Gateway v2 (control plane, and execute-api requests routed by Host), but hands out
-     * ApiEndpoint https://<id>.execute-api.<region>.amazonaws.com, which does not lead to Floci, so the deploy's
-     * verification of <api url>/up cannot reach it and a first deploy fails there (and removes its API). The
-     * function, its pre-check, the API's creation, the warm-up answer and remove are checked anyway, then the
-     * check is skipped as a known Floci gap. Once a Floci image hands out a reachable URL the deploy passes and
-     * the whole check runs.
+     * Floci (2.7.0 and later) hands out ApiEndpoint http://<id>.execute-api.<region>.localhost.floci.io:4566,
+     * which leads to it, so the deploy verifies <api url>/up through the HTTP API, port included.
      */
     private static function startEventDeploy(): void
     {
@@ -450,7 +446,6 @@ final class FlociE2eTest extends TestCase
         $function = 'arco-example-floci-event-web';
         ['process' => $deploy, 'dir' => $dir] = self::await('event');
         $lambda = new LambdaClient(self::client());
-        $gap = null;
         try {
             $events = self::ndjson($deploy->getOutput());
             self::reportSteps('event deploy', $deploy);
@@ -480,32 +475,18 @@ final class FlociE2eTest extends TestCase
             self::assertArrayNotHasKey('FunctionError', $warm->toArray(), '[event] the warm-up failed: ' . $warm['Payload']);
             self::assertSame(['arco' => 'warm'], json_decode((string) $warm['Payload'], true), '[event] the warm-up answer');
 
-            if ($deploy->isSuccessful()) {
-                self::assertSame('deployed', $result['outcome'] ?? null);
-                self::assertSame(['mode' => 'event', 'function' => $function, 'url' => $apiUrl], $result['web'] ?? null, '[event] the result web' . $context);
-                $answer = $this->http->get('event', rtrim($apiUrl, '/') . '/up', deadlineSeconds: 180);
-                self::assertSame(200, $answer['status'], "[event] GET $apiUrl/up answered {$answer['status']}: " . E2eHttp::excerpt($answer['body']));
-                self::assertNotSame([], $started('deploy.step_web_warm'), '[event] no warm-up step' . $context);
+            self::assertTrue($deploy->isSuccessful(), '[event] the deploy failed' . $context);
+            self::assertSame('deployed', $result['outcome'] ?? null, '[event] outcome' . $context);
+            self::assertSame(['mode' => 'event', 'function' => $function, 'url' => $apiUrl], $result['web'] ?? null, '[event] the result web' . $context);
+            $answer = $this->http->get('event', rtrim($apiUrl, '/') . '/up', deadlineSeconds: 180);
+            self::assertSame(200, $answer['status'], "[event] GET $apiUrl/up answered {$answer['status']}: " . E2eHttp::excerpt($answer['body']));
+            self::assertNotSame([], $started('deploy.step_web_warm'), '[event] no warm-up step' . $context);
 
-                $info = self::arco(['info', '--env=' . $env, '--json', '--no-interaction'], 120, $dir);
-                $data = json_decode($info->getOutput(), true);
-                self::assertIsArray($data, '[event] arco info --json: ' . E2eHttp::excerpt($info->getOutput() . $info->getErrorOutput()));
-                self::assertSame('event', $data['web']['mode'] ?? null, '[event] info --json web: ' . json_encode($data['web'] ?? null));
-                self::assertSame($function, $data['web']['function'] ?? null, '[event] info --json web: ' . json_encode($data['web'] ?? null));
-            } else {
-                // Only the documented gap may fail this deploy: verification of the API's AWS hostname.
-                $host = (string) parse_url($apiUrl, PHP_URL_HOST);
-                self::assertMatchesRegularExpression('/^[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/', $host, '[event] the deploy failed, and not on the API URL Floci hands out' . $context);
-                self::assertNotSame([], $started('deploy.verifying'), '[event] the deploy failed before verification' . $context);
-                self::assertSame('failed', $result['outcome'] ?? null, '[event] outcome' . $context);
-                $error = is_array($result['error'] ?? null) ? $result['error'] : [];
-                self::assertSame('deploy.verify_failed', $error['key'] ?? null, '[event] the deploy failed, and not on verification' . $context);
-                self::assertStringContainsString('Could not resolve host: ' . $host, (string) json_encode($error, JSON_UNESCAPED_SLASHES), '[event] verification failed, and not on the unresolvable API URL' . $context);
-                self::assertNotSame([], $started('deploy.web_api_removed'), '[event] the failed first deploy did not remove its HTTP API' . $context);
-                $gap = "Known Floci gap: API Gateway v2: Floci hands out the API URL $apiUrl, which does not lead to Floci, so the deploy's "
-                    . 'verification of /up cannot reach it (' . E2eHttp::excerpt((string) json_encode($result['error'] ?? null), 300) . '). '
-                    . 'Checked: the function deployed, its pre-check, /up and the warm-up through Lambda, the API created, and remove.';
-            }
+            $info = self::arco(['info', '--env=' . $env, '--json', '--no-interaction'], 120, $dir);
+            $data = json_decode($info->getOutput(), true);
+            self::assertIsArray($data, '[event] arco info --json: ' . E2eHttp::excerpt($info->getOutput() . $info->getErrorOutput()));
+            self::assertSame('event', $data['web']['mode'] ?? null, '[event] info --json web: ' . json_encode($data['web'] ?? null));
+            self::assertSame($function, $data['web']['function'] ?? null, '[event] info --json web: ' . json_encode($data['web'] ?? null));
         } finally {
             $began = microtime(true);
             $remove = self::arco(['remove', '--env=' . $env, '--yes', '--no-interaction'], 900, $dir);
@@ -528,10 +509,6 @@ final class FlociE2eTest extends TestCase
             self::fail('[event] the warm-up rule is still there after arco remove');
         } catch (EventBridgeException $e) {
             self::assertSame('ResourceNotFoundException', $e->getAwsErrorCode(), '[event] describeRule: ' . $e->getMessage());
-        }
-
-        if ($gap !== null) {
-            self::markTestSkipped($gap);
         }
     }
 

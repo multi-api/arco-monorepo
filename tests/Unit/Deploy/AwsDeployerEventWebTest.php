@@ -248,19 +248,19 @@ final class AwsDeployerEventWebTest extends TestCase
         self::assertSame(['mode' => 'event', 'function' => self::WEB, 'url' => 'https://api1.execute-api.sa-west-1.amazonaws.com'], $result->web);
     }
 
-    /** An emulator's ApiEndpoint has a port (http://<id>.execute-api.<region>.localhost:4566): the result, which verification calls, keeps it. */
+    /** An emulator's ApiEndpoint has a port (http://<id>.execute-api.<region>.localhost.floci.io:4566): the result, which verification calls, keeps it. */
     public function test_event_deploy_keeps_the_port_of_the_api_endpoint(): void
     {
         $aws = new FakeEventAws();
-        $aws->apiEndpointFormat = 'http://%s.execute-api.%s.localhost:4566';
+        $aws->apiEndpointFormat = 'http://%s.execute-api.%s.localhost.floci.io:4566';
         $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
         $config = $this->config();
 
         $prepared = $this->prepare($deployer, $config);
         $result = $deployer->release($config, $prepared, $this->step());
 
-        self::assertSame('api1.execute-api.us-east-1.localhost:4566', $result->domainName);
-        self::assertSame(['mode' => 'event', 'function' => self::WEB, 'url' => 'http://api1.execute-api.us-east-1.localhost:4566'], $result->web);
+        self::assertSame('api1.execute-api.us-east-1.localhost.floci.io:4566', $result->domainName);
+        self::assertSame(['mode' => 'event', 'function' => self::WEB, 'url' => 'http://api1.execute-api.us-east-1.localhost.floci.io:4566'], $result->web);
     }
 
     public function test_event_next_deploy_keeps_the_api_and_reports_the_previous_version(): void
@@ -895,6 +895,23 @@ final class AwsDeployerEventWebTest extends TestCase
         $deployer->attachDomains($config, $result, [], $this->step(), '/up');
         $template = json_decode((string) $aws->stacks['arco-shop-production']['template'], true);
         self::assertArrayNotHasKey('OriginPath', $template['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'][0]);
+    }
+
+    /** A CloudFront origin domain carries no port: an emulator's endpoint keeps it in the result, not in the origin. */
+    public function test_event_with_a_domain_gives_cloudfront_the_api_host_without_its_port(): void
+    {
+        $aws = new FakeEventAws();
+        $aws->apiEndpointFormat = 'http://%s.execute-api.%s.localhost.floci.io:4566';
+        $deployer = new AwsDeployer($aws->clients(), AwsMocks::noSleep());
+        $config = $this->config(domain: true);
+
+        [, $result] = $this->deployEvent($deployer, $config);
+        self::assertSame('api1.execute-api.us-east-1.localhost.floci.io:4566', $result->domainName);
+        $deployer->attachDomains($config, $result, [], $this->step(), '/up');
+        $template = json_decode((string) $aws->stacks['arco-shop-production']['template'], true);
+        $api = $template['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'][0];
+        self::assertSame('api1.execute-api.us-east-1.localhost.floci.io', $api['DomainName']);
+        self::assertArrayNotHasKey('OriginPath', $api);
     }
 
     public function test_event_without_domain_has_no_bucket(): void
