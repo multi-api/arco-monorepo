@@ -5,6 +5,8 @@ namespace Multiapi\Arco\Tests\Unit\Deploy\Domains;
 use Multiapi\Arco\Config\App;
 use Multiapi\Arco\Config\ConfigResolver;
 use Multiapi\Arco\Deploy\Domains\DomainStack;
+use Multiapi\Arco\Deploy\Domains\StackOrigin;
+use Multiapi\Arco\Deploy\Domains\StackRoute;
 use Multiapi\Arco\Deploy\Domains\TenantDomainStack;
 use PHPUnit\Framework\TestCase;
 
@@ -59,5 +61,50 @@ final class TenantDomainStackTest extends TestCase
         self::assertSame(['Fn::GetAtt' => ['AssetCachePolicy', 'Id']], $distribution['CacheBehaviors'][0]['CachePolicyId']);
         self::assertArrayNotHasKey('OriginRequestPolicyId', $distribution['CacheBehaviors'][0]);
         self::assertStringNotContainsString('"host"', strtolower(json_encode($cache, JSON_THROW_ON_ERROR)));
+    }
+    public function test_event_mode_sends_tenants_to_the_api_with_the_origin_secret_and_assets_to_the_bucket(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('sa-west-1')->web('event', api: 'rest')
+            ->domain('shop.example.com')->tenantDomains('routing.example.com')->environment('production')->toArray(), 'production');
+        $api = new StackOrigin('arco-web', 'rest1.execute-api.sa-west-1.amazonaws.com', StackOrigin::NONE, 30, ['x-arco-origin' => 'secret'], '/live');
+        $bucket = new StackOrigin('arco-assets', 'assets.s3.sa-west-1.amazonaws.com', StackOrigin::S3, 30);
+        $routes = [new StackRoute('/build/*', 'arco-assets', false, true), new StackRoute('/favicon.ico', 'arco-assets', false, true)];
+
+        $template = TenantDomainStack::template($config, 'rest1.execute-api.sa-west-1.amazonaws.com', [], true, [$bucket], $routes, $api);
+        $resources = $template['Resources'];
+        $distribution = $resources['Distribution']['Properties']['DistributionConfig'];
+
+        self::assertSame('tenant-only', $distribution['ConnectionMode']);
+        [$origin, $assets] = $distribution['Origins'];
+        self::assertSame('arco-web', $origin['Id']);
+        self::assertSame('rest1.execute-api.sa-west-1.amazonaws.com', $origin['DomainName']);
+        self::assertSame('/live', $origin['OriginPath']);
+        self::assertSame([['HeaderName' => 'x-arco-origin', 'HeaderValue' => 'secret']], $origin['OriginCustomHeaders']);
+        self::assertArrayNotHasKey('OriginAccessControlId', $origin, 'API Gateway takes no origin access control');
+        self::assertArrayNotHasKey('OriginAccess', $resources, 'no Web Function to sign for');
+        self::assertSame(['Fn::GetAtt' => ['OriginAccessS3', 'Id']], $assets['OriginAccessControlId']);
+        self::assertSame('arco-web', $distribution['DefaultCacheBehavior']['TargetOriginId']);
+        self::assertSame(DomainStack::ALL_VIEWER_EXCEPT_HOST_HEADER, $distribution['DefaultCacheBehavior']['OriginRequestPolicyId']);
+        self::assertSame(['Fn::GetAtt' => ['ForwardHost', 'FunctionARN']], $distribution['DefaultCacheBehavior']['FunctionAssociations'][0]['FunctionARN'], 'the app reads the customer host from X-Forwarded-Host');
+        self::assertSame(['/build/*', '/favicon.ico'], array_column($distribution['CacheBehaviors'], 'PathPattern'));
+        self::assertSame(['arco-assets'], array_values(array_unique(array_column($distribution['CacheBehaviors'], 'TargetOriginId'))));
+        // The bucket's files are the same for every customer: cached once, not per host.
+        self::assertSame([DomainStack::CACHING_OPTIMIZED], array_values(array_unique(array_column($distribution['CacheBehaviors'], 'CachePolicyId'))));
+        self::assertArrayNotHasKey('AssetCachePolicy', $resources, 'no per-host cache policy without cached paths of the app');
+        self::assertSame(['Distribution', 'ConnectionGroup'], array_values(array_intersect(array_keys($resources), ['Distribution', 'ConnectionGroup'])));
+    }
+
+    public function test_event_mode_behind_an_emulator_signs_nothing(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')
+            ->domain('shop.example.com')->tenantDomains('routing.example.com')->environment('production')->toArray(), 'production');
+        $api = new StackOrigin('arco-web', 'api1.execute-api.us-east-1.amazonaws.com', StackOrigin::NONE, 30, ['x-arco-origin' => 'secret']);
+        $bucket = new StackOrigin('arco-assets', 'assets.s3.us-east-1.amazonaws.com', StackOrigin::S3, 30);
+
+        $template = TenantDomainStack::template($config, 'api1.execute-api.us-east-1.amazonaws.com', [], false, [$bucket], [new StackRoute('/build/*', 'arco-assets', false, true)], $api);
+
+        self::assertArrayNotHasKey('OriginAccessS3', $template['Resources']);
+        self::assertArrayNotHasKey('OriginAccessControlId', $template['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'][1]);
+        self::assertSame([['HeaderName' => 'x-arco-origin', 'HeaderValue' => 'secret']], $template['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'][0]['OriginCustomHeaders']);
     }
 }

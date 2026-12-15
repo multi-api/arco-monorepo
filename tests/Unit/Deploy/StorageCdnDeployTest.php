@@ -163,14 +163,16 @@ final class StorageCdnDeployTest extends TestCase
             $dns('routing.example.com', 6, status: 3),
             $dns('example.com', 6, [['name' => 'example.com.', 'type' => 6, 'TTL' => 3600, 'data' => 'ns.example.com. hostmaster.example.com. 1 3600 600 86400 300']]),
             $dns('routing.example.com', 5, status: 3), $dns('routing.example.com', 1, status: 3), $dns('routing.example.com', 28, status: 3),
+            // After the tenant stack: the record made by hand is not public yet.
+            $dns('routing.example.com', 5, status: 3),
         ]))]);
 
         try {
             (new AwsDeployer($aws->clients(), AwsMocks::noSleep(), http: $http))->attachDomains($config, new DeployResult('abc.lambda-web.us-east-1.on.aws', 'rev-2', 'rev-1', 'b', 'k'), ['/build/*'], $this->step(), '/up');
-            self::fail('expected domains.distribution_missing from the fake tenant stack');
+            self::fail('expected domains.tenant_manual_cname_missing');
         } catch (\Multiapi\Arco\Deploy\DeployException $e) {
-            // The fake's tenant stack has no connection group output: the deploy stops right after its template.
-            self::assertSame('domains.distribution_missing', $e->key);
+            // The record made by hand is not published: the deploy stops right after the tenant stack.
+            self::assertSame('domains.tenant_manual_cname_missing', $e->key);
         }
 
         self::assertStringContainsString('"storage-files"', (string) $aws->stacks['arco-shop-production']['template']);

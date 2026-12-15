@@ -1000,9 +1000,11 @@ final class ValidatorTest extends TestCase
         self::assertSame([['key' => 'config.web_event_auth', 'params' => []]], $this->webErrors($this->event()->auth('iam')));
     }
 
-    public function test_event_refuses_tenant_domains(): void
+    public function test_event_accepts_tenant_domains_behind_either_api(): void
     {
-        self::assertSame([['key' => 'config.web_event_tenant_domains', 'params' => []]], $this->webErrors($this->event()->tenantDomains('cname.example.com')));
+        self::assertSame([], $this->webErrors($this->event()->domain('shop.example.com')->tenantDomains('cname.example.com')));
+        $rest = App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->environment('production')->domain('shop.example.com')->tenantDomains('cname.example.com');
+        self::assertSame([], $this->webErrors($rest));
     }
 
     public function test_event_refuses_http_functions_served_through_the_domain(): void

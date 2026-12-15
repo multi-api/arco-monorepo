@@ -11,6 +11,16 @@ composer require multiapi/arco-laravel:^0.34
 vendor/bin/arco info --env=staging     # validation runs here: errors and deprecations name the fix
 ```
 
+## Unreleased: tenant domains in event web mode
+
+Existing configurations need no change. `tenantDomains()` (still experimental) now works with `web('event')`, with
+either API, so an app in `sa-west-1` can use it. It was refused there before (`config.web_event_tenant_domains`).
+See [Tenant domains in event web mode](configuration.md#tenant-domains-in-event-web-mode).
+
+- The deploy profile needs the tenant domain permissions in [Permissions for custom domains](getting-started.md#permissions-for-custom-domains) on top of
+  those of event mode with `domain()`. No AWS action is new.
+- Deploy a staging environment first: this combination has not been run on real AWS yet.
+
 ## Upgrading to 0.34.0: Octane's worker in event web mode and HTTP functions
 
 Upgrade `multiapi/arco-laravel` to `^0.34` together with `multiapi/arco` (`arco init` and the deploy check ask for
