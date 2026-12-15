@@ -6,12 +6,12 @@ Upgrade one minor version at a time when you can, read its section below and the
 `multiapi/arco-laravel` release of the same minor, and from 1.0 any 1.x of one works with any 1.x of the other.
 
 ```bash
-composer require --dev multiapi/arco:^0.34
-composer require multiapi/arco-laravel:^0.34
+composer require --dev multiapi/arco:^0.36
+composer require multiapi/arco-laravel:^0.36
 vendor/bin/arco info --env=staging     # validation runs here: errors and deprecations name the fix
 ```
 
-## Unreleased: tenant domains in event web mode
+## Upgrading to 0.36.0: tenant domains in event web mode
 
 Existing configurations need no change. `tenantDomains()` (still experimental) now works with `web('event')`, with
 either API, so an app in `sa-west-1` can use it. It was refused there before (`config.web_event_tenant_domains`).
