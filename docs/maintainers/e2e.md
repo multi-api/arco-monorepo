@@ -5,7 +5,7 @@
 ## Running it
 
 ```sh
-composer test:e2e                      # the whole suite (about 3-4 minutes once images are cached)
+composer test:e2e                      # the whole suite (about 2-3 minutes once images are cached)
 composer test:e2e -- --filter test_up  # extra PHPUnit arguments pass through
 ```
 
@@ -17,7 +17,8 @@ Run one E2E at a time. What the runner does:
    - `FLOCI_SERVICES_CLOUDFRONT_ALLOWED_PRIVATE_ORIGIN_HOSTS=localhost,*.localhost` (CloudFront may proxy to the local function endpoint),
    - `FLOCI_DOCKER_RESOURCE_NAMESPACE=arco-e2e-floci-<pid>`: Floci labels every container and volume it creates (and any network) `floci_namespace=<namespace>`, which is how the cleanup finds them.
    No port is published: nothing on the host has to be free.
-2. Waits up to 120 s for `http://localhost:4566/_localstack/health`.
+   Meanwhile it pulls `LAMBDA_IMAGE` (`public.ecr.aws/lambda/provided:al2023`, the image Floci runs the example's functions on), which Floci would otherwise pull at the first invoke, inside the first deploy; a failed pull only leaves that to Floci.
+2. Waits up to 120 s for `http://localhost:4566/_localstack/health` (and for that pull).
 3. Runs `vendor/bin/phpunit --testsuite e2e` in the test image, inside Floci's network namespace (`--network container:arco-e2e-floci-<pid>`), so `localhost:4566` and `*.localhost:4566` are Floci. The environment is `AWS_ENDPOINT_URL=http://localhost:4566`, keys `test`/`test`, `AWS_REGION=us-east-1`, `AWS_CONFIG_FILE=/dev/null`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`. The suite refuses to start with anything else (and with `AWS_PROFILE`, `AWS_SESSION_TOKEN` or other credential sources set), so it cannot reach a real AWS account. The Docker socket and `ARCO_E2E_FLOCI_CONTAINER` let a check quote Floci's own log in its failure or skip message.
 4. On any exit (success, failure, Ctrl-C) a `trap` removes the PHPUnit container, the Floci container, every container, volume and network labelled `floci_namespace=arco-e2e-floci-<pid>` (Floci names its containers `floci-aws-…` and `floci-lambda-web-…`), and the data volume. The cleanup ignores further Ctrl-C. Other Floci instances on the host (and their function containers) are never touched.
 
@@ -52,7 +53,7 @@ The example app is copied without `vendor/` to `build/tmp/integration/e2e-app-<r
 | `test_arco_command` | `arco command --env=floci 'about --only=environment'` exits 0 and shows `production` |
 | `test_logs` | `arco logs --env=floci --since=10m` exits 0 and prints events |
 | `test_permissions_boundary` | the environment's `permissionsBoundary('arn:aws:iam::aws:policy/PowerUserAccess')` is on the execution role (`iam:GetRole`) and in `arco info --json` (`permissions_boundary`); `test_deploy_json` also checks it in the `deploy.step_role` params. The real-AWS run sets the same AWS-managed boundary and runs the same check |
-| `test_deploy_with_layer_and_no_arco_php` | a copy of the example without `arco.php` deploys from a config layer alone (`--config-layer`, no `--env`: app `arco-e2e-layer`, one queue `emails`, variables); `arco info --resources --json` gives the queue and its worker function source `cloud` with the layer's options, lists the marker variable by name with source `cloud`, and has the queue in `config`; `arco remove` with the layer cleans up; the marker's value is in none of the deploy, info and remove outputs (stdout and stderr) |
+| `test_deploy_with_layer_and_no_arco_php` | (its deploy, like `test_event_web_mode`'s, starts in `setUpBeforeClass` next to `arco deploy --json`, once the first deploy made the code bucket; the check awaits it, and `tearDownAfterClass` awaits and removes one whose check did not run. These three deploys run with `ARCO_DEFER_COLD_START=1`, as Arco Cloud runs them: level 1 zips, no cold start wait; the first deploy keeps the plain CLI path. Each `--json` deploy prints `[e2e] <deploy> steps: …`, where its time went) a copy of the example without `arco.php` deploys from a config layer alone (`--config-layer`, no `--env`: app `arco-e2e-layer`, one queue `emails`, variables); `arco info --resources --json` gives the queue and its worker function source `cloud` with the layer's options, lists the marker variable by name with source `cloud`, and has the queue in `config`; `arco remove` with the layer cleans up; the marker's value is in none of the deploy, info and remove outputs (stdout and stderr) |
 | `test_event_web_mode` | environment `floci-event` (`->web('event', warm: 5)`, no domain, its own copy of the example) deployed with `--json`: the steps show the web function deployed, its pre-check passed (the deploy reaches `deploy.step_traffic`) and the HTTP API made (`deploy.step_web_gateway {url}`); the published version, invoked directly with API Gateway 2.0 events, answers `/.arco-http-check` with 404 + `x-arco-http: not-served` and `/up` with 200, and `{"arco":"warm"}` with `{"arco":"warm"}`; when the deploy passes, `GET <api url>/up` is 200, the result and `arco info --json` have `web.mode` `event`; `arco remove` leaves no `arco-example-floci-event-web` function, no API `arco-example-floci-event` and no rule `arco-arco-example-floci-event-web-warm`. Skipped today as a known Floci gap (below) once all of that but the API URL is checked |
 
 ## Known Floci gaps

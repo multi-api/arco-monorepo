@@ -114,7 +114,7 @@ rules and `adopt` are in [Config layer](config-layer.md).
 | `permissions(array)` | `[]` | Extra IAM statements for the managed execution role (below) |
 | `exclude(array)` / `include(array)` | preset rules | Packaging globs (below) |
 | `domain(string\|array)` | none | Custom domains served through CloudFront (below); lowercase hostnames, no wildcards, at most 10 |
-| `web(string $mode, memory: ?int, warm: int\|false\|null, requestsPerProcess: ?int)` | `function` | How the environment's web is served: `'function'`, the Lambda Web Function, or `'event'`, a classic Lambda function `<app>-<env>-web` behind an API Gateway HTTP API, kept warm by a scheduled ping; Laravel apps only; experimental (see [Event web mode](#event-web-mode)) |
+| `web(string $mode, memory: ?int, warm: int\|false\|null, requestsPerProcess: ?int, api: ?string)` | `function` | How the environment's web is served: `'function'`, the Lambda Web Function, or `'event'`, a classic Lambda function `<app>-<env>-web` behind an API Gateway HTTP API (`api: 'http'`, the default) or REST API (`api: 'rest'`), kept warm by a scheduled ping; Laravel apps only; experimental (see [Event web mode](#event-web-mode)) |
 | `http(name, routes: [...], timeout: ?int, memory: ?int, maxInstances: ?int, via: ?string)` | none | A plain Lambda function with its own public Function URL that serves only the listed routes (`via: 'domain'` serves it only through the environment's `domain()`; needs `domain()`, at most 75 CloudFront path patterns in all: an exact route takes two, a prefix one; routes limited to CloudFront's path characters, no `/*`) of the app (see [HTTP functions](#http-functions)); Laravel apps only; `http(name, false)` drops an app-level entry from an environment |
 | `tenantDomains(string $target)` | none | Declare a routing hostname for customer domains; needs `domain()`; experimental (see [Tenant domain routing](#tenant-domain-routing)) |
 | `dns(string\|false $dns)` | Route 53 in the deploy account | `dns('profile')`: Route 53 in the account of that AWS profile; `dns('cloudflare')`: Cloudflare (see [Cloudflare](#cloudflare)), so a profile named `cloudflare` cannot be used here; `dns(false)`: DNS is elsewhere, Arco prints the records |
@@ -1593,6 +1593,15 @@ unknown (`info.http_denied`).
 By default an environment's web is a Lambda Web Function. `web('event')` serves it from a classic Lambda function
 instead, `<app>-<env>-web`, behind an API Gateway **HTTP API** that Arco creates, kept warm by a ping that Arco
 schedules. `domain()` keeps working: CloudFront stays in front, with the HTTP API as its origin and `public/` on S3.
+`web('event', api: 'rest')` puts a REST API there instead (method ANY on `/` and `/{proxy+}`, AWS_PROXY payload 1.0,
+every media type passed as binary, stage `live`); `sa-west-1`, which has no HTTP APIs, needs it
+(`validation.region_http_api`). The app answers on `https://<id>.execute-api.<region>.amazonaws.com/live`, sees `/live`
+as its base path (links include it), and `rateLimit()` throttles every method of the stage. With `domain()` the
+distribution's API origin is the REST API's host with `/live` as its origin path: the app answers on the domain without
+the stage (it reads the host from CloudFront's `X-Forwarded-Host`, so links have no `/live`), and the execute-api URL
+answers only through CloudFront, as with the HTTP API. REST APIs cost more per request (below) and wait at most 29 s for the function.
+Changing `api: 'http'` to `'rest'` deletes the HTTP API Arco made on the next deploy (its URL changes); going back from
+`'rest'` to `'http'` leaves the REST API `<app>-<env>`, which you delete in the API Gateway console.
 This is how many Laravel apps run on Lambda today; to move one deployed with Bref and the Serverless Framework, read
 [Migrating from Bref](migrating-from-bref.md).
 
@@ -1619,6 +1628,7 @@ Prices per million requests at the time of writing (us-east-1; check AWS's prici
 | Per million requests | |
 |---|---|
 | API Gateway HTTP API | US$1.00 (the first 300 million a month) |
+| API Gateway REST API (`sa-west-1`, no HTTP APIs there) | about US$3.50 (the first 333 million a month; check the sa-west-1 price) |
 | CloudFront HTTPS requests (with `domain()`) | about US$1.00 (US and Europe) |
 | Lambda | requests plus GB-seconds at `memory:` |
 
@@ -1627,7 +1637,9 @@ output. The warm-up adds one invocation every `warm` minutes (8,640 a month at 5
 the rest.
 
 What event mode does not have, in this release: streamed responses, responses over 6 MB, requests longer than
-29 seconds, `auth('iam')`, `tenantDomains()` and process apps (see [Limits](#limits-of-event-web-mode)).
+29 seconds, `auth('iam')`, `http(via: 'domain')` and process apps (see [Limits](#limits-of-event-web-mode)).
+[Tenant domains](#tenant-domain-routing) work in event mode, with either API (see
+[Tenant domains in event web mode](#tenant-domains-in-event-web-mode)).
 
 ### Options
 
@@ -1658,9 +1670,11 @@ The other settings in event mode:
   (`config.web_event_ignored`, `{setting}`).
 - **`auth('iam')`** is refused (`config.web_event_auth`); the web is public, or reachable only through CloudFront
   with `domain()` (see [Protecting the origin](#protecting-the-origin)).
-- **`tenantDomains()`** is refused (`config.web_event_tenant_domains`), and so is an `http()` function with
-  `via: 'domain'` (`config.web_event_http_via_domain`, `{name}`): the distribution's routes go to the API and the
-  bucket. An `http()` function with `via: 'url'` works as usual.
+- **`http()` with `via: 'domain'`** is refused (`config.web_event_http_via_domain`, `{name}`): the distribution's
+  routes go to the API and the bucket. An `http()` function with `via: 'url'` works as usual.
+- **`tenantDomains()`** works as in function mode, with a tenant distribution in front of the API (see
+  [Tenant domains in event web mode](#tenant-domains-in-event-web-mode)). Before this release it was refused with
+  `config.web_event_tenant_domains`.
 - **`runtime()`**: the function runs the console package, so the PHP version, `phpIni()` and the extensions are those
   of the console function. Octane, FrankenPHP and their settings (`workers()`, `maxThreads()`, `threads()`) do not
   apply.
@@ -1808,6 +1822,11 @@ A deploy in event mode keeps the usual order, with the function's version in pla
 7. Then, as usual: console alias, scheduler, workers, HTTP functions and the domain stack (origin = the API, plus the
    bucket policy), the clean-up of a [mode switch](#switching-web-modes), the warm-up rule, and the clean-up of old
    function versions (the new and the previous one are kept) and old static files.
+8. **Cold start**: the init duration of the version's first instance (usually the one step 3 started), read from the
+   function's log group `/aws/lambda/<app>-<env>-web`: the earliest `REPORT … Init Duration: N ms` line in the
+   version's streams (`<YYYY/MM/DD>/[<version>]…`). The function logs Lambda's plain-text format, so the filter is the
+   text pattern `"REPORT RequestId" "Init Duration"`. As in function mode the lookup runs last and gives up after
+   about 60 seconds (`Cold start: not available yet`); it never fails the deploy.
 
 There is no `arco rollback` command: rolling back is the automatic step of a failed verification. `arco deploy` prints
 the API URL (`deploy.success_web_event`, `{url}`); with `domain()` that URL answers only through CloudFront.
@@ -2087,6 +2106,9 @@ After the `domain()` steps, `deploy`:
    it, keeping the `domain()` statement and any statement of yours.
 4. Points the target at the connection group's routing endpoint with a `CNAME`.
 
+In event web mode (`web('event')`, with an HTTP API or a REST API) step 2's distribution has the same origins as
+`domain()`'s in that mode, and step 3 changes: see [Tenant domains in event web mode](#tenant-domains-in-event-web-mode).
+
 | `dns()` | The target's `CNAME` |
 |---|---|
 | default, `dns('profile')` | Created in Route 53 (standard query charges apply; an alias is not possible for this name) |
@@ -2271,6 +2293,28 @@ kept for logs and support; handle the exception classes, not the strings):
 In tests, `TenantDomains::fake()` swaps in an in-memory service (it works without `ARCO=1` and never touches AWS) and
 returns it: `assertAdded($domain)`, `assertRemoved($domain)` and `assertNothingAdded()`, plus `activate($domain)` and
 `fail($domain, $reason)` to move a domain's state.
+
+##### Tenant domains in event web mode
+
+With `web('event')` the tenant stack is the same `arco-<app>-<env>-tenants` stack, with its own multi-tenant
+distribution and connection group: distribution tenants cannot be attached to the standard distribution `domain()`
+creates. What changes is what the tenant distribution sends requests to:
+
+- The default behavior goes to the environment's API (the HTTP API, or the REST API with its stage as the origin
+  path), with the same `x-arco-origin` secret header as the `domain()` distribution. There is no origin access control
+  and no `ArcoCloudFrontTenant` statement: the function answers only requests that carry the secret (see
+  [Protecting the origin](#protecting-the-origin)).
+- One cached behavior per top-level entry of `public/` goes to the assets bucket, as on `domain()`. These are the same
+  for every customer, so they use CloudFront's managed `CachingOptimized` policy rather than one keyed by the
+  customer's host, and the stack has no `AssetCachePolicy`. The bucket policy lets both distributions read the files.
+  Storages served through the domain (`cdn`) stay on the `domain()` distribution only.
+- The viewer-request function is the same, so the app reads the customer's host from `X-Forwarded-Host`.
+- The mediator `<app>-<env>-tenants`, `ARCO_TENANT_DOMAINS_FUNCTION` and the app's permission to invoke it are the
+  same as in function mode. So are the target, its DNS, the rule that it only moves while no customer domain exists,
+  `arco info`, `arco tenants:restore` and `arco remove`.
+
+`domain()` is still required. Not verified on real AWS yet: everything in this section, including switching an
+environment with customer domains between `web('function')` and `web('event')`. Try it on a staging environment first.
 
 ##### What the app receives through a customer domain
 

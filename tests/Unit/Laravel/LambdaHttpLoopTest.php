@@ -878,6 +878,163 @@ final class LambdaHttpLoopTest extends TestCase
         unset($GLOBALS['arco_test_order']);
     }
 
+    /**
+     * A REST API (payload 1.0) event, as API Gateway sends it on the execute-api URL with stage `live`.
+     *
+     * @param array<string, list<string>> $headers multiValueHeaders
+     * @param array<string, mixed> $override
+     * @return array<string, mixed>
+     */
+    private static function restEvent(string $method, string $path, array $headers = [], array $override = []): array
+    {
+        $single = [];
+        foreach ($headers as $name => $values) {
+            $single[$name] = $values[count($values) - 1];
+        }
+        return array_replace([
+            'resource' => '/{proxy+}',
+            'path' => $path,
+            'httpMethod' => $method,
+            'headers' => $single,
+            'multiValueHeaders' => $headers,
+            'queryStringParameters' => null,
+            'multiValueQueryStringParameters' => null,
+            'requestContext' => [
+                'httpMethod' => $method,
+                'path' => "/live$path",
+                'stage' => 'live',
+                'domainName' => 'abc123.execute-api.sa-west-1.amazonaws.com',
+                'identity' => ['sourceIp' => '5.6.7.8'],
+            ],
+            'body' => null,
+            'isBase64Encoded' => false,
+        ], $override);
+    }
+
+    /** @return array<string, list<string>> */
+    private static function restOrigin(): array
+    {
+        return ['X-Arco-Origin' => ['s3cr3t']];
+    }
+
+    public function test_a_rest_api_event_is_answered_in_1_0_shape(): void
+    {
+        $loop = $this->eventLoop();
+        $response = $loop->handle(self::restEvent('GET', '/cookies', self::restOrigin()), 'req-1', null);
+
+        self::assertSame(200, $response['statusCode']);
+        self::assertArrayNotHasKey('cookies', $response);
+        $multi = $response['multiValueHeaders'] ?? null;
+        self::assertIsArray($multi);
+        self::assertCount(2, $multi['set-cookie']);
+        self::assertStringStartsWith('a=1', $multi['set-cookie'][0]);
+        self::assertStringStartsWith('b=2', $multi['set-cookie'][1]);
+        self::assertArrayNotHasKey('set-cookie', $response['headers']);
+        self::assertSame('ok', $response['body']);
+    }
+
+    public function test_a_rest_api_post_body_and_query_reach_the_app(): void
+    {
+        $json = self::json($this->eventLoop()->handle(self::restEvent('POST', '/usage', self::restOrigin() + ['Content-Type' => ['application/json']], [
+            'multiValueQueryStringParameters' => ['x' => ['1'], 'a[]' => ['2', '3']],
+            'body' => base64_encode('{"n":1}'),
+            'isBase64Encoded' => true,
+        ]), 'req-1', null));
+
+        self::assertSame(['n' => 1], $json['body']);
+        self::assertSame(['x' => '1', 'a' => ['2', '3']], $json['query']);
+        self::assertSame('5.6.7.8', $json['ip']);
+        self::assertSame('abc123.execute-api.sa-west-1.amazonaws.com', $json['host']);
+    }
+
+    public function test_a_rest_api_request_has_the_stage_as_base_url(): void
+    {
+        $loop = $this->eventLoop();
+        $json = self::json($loop->handle(self::restEvent('GET', '/any/path', self::restOrigin()), 'req-1', null));
+        self::assertSame('/any/path', $json['path']);
+
+        $redirect = $loop->handle(self::restEvent('GET', '/flash', self::restOrigin()), 'req-1', null);
+        self::assertSame(302, $redirect['statusCode']);
+        self::assertSame('https://abc123.execute-api.sa-west-1.amazonaws.com/live/x', $redirect['headers']['location']);
+        self::assertSame(['https://abc123.execute-api.sa-west-1.amazonaws.com/live/x'], $redirect['multiValueHeaders']['location']);
+        self::assertNotEmpty($redirect['multiValueHeaders']['set-cookie']);
+    }
+
+    public function test_early_rest_api_answers_are_1_0_too(): void
+    {
+        $public = $this->publicDir();
+        $loop = $this->eventLoop('s3cr3t', $public);
+
+        $denied = $loop->handle(self::restEvent('GET', '/usage', ['X-Arco-Origin' => ['wrong']]), 'req-1', null);
+        self::assertSame(403, $denied['statusCode']);
+        self::assertSame(['origin-denied'], $denied['multiValueHeaders']['x-arco-web']);
+        self::assertArrayNotHasKey('cookies', $denied);
+
+        $check = $loop->handle(self::restEvent('GET', '/.arco-http-check', self::restOrigin()), 'req-1', null);
+        self::assertSame(404, $check['statusCode']);
+        self::assertSame(['not-served'], $check['multiValueHeaders']['x-arco-http']);
+
+        $robots = $loop->handle(self::restEvent('GET', '/robots.txt', self::restOrigin()), 'req-1', null);
+        self::assertSame('User-agent: *', $robots['body']);
+        self::assertArrayHasKey('multiValueHeaders', $robots);
+        self::assertArrayNotHasKey('cookies', $robots);
+
+        $head = $loop->handle(self::restEvent('HEAD', '/robots.txt', self::restOrigin()), 'req-1', null);
+        self::assertSame('', $head['body']);
+
+        $error = $loop->handle(self::restEvent('GET', '/boom', self::restOrigin()), 'req-1', null);
+        self::assertSame(500, $error['statusCode']);
+        self::assertArrayHasKey('multiValueHeaders', $error);
+        self::assertSame([], $this->test->hits);
+    }
+
+    public function test_rest_api_gzip_follows_accept_encoding(): void
+    {
+        $gzip = $this->eventLoop()->handle(self::restEvent('GET', '/big', self::restOrigin() + ['Accept-Encoding' => ['gzip, br']]), 'req-1', null);
+
+        self::assertSame(['gzip'], $gzip['multiValueHeaders']['content-encoding']);
+        self::assertTrue($gzip['isBase64Encoded']);
+    }
+
+    public function test_a_2_0_event_still_answers_2_0(): void
+    {
+        $response = $this->eventLoop()->handle(self::event('GET', '/cookies', '', ['headers' => self::origin()]), 'req-1', null);
+
+        self::assertArrayNotHasKey('multiValueHeaders', $response);
+        self::assertCount(2, $response['cookies']);
+    }
+
+    public function test_serve_writes_a_rest_api_answer_without_a_cookies_list(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $client = new RuntimeApiClient("127.0.0.1:{$this->api->port}");
+        $id = $this->api->enqueue(self::restEvent('GET', '/cookies', self::restOrigin()));
+
+        self::assertSame(1, $this->eventLoop(requests: 1, client: $client)->serve());
+
+        $answer = json_decode($this->api->await($id)['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($answer);
+        self::assertArrayNotHasKey('cookies', $answer);
+        self::assertCount(2, $answer['multiValueHeaders']['set-cookie']);
+    }
+
+    public function test_a_rest_api_answer_too_large_is_a_1_0_500(): void
+    {
+        $this->api = new RuntimeApiEmulator();
+        $client = new RuntimeApiClient("127.0.0.1:{$this->api->port}");
+        $writer = new BufferedResponseWriter($client->respond(...), 500, static function (string $line): void {
+        });
+        $id = $this->api->enqueue(self::restEvent('GET', '/big', self::restOrigin()));
+
+        self::assertSame(1, $this->eventLoop(requests: 1, writer: $writer, client: $client)->serve());
+
+        $answer = json_decode($this->api->await($id)['body'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($answer);
+        self::assertSame(500, $answer['statusCode']);
+        self::assertArrayNotHasKey('cookies', $answer);
+        self::assertSame(['response-too-large'], $answer['multiValueHeaders']['x-arco-error']);
+    }
+
     public function test_options_from_the_environment(): void
     {
         $event = LoopOptions::fromEnvironment(['ARCO_WEB_MODE' => 'event', 'ARCO_ORIGIN_SECRET' => 'x', 'ARCO_REQUESTS_PER_PROCESS' => '50', 'ARCO_TIMEOUT' => '28'], '/var/task');

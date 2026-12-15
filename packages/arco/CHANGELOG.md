@@ -6,9 +6,86 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 ## Unreleased
 
 - **Fixed:** in event web mode the deploy dropped the port of the HTTP API's endpoint: an emulator that hands out
-  `http://<id>.execute-api.<region>.localhost:4566` was verified on port 80 (`deploy.verify_failed`, `Failed to connect`),
-  and the deploy result's `url` and `arco info` showed the endpoint without its port. The port is kept now. AWS's
+  `http://<id>.execute-api.<region>.localhost.floci.io:4566` (Floci 2.7.0) was verified on port 80
+  (`deploy.verify_failed`, `Failed to connect`), and the deploy result's `url` and `arco info` showed the endpoint
+  without its port. The port is kept now; a CloudFront origin still takes the bare host. AWS's
   `https://<id>.execute-api.<region>.amazonaws.com` has none, so nothing changes there.
+- **Changed:** the e2e suite runs Floci 2.7.0, which reports an HTTP API endpoint that reaches it, so
+  `test_event_web_mode` verifies `/up` through the HTTP API instead of skipping that check.
+
+## 0.36.0
+
+Released 2026-12-15. Tenant domains (still experimental) in event web mode, so apps in `sa-west-1` can use them, and
+the event web mode cold start in deploys. `multiapi/arco-laravel` and `multiapi/arco-secrets` have no changes of their
+own and follow as 0.36.0. Public suffix list unchanged (`VERSION: 2026-12-13_18-26-49_UTC`, the latest published).
+The real-AWS end-to-end suite was not run for this release, and tenant domains in event mode have not been run on real
+AWS yet; e2e on Floci runs in CI. No runtime rebuild.
+
+- **Added:** `tenantDomains()` (experimental) works with event web mode, `web('event')`, behind an HTTP API or a
+  REST API (the only web mode in `sa-west-1`). It was refused with `config.web_event_tenant_domains`, which is no
+  longer raised. The stack `arco-<app>-<env>-tenants` keeps its multi-tenant distribution and connection group. Its
+  default origin is the environment's API (a REST API's stage as the origin path), with the same `x-arco-origin`
+  secret header as the `domain()` distribution and no origin access control. The `public/` paths go to the assets
+  bucket, cached with `CachingOptimized`, and the bucket policy now lets both distributions read it. The mediator
+  `<app>-<env>-tenants`, `ARCO_TENANT_DOMAINS_FUNCTION`, the target and its DNS, `info`, `tenants:restore` and `remove`
+  work as in function mode. No new IAM action. Not yet run on real AWS. See
+  [Tenant domains in event web mode](docs/configuration.md#tenant-domains-in-event-web-mode).
+- **Fixed:** event web mode reports its cold start. `arco deploy` showed `Cold start: not available` for every
+  `web('event')` deploy, because the lookup only knew the Web Function's JSON `platform.initReport`. It now reads the
+  earliest `REPORT … Init Duration: N ms` line of the new version in `/aws/lambda/<app>-<env>-web`, in the streams
+  `<YYYY/MM/DD>/[<version>]…` (the previous day's too just after midnight), with the text filter
+  `"REPORT RequestId" "Init Duration"`. The function keeps Lambda's text log format.
+- **Added:** `cold_start_deferred` (`ARCO_DEFER_COLD_START=1`) has `filter_pattern`, last: the CloudWatch Logs filter
+  that finds the init, so a reader such as Arco Cloud need not guess it. It is `{ $.type = "platform.initReport" }`
+  for a Web Function, as before, and the text pattern above in event mode, whose `stream_prefixes` are no longer empty.
+
+## 0.35.2
+
+Released 2026-12-14. Public suffix list downloaded again (`VERSION: 2026-12-13_18-26-49_UTC`). `arco info --resources`
+lists CloudFront for apps outside us-east-1; nothing else changed. `multiapi/arco-laravel` and `multiapi/arco-secrets`
+have no changes of their own and follow as 0.35.2. The real-AWS end-to-end suite was not run for this release; e2e on
+Floci runs in CI. No runtime rebuild.
+
+- **Fixed:** `arco info --resources` (and Arco Cloud's map, which reads it) lists the CloudFront distribution, its
+  CloudFront function and the us-east-1 certificate of a `domain()` app outside us-east-1. The Tagging API lists those
+  only in us-east-1, so an app in another region (sa-west-1, for one) showed its domains with nothing between them and
+  the web. Arco now also reads us-east-1 for those types, and a failed read there leaves the list as before.
+
+## 0.35.1
+
+Released 2026-12-14. Public suffix list downloaded again, unchanged (`VERSION: 2026-12-12_19-33-27_UTC`). Faster
+`public/` upload in event web mode and a 60-minute wait for stacks and distributions; nothing else changed.
+`multiapi/arco-laravel` and `multiapi/arco-secrets` have no changes of their own and follow as 0.35.1. The real-AWS
+end-to-end suite was not run for this release; e2e on Floci runs in CI. No runtime rebuild.
+
+- **Changed:** event web mode uploads `public/` to the assets bucket faster: one `ListObjectsV2` (a page per 1000
+  objects) gives every ETag instead of a `HeadObject` per file, and the changed files go up 24 at a time instead of one
+  by one. What ends up in the bucket, its headers and the pruning are unchanged.
+- **Changed:** a deploy waits up to 60 minutes (was 30) for a CloudFormation stack and for a CloudFront distribution
+  to deploy. A new distribution took 31 minutes in `sa-west-1` and the deploy stopped with `deploy.timeout` although the
+  stack then completed. Arco Cloud runs deploys with its own time limit (30 minutes unless the environment's is raised).
+
+## 0.35.0
+
+Released 2026-12-14. Public suffix list downloaded again, unchanged (`VERSION: 2026-12-12_19-33-27_UTC`). Event web mode
+can run behind an API Gateway REST API, which `sa-west-1` needs, with or without `domain()`. `multiapi/arco-laravel`
+0.35.0 serves its payload 1.0 events and is required with it; `multiapi/arco-secrets` has no changes of its own and
+follows as 0.35.0. Checked on real AWS in `sa-west-1` with an example app without a domain (deploy, `/up`, links with
+`/live`, `arco remove`); `domain()` with the REST API is covered by unit tests only. The real-AWS end-to-end suite was
+not run for this release; e2e on Floci runs in CI. No runtime rebuild.
+
+- **Added:** `web('event', api: 'rest')` puts an API Gateway **REST API** in front of event web mode's function instead
+  of the HTTP API (`api: 'http'`, still the default). `sa-west-1` needs it: the region has no HTTP APIs (`CreateApi`
+  failed there with "HTTP APIs are not available in this AWS region"), so event mode with the HTTP API is refused there
+  (`validation.region_http_api`) and `init` writes `api: 'rest'` for it. The REST API is REGIONAL, has method ANY on
+  `/` and `/{proxy+}` with an AWS_PROXY integration (payload 1.0) on the live alias, passes every media type as binary,
+  and is deployed to the stage `live`: the app's URL is `https://<id>.execute-api.<region>.amazonaws.com/live` and its
+  base path `/live`. `rateLimit()` throttles the stage; `arco remove`, `info --resources` (type `apigateway:restapis`)
+  and the cleanup cover it. Moving an environment from `'http'` to `'rest'` deletes the HTTP API Arco made. Needs
+  `multiapi/arco-laravel` from this release, whose HTTP loop serves payload 1.0. IAM: the `apigateway:*` actions on
+  `/restapis` and `/restapis/*` ([getting started](docs/getting-started.md)).
+  `domain()` works with it: the distribution's API origin is the REST API's host with the stage (`/live`) as its
+  origin path, so the app answers on the domain without the stage.
 
 ## 0.34.1
 

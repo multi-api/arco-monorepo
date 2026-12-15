@@ -3,6 +3,7 @@
 namespace Multiapi\Arco\Aws;
 
 use Aws\Acm\AcmClient;
+use Aws\ApiGateway\ApiGatewayClient;
 use Aws\ApiGatewayV2\ApiGatewayV2Client;
 use Aws\CloudFormation\CloudFormationClient;
 use Aws\CloudFront\CloudFrontClient;
@@ -248,11 +249,14 @@ final class AwsClients
     public function cloudFront(): CloudFrontClient { return $this->sdk->createCloudFront(['region' => 'us-east-1']); }
     public function cloudFormation(): CloudFormationClient { return $this->sdk->createCloudFormation(); }
     /** HTTP APIs: the front door of event web mode. */
+    public function apiGateway(): ApiGatewayClient { return $this->sdk->createApiGateway(); }
     public function apiGatewayV2(): ApiGatewayV2Client { return $this->sdk->createApiGatewayV2(); }
     public function sqs(): SqsClient { return $this->sdk->createSqs(); }
     public function dynamoDb(): DynamoDbClient { return $this->sdk->createDynamoDb(); }
     public function route53(): Route53Client { return $this->sdk->createRoute53(); }
     public function taggingApi(): ResourceGroupsTaggingAPIClient { return $this->sdk->createResourceGroupsTaggingAPI(); }
+    /** The Tagging API of us-east-1, where CloudFront and the certificates it uses are listed, whatever the app region. */
+    public function globalTaggingApi(): ResourceGroupsTaggingAPIClient { return $this->sdk->createResourceGroupsTaggingAPI(['region' => 'us-east-1']); }
     public function resourceGroups(): ResourceGroupsClient { return $this->sdk->createResourceGroups(); }
 
     /**

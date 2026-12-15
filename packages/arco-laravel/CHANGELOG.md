@@ -3,6 +3,17 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## 0.35.0
+
+Released 2026-12-14 with Arco 0.35.0.
+
+- **Added:** `LambdaHttpLoop` also serves API Gateway REST API events (Lambda proxy integration, payload format 1.0),
+  which event web mode uses in regions without HTTP APIs (`sa-west-1`), and answers them in 1.0 shape
+  (`multiValueHeaders`, one entry per `Set-Cookie`), early answers (origin check, public files, errors) included. The
+  request follows the same rules as a 2.0 event (`RestApiEvent`, `RestApiResponse`). Reached on the execute-api URL
+  (`https://<id>.execute-api.<region>.amazonaws.com/live/...`), the request has the stage as its base path, so
+  `url()`, redirects and assets keep `/live`; not behind CloudFront (trusted `X-Forwarded-Host`) or on a custom domain.
+
 ## 0.34.0
 
 - **Changed:** `LambdaHttpLoop` (event web mode and `http()` functions) runs every request through Octane's

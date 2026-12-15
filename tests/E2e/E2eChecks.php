@@ -150,10 +150,11 @@ trait E2eChecks
     }
 
     /** Runs arco deploy (with --json: NDJSON on stdout) for the copy; the caller fails the run when it did not succeed. */
-    private static function deploy(bool $json = false): Process
+    /** @param array<string, string> $env extra environment for this deploy only */
+    private static function deploy(bool $json = false, array $env = []): Process
     {
         $began = microtime(true);
-        $deploy = self::arco(['deploy', '--env=' . static::environment(), '--yes', '--no-interaction', ...($json ? ['--json'] : [])], 1800);
+        $deploy = self::arco(['deploy', '--env=' . static::environment(), '--yes', '--no-interaction', ...($json ? ['--json'] : [])], 1800, env: $env);
         self::report($json ? 'deploy --json' : 'deploy', $began, $deploy->isSuccessful() ? 'ok' : 'FAILED');
         return $deploy;
     }
@@ -218,12 +219,13 @@ trait E2eChecks
      * Runs arco with processEnv(), in the deployed copy of the example or in $dir (another copy).
      *
      * @param list<string> $arguments
+     * @param array<string, string> $env extra environment for this process only
      */
-    private static function arco(array $arguments, int $timeout, ?string $dir = null): Process
+    private static function arco(array $arguments, int $timeout, ?string $dir = null, array $env = []): Process
     {
         $dir ??= self::$app;
         \assert($dir !== null);
-        $env = static::processEnv();
+        $env = [...static::processEnv(), ...$env];
         $process = new Process([PHP_BINARY, dirname(__DIR__, 2) . '/packages/arco/bin/arco', ...$arguments], $dir, $env === [] ? null : $env, null, $timeout);
         $process->run();
         return $process;

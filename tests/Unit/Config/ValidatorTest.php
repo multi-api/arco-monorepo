@@ -96,9 +96,9 @@ final class ValidatorTest extends TestCase
     public function test_an_event_only_region_needs_the_event_web_mode(): void
     {
         self::assertSame(['validation.region_event_only'], $this->errorKeys(App::make('shop')->region('sa-west-1')->environment('production')));
-        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->web('event')->environment('production')));
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->environment('production')));
         // An environment can set the mode too.
-        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->environment('production', fn (Environment $e) => $e->web('event'))));
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->environment('production', fn (Environment $e) => $e->web('event', api: 'rest'))));
     }
 
     public function test_an_event_only_region_refuses_http_functions(): void
@@ -107,6 +107,19 @@ final class ValidatorTest extends TestCase
         self::assertContains('validation.region_http', $this->errorKeys($app));
         $app = App::make('shop')->region('us-east-1')->web('event')->http('reports', routes: ['/reports/*'])->environment('production');
         self::assertNotContains('validation.region_http', $this->errorKeys($app));
+    }
+
+    public function test_the_web_api_is_chosen_explicitly(): void
+    {
+        // sa-west-1 has no HTTP APIs: event mode there needs api: 'rest'.
+        self::assertContains('validation.region_http_api', $this->errorKeys(App::make('shop')->region('sa-west-1')->web('event')->environment('production')));
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->environment('production')));
+        // A REST API works in any region; the HTTP API stays the default.
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('us-east-1')->web('event', api: 'rest')->environment('production')));
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('us-east-1')->web('event')->environment('production')));
+        self::assertContains('config.web_api_invalid', $this->errorKeys(App::make('shop')->region('us-east-1')->web('event', api: 'graphql')->environment('production')));
+        // domain() works with either API (the REST API's stage becomes the distribution's origin path).
+        self::assertSame([], $this->errorKeys(App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->domain('app.example.com')->environment('production')));
     }
 
     public function test_php_ini_keys_and_values_are_checked(): void
@@ -987,9 +1000,11 @@ final class ValidatorTest extends TestCase
         self::assertSame([['key' => 'config.web_event_auth', 'params' => []]], $this->webErrors($this->event()->auth('iam')));
     }
 
-    public function test_event_refuses_tenant_domains(): void
+    public function test_event_accepts_tenant_domains_behind_either_api(): void
     {
-        self::assertSame([['key' => 'config.web_event_tenant_domains', 'params' => []]], $this->webErrors($this->event()->tenantDomains('cname.example.com')));
+        self::assertSame([], $this->webErrors($this->event()->domain('shop.example.com')->tenantDomains('cname.example.com')));
+        $rest = App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->environment('production')->domain('shop.example.com')->tenantDomains('cname.example.com');
+        self::assertSame([], $this->webErrors($rest));
     }
 
     public function test_event_refuses_http_functions_served_through_the_domain(): void

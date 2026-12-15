@@ -30,6 +30,11 @@ use Throwable;
  * event mode every path does, after the loop answered warm-ups, checked the origin secret CloudFront adds and served
  * public files. Behind CloudFront the viewer's host and address come from the headers CloudFront sets, see
  * FunctionUrlEvent. Arco's http runtime starts it (runtime/http-loop.php).
+ *
+ * An API Gateway REST API event (payload format 1.0, what event web mode uses in regions without HTTP APIs, such as
+ * sa-west-1) is served the same way and answered in 1.0 shape (RestApiEvent, RestApiResponse), early answers included.
+ *
+ * @phpstan-import-type RestAnswer from RestApiResponse
  */
 final class LambdaHttpLoop
 {
@@ -156,7 +161,7 @@ final class LambdaHttpLoop
      * Sends the answer of serve()'s invocation. A Runtime API failure is kept for serve() to throw once the request
      * is done, rather than thrown into Octane's Worker, which would take it for the app's and try to answer again.
      *
-     * @param array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string} $response
+     * @param array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|RestAnswer|array{arco: string} $response
      */
     private function deliver(array $response): void
     {
@@ -173,7 +178,7 @@ final class LambdaHttpLoop
             }
             $this->answered = 'request';
             $this->warnAboutHeaders($response, $requestId);
-            $this->writer->write($requestId, $response + ['cookies' => []]);
+            $this->writer->write($requestId, isset($response['multiValueHeaders']) ? $response : $response + ['cookies' => []]);
             $this->count();
         } catch (Throwable $e) {
             $this->failure = $e;
@@ -185,8 +190,8 @@ final class LambdaHttpLoop
      * answer in between.
      *
      * @param array<array-key, mixed> $event
-     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string}
-     *         a warm-up (event mode) answers `{"arco": "warm"}`
+     * @return array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|RestAnswer|array{arco: string}
+     *         a warm-up (event mode) answers `{"arco": "warm"}`; a REST API (1.0) event gets a 1.0 answer
      */
     public function handle(array $event, string $requestId, ?string $traceId): array
     {
@@ -208,7 +213,7 @@ final class LambdaHttpLoop
      * Hands the event's answer to $deliver, then finishes the request.
      *
      * @param array<array-key, mixed> $event
-     * @param Closure(array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|array{arco: string}): void $deliver
+     * @param Closure(array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|RestAnswer|array{arco: string}): void $deliver
      */
     private function answer(array $event, string $requestId, ?string $traceId, Closure $deliver): void
     {
@@ -241,57 +246,60 @@ final class LambdaHttpLoop
 
     /**
      * @param array<array-key, mixed> $event
-     * @param Closure(array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}): void $deliver
+     * @param Closure(array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|RestAnswer): void $deliver
      */
     private function handleRequest(array $event, string $requestId, ?string $traceId, Closure $deliver): void
     {
         LogContext::replace($this->app, ['requestId' => $requestId, 'traceId' => $traceId]);
-        $path = rawurldecode(FunctionUrlEvent::path($event));
+        // A REST API event (1.0) is read as the 2.0 event of the same request and every answer goes back in 1.0 shape.
+        $rest = RestApiEvent::matches($event);
+        $source = $rest ? RestApiEvent::toFunctionUrlEvent($event) : $event;
+        $path = rawurldecode(FunctionUrlEvent::path($source));
         // Event mode trusts the viewer headers only on proof (the origin secret), whatever the constructor was told.
         $trusted = $this->options->mode === LoopOptions::EVENT ? false : $this->trustedProxy;
         if ($this->options->mode === LoopOptions::EVENT) {
             $secret = $this->options->originSecret;
             if ($secret !== null) {
-                if (! hash_equals($secret, self::header($event, 'x-arco-origin'))) {
-                    $deliver(['statusCode' => 403, 'headers' => ['x-arco-web' => 'origin-denied'], 'body' => '', 'isBase64Encoded' => false]);
+                if (! hash_equals($secret, self::header($source, 'x-arco-origin'))) {
+                    self::reply($deliver, $rest, ['statusCode' => 403, 'headers' => ['x-arco-web' => 'origin-denied'], 'body' => '', 'isBase64Encoded' => false]);
                     return;
                 }
                 $trusted = true;
             }
             if (RouteMatcher::matches([self::CHECK_PATH], $path)) {
-                $deliver(self::notServed());
+                self::reply($deliver, $rest, self::notServed());
                 return;
             }
-            $static = $this->staticFile($event, $path);
+            $static = $this->staticFile($source, $path);
             if ($static !== null) {
-                $deliver($static);
+                self::reply($deliver, $rest, $static);
                 return;
             }
         } elseif (RouteMatcher::matches([self::CHECK_PATH], $path) || (! $this->trustedProxy && ! RouteMatcher::matches($this->options->routes, $path))) {
             // Behind CloudFront its behaviors are the route gate: whatever arrives through the domain goes to the app.
-            $deliver(self::notServed());
+            self::reply($deliver, $rest, self::notServed());
             return;
         }
 
         try {
-            $request = FunctionUrlEvent::toRequest($event, $trusted);
+            $request = $rest ? RestApiEvent::toRequest($event, $trusted) : FunctionUrlEvent::toRequest($event, $trusted);
         } catch (Throwable $e) {
             $this->report($e);
-            $deliver(self::serverError());
+            self::reply($deliver, $rest, self::serverError());
             return;
         }
-        $acceptEncoding = $this->options->mode === LoopOptions::EVENT ? self::header($event, 'accept-encoding') : null;
+        $acceptEncoding = $this->options->mode === LoopOptions::EVENT ? self::header($source, 'accept-encoding') : null;
         $this->client->expect(
-            static function (OctaneResponse $response) use ($deliver, $acceptEncoding): void {
+            static function (OctaneResponse $response) use ($deliver, $rest, $acceptEncoding): void {
                 if (is_string($response->outputBuffer) && $response->outputBuffer !== '') {
                     // What the app echoed outside the response goes where it went before Octane: the function's log.
                     fwrite(\STDOUT, $response->outputBuffer);
                 }
-                $deliver(FunctionUrlResponse::fromResponse($response->response, $acceptEncoding));
+                self::reply($deliver, $rest, FunctionUrlResponse::fromResponse($response->response, $acceptEncoding));
             },
             // The client gets HTTP, not a Lambda error page; Octane reports the exception (WorkerErrorOccurred).
-            static function () use ($deliver): void {
-                $deliver(self::serverError());
+            static function () use ($deliver, $rest): void {
+                self::reply($deliver, $rest, self::serverError());
             },
         );
         $this->context = ['requestId' => $requestId, 'traceId' => $traceId];
@@ -310,6 +318,17 @@ final class LambdaHttpLoop
             $this->context = null;
             FunctionUrlEvent::cleanUp($request);
         }
+    }
+
+    /**
+     * Hands $deliver a 2.0 answer, in 1.0 shape for a REST API event.
+     *
+     * @param Closure(array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool}|RestAnswer): void $deliver
+     * @param array{statusCode: int, headers: array<string, string>, cookies?: list<string>, body: string, isBase64Encoded: bool} $answer
+     */
+    private static function reply(Closure $deliver, bool $rest, array $answer): void
+    {
+        $deliver($rest ? RestApiResponse::fromFunctionUrlAnswer($answer) : $answer);
     }
 
     /** @return array{statusCode: int, headers: array<string, string>, body: string, isBase64Encoded: bool} */

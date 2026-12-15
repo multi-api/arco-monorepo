@@ -2,6 +2,7 @@
 
 namespace Multiapi\Arco\Tests\Unit\Deploy;
 
+use Aws\ApiGateway\Exception\ApiGatewayException;
 use Aws\ApiGatewayV2\Exception\ApiGatewayV2Exception;
 use Aws\CloudFormation\Exception\CloudFormationException;
 use Aws\CommandInterface;
@@ -42,10 +43,14 @@ final class FakeEventAws
     public array $buckets = [];
     /** @var array<string, array{status: string, tags: array<string, string>, template: ?string}> CloudFormation stacks by name */
     public array $stacks = [];
+    /** @var array<string, array{template: string, executed: bool}> the change set of each stack */
+    public array $changeSets = [];
     /** the status GetDistribution answers */
     public string $distributionStatus = 'Deployed';
     /** @var array<string, array{id: string, tags: array<string, string>}> HTTP APIs by name */
     public array $apis = [];
+    /** @var array<string, array{id: string, tags: array<string, string>}> REST APIs by name */
+    public array $restApis = [];
     /** @var array<string, array{description: string, tags: array<string, string>}> EventBridge rules by name */
     public array $rules = [];
     /** @var array<string, string> role name => description; tags are shop/production */
@@ -123,6 +128,10 @@ final class FakeEventAws
     {
         // Lambda Web shares Lambda's host: its parameters are camelCase.
         $lambdaWeb = array_key_exists('functionName', $params) || array_key_exists('resource', $params) || array_key_exists('resourceArn', $params);
+        // Before the generic GetResources (tagging): a REST API's resources share the operation name.
+        if (str_starts_with($host, 'apigateway.') && array_key_exists('restApiId', $params)) {
+            return $this->restApi($op, $params);
+        }
         if (is_string($params['Bucket'] ?? null) && str_contains($params['Bucket'], '-assets-')) {
             return $this->assets($op, $params);
         }
@@ -181,6 +190,8 @@ final class FakeEventAws
                 throw AwsMocks::error(\Aws\ResourceGroups\Exception\ResourceGroupsException::class, $op, 'NotFoundException', 404);
             case 'DescribeVpcEndpoints':
                 return new Result(['VpcEndpoints' => []]);
+            case 'CreateRole':
+                return new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/' . (string) $params['RoleName']]]);
             case 'GetRole':
                 $role = (string) $params['RoleName'];
                 if (! isset($this->roles[$role])) {
@@ -209,7 +220,7 @@ final class FakeEventAws
     /** Operations whose answer nothing reads: anything else is a call this fake does not know, and fails the test. */
     private const EMPTY_ANSWERS = [
         'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'CopyObject', 'DeleteObjects',
-        'CreateRole', 'PutRolePolicy', 'TagRole', 'DeleteRolePolicy',
+        'PutRolePolicy', 'TagRole', 'DeleteRolePolicy',
         'UpdateFunctionCode', 'TagResource', 'AddPermission', 'PutFunctionEventInvokeConfig', 'DeleteFunctionConcurrency', 'DeleteFunction',
         'RemoveTargets', 'CreateRoute', 'UpdateRoute', 'UpdateIntegration', 'CreateStage', 'UpdateStage', 'DeleteStage',
     ];
@@ -393,6 +404,9 @@ final class FakeEventAws
     /** @param array<string, mixed> $params */
     private function api(string $op, array $params): Result
     {
+        if (array_key_exists('restApiId', $params) || in_array($op, ['GetRestApis', 'CreateRestApi'], true)) {
+            return $this->restApi($op, $params);
+        }
         switch ($op) {
             case 'GetApis':
                 $items = [];
@@ -415,6 +429,53 @@ final class FakeEventAws
                 foreach ($this->apis as $name => $api) {
                     if ($api['id'] === $params['ApiId']) {
                         unset($this->apis[$name]);
+                    }
+                }
+                return new Result([]);
+        }
+        return $this->empty($op);
+    }
+
+    /**
+     * API Gateway REST APIs (v1, `api: 'rest'`): kept in $restApis by name; resources, methods and stages answer as for
+     * a new API (root only, no methods, the stage without settings).
+     *
+     * @param array<string, mixed> $params
+     */
+    private function restApi(string $op, array $params): Result
+    {
+        switch ($op) {
+            case 'GetRestApis':
+                $items = [];
+                foreach ($this->restApis as $name => $api) {
+                    $items[] = ['name' => $name, 'id' => $api['id'], 'tags' => $api['tags']];
+                }
+                return new Result(['items' => $items]);
+            case 'CreateRestApi':
+                $id = 'rest' . (count($this->restApis) + 1);
+                $this->restApis[(string) $params['name']] = ['id' => $id, 'tags' => is_array($params['tags'] ?? null) ? $params['tags'] : []];
+                return new Result(['id' => $id, 'binaryMediaTypes' => $params['binaryMediaTypes'] ?? []]);
+            case 'GetRestApi':
+                return new Result(['id' => $params['restApiId'], 'binaryMediaTypes' => ['*/*']]);
+            case 'GetResources':
+                return new Result(['items' => [['id' => 'root', 'path' => '/']]]);
+            case 'CreateResource':
+                return new Result(['id' => 'proxy', 'path' => '/{proxy+}']);
+            case 'GetMethod':
+                throw AwsMocks::error(ApiGatewayException::class, $op, 'NotFoundException', 404);
+            case 'GetStage':
+                return new Result(['stageName' => 'live', 'methodSettings' => []]);
+            case 'PutMethod':
+            case 'PutIntegration':
+            case 'CreateDeployment':
+            case 'UpdateStage':
+            case 'UpdateRestApi':
+            case 'TagResource':
+                return new Result([]);
+            case 'DeleteRestApi':
+                foreach ($this->restApis as $name => $api) {
+                    if ($api['id'] === $params['restApiId']) {
+                        unset($this->restApis[$name]);
                     }
                 }
                 return new Result([]);
@@ -468,7 +529,7 @@ final class FakeEventAws
                 }
                 return new Result(['Body' => \GuzzleHttp\Psr7\Utils::streamFor($bucket['objects'][$key])]);
             case 'ListObjectsV2':
-                return new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
+                return new Result(['Contents' => array_map(fn (string $k) => ['Key' => $k, 'ETag' => '"' . md5($bucket['objects'][$k]) . '"'], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
             case 'ListObjectVersions':
                 return new Result(['Versions' => array_map(fn (string $k) => ['Key' => $k, 'VersionId' => 'null'], array_map('strval', array_keys($bucket['objects']))), 'IsTruncated' => false]);
             case 'DeleteObjects':
@@ -592,11 +653,38 @@ final class FakeEventAws
                     throw AwsMocks::error(CloudFormationException::class, $op, 'ValidationError', 400, 'Stack does not exist');
                 }
                 $stack = $this->stacks[$name];
+                $outputs = [['OutputKey' => 'DistributionId', 'OutputValue' => 'E123'], ['OutputKey' => 'DistributionDomain', 'OutputValue' => 'd111.cloudfront.net'], ['OutputKey' => 'Aliases', 'OutputValue' => 'shop.example.com']];
+                if (str_ends_with($name, '-tenants')) {
+                    // The tenant stack: its distribution, connection group and the target its template names.
+                    $template = json_decode((string) $stack['template'], true);
+                    $outputs = [
+                        ['OutputKey' => 'DistributionId', 'OutputValue' => 'ETENANT'], ['OutputKey' => 'ConnectionGroupId', 'OutputValue' => 'cg_1'],
+                        ['OutputKey' => 'RoutingEndpoint', 'OutputValue' => 'd222.cloudfront.net'],
+                        ['OutputKey' => 'Target', 'OutputValue' => (string) ($template['Outputs']['Target']['Value'] ?? '')],
+                    ];
+                }
                 return new Result(['Stacks' => [[
                     'StackName' => $name, 'StackStatus' => $stack['status'],
                     'Tags' => array_map(fn (string $k, string $v) => ['Key' => $k, 'Value' => $v], array_keys($stack['tags']), array_values($stack['tags'])),
-                    'Outputs' => [['OutputKey' => 'DistributionId', 'OutputValue' => 'E123'], ['OutputKey' => 'DistributionDomain', 'OutputValue' => 'd111.cloudfront.net'], ['OutputKey' => 'Aliases', 'OutputValue' => 'shop.example.com']],
+                    'Outputs' => $outputs,
                 ]]]);
+            case 'CreateChangeSet':
+                // Only updates of protected stacks: every change keeps its resource.
+                $this->changeSets[$name] = ['template' => (string) $params['TemplateBody'], 'executed' => false];
+                return new Result([]);
+            case 'DescribeChangeSet':
+                $set = $this->changeSets[$name] ?? throw AwsMocks::error(CloudFormationException::class, $op, 'ChangeSetNotFound', 404);
+                return new Result([
+                    'Status' => 'CREATE_COMPLETE', 'ExecutionStatus' => $set['executed'] ? 'EXECUTE_COMPLETE' : 'AVAILABLE',
+                    'Changes' => [['ResourceChange' => ['LogicalResourceId' => 'Distribution', 'Action' => 'Modify', 'Replacement' => 'False']]],
+                ]);
+            case 'ExecuteChangeSet':
+                $this->changeSets[$name]['executed'] = true;
+                $this->stacks[$name] = ['status' => 'UPDATE_COMPLETE', 'tags' => $this->stacks[$name]['tags'] ?? [], 'template' => $this->changeSets[$name]['template']];
+                return new Result([]);
+            case 'DeleteChangeSet':
+                unset($this->changeSets[$name]);
+                return new Result([]);
             case 'CreateStack':
             case 'UpdateStack':
                 $tags = [];

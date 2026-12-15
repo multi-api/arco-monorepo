@@ -130,7 +130,7 @@ final class ConfigItemsTest extends TestCase
     {
         $fromArco = self::config(fn (Environment $e) => $e->web('event', memory: 2048, warm: false));
         self::assertSame(
-            ['source' => 'arco.php', 'options' => ['mode' => 'event', 'memory' => 2048, 'warm' => false, 'requestsPerProcess' => null]],
+            ['source' => 'arco.php', 'options' => ['mode' => 'event', 'memory' => 2048, 'warm' => false, 'requestsPerProcess' => null, 'api' => 'http']],
             self::forResource($fromArco, 'lambda:function', 'shop-production-web', []),
         );
 

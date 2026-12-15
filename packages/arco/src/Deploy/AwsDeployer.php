@@ -321,7 +321,7 @@ final class AwsDeployer implements Deployer
     /** The HTTP API in ownership messages: it has the name the Web Function of function mode has. */
     private static function apiResource(AppConfig $config): string
     {
-        return $config->functionName() . ' (HTTP API)';
+        return $config->functionName() . ($config->web->isRest() ? ' (REST API)' : ' (HTTP API)');
     }
 
     /**
@@ -1081,6 +1081,7 @@ final class AwsDeployer implements Deployer
         $step('deploy.step_traffic', ['revision' => $prepared->revisionId]);
         $functions->function()->point($name, $prepared->revisionId);
         try {
+            $this->removeOtherWebApi($config, $step);
             $api = $this->webGateway($config)->ensure($config, $this->webAliasArn($config), self::tags($config));
             if ($api['created']) {
                 // rollback() deletes it when this first deploy fails its verification.
@@ -1102,7 +1103,7 @@ final class AwsDeployer implements Deployer
         }
 
         return new DeployResult(
-            self::authority($url),
+            self::webAddress($url),
             $prepared->revisionId,
             $prepared->previousRevisionId,
             $prepared->bucket,
@@ -1906,9 +1907,8 @@ final class AwsDeployer implements Deployer
     }
 
     /**
-     * The host of $url with its port when it has one: the HTTP API endpoint as DeployResult::url() and
-     * `arco info` rebuild it. AWS hands out https://<id>.execute-api.<region>.amazonaws.com (no port); an
-     * emulator may hand out http://<id>.execute-api.<region>.localhost:4566, which must keep its port.
+     * The host of $url with its port when it has one. AWS hands out https://<id>.execute-api.<region>.amazonaws.com
+     * (no port); an emulator may hand out http://<id>.execute-api.<region>.localhost.floci.io:4566, which must keep it.
      */
     private static function authority(string $url): string
     {
@@ -2056,11 +2056,14 @@ final class AwsDeployer implements Deployer
     }
 
     /**
-     * Event mode: the distribution's default origin is the HTTP API (no access control: CloudFront sends the origin
-     * secret in x-arco-origin, which the loop checks), and one cached behavior per top-level entry of public/ goes to
-     * the assets bucket, which only this distribution may read (allowed once the stack made it, before DNS). The
-     * preset's cached paths are not used: the bucket serves them (two behaviors with one path pattern are refused).
-     * Tenant domains are refused in event mode by the config.
+     * Event mode: the distribution's default origin is the API (no access control: CloudFront sends the origin secret
+     * in x-arco-origin, which the loop checks), and one cached behavior per top-level entry of public/ goes to the
+     * assets bucket, which only Arco's distributions may read (allowed once a stack made one, before DNS). The preset's
+     * cached paths are not used: the bucket serves them (two behaviors with one path pattern are refused).
+     *
+     * With tenantDomains(), the tenant stack's multi-tenant distribution gets the same origins and routes (not the
+     * storages served through the domain, which stay the main distribution's), then the mediator is deployed: tenants
+     * cannot hang off the standard domain() distribution. The bucket lets both distributions read it.
      *
      * @param callable(string, array<string, string|int>): void $step
      */
@@ -2068,25 +2071,38 @@ final class AwsDeployer implements Deployer
     {
         $secret = $result->originSecret ?? throw new \LogicException('Event mode with domain() has an origin secret (prepare()).');
         $assets = $this->assets[$config->webFunctionName()] ?? throw new \LogicException('uploadAssets() runs before attachDomains() in event mode.');
-        $default = new StackOrigin(self::EVENT_WEB_ORIGIN, $result->domainName, StackOrigin::NONE, min($config->timeout + 2, 60), [EventWebFunction::ORIGIN_HEADER => $secret]);
-        $routes = array_map(static fn (string $path): StackRoute => new StackRoute($path, self::ASSETS_ORIGIN, false, true), AssetsBucket::paths($assets['keys']));
-        $origins = $routes === [] ? [] : [new StackOrigin(self::ASSETS_ORIGIN, $assets['bucket'] . '.s3.' . $config->region . '.amazonaws.com', StackOrigin::S3, 30)];
+        // A REST API's address carries its stage (`<id>.execute-api.<region>.amazonaws.com/live`): CloudFront takes the
+        // host as the origin and the stage as its origin path, so the viewer's /foo reaches the API as /live/foo.
+        [$apiHost, $apiPath] = self::splitWebAddress($result->domainName);
+        $default = new StackOrigin(self::EVENT_WEB_ORIGIN, $apiHost, StackOrigin::NONE, min($config->timeout + 2, 60), [EventWebFunction::ORIGIN_HEADER => $secret], $apiPath);
+        $assetRoutes = array_map(static fn (string $path): StackRoute => new StackRoute($path, self::ASSETS_ORIGIN, false, true), AssetsBucket::paths($assets['keys']));
+        $assetOrigins = $assetRoutes === [] ? [] : [new StackOrigin(self::ASSETS_ORIGIN, $assets['bucket'] . '.s3.' . $config->region . '.amazonaws.com', StackOrigin::S3, 30)];
         [$storageOrigins, $storageRoutes] = $this->storageStack($config);
-        $origins = [...$origins, ...$storageOrigins];
-        $routes = [...$routes, ...$storageRoutes];
+        $origins = [...$assetOrigins, ...$storageOrigins];
+        $routes = [...$assetRoutes, ...$storageRoutes];
+        $tenants = $config->tenantDomainTarget === null ? null : $this->tenantDomains($config);
         // Behind an emulator the S3 origin is not signed (no access control): no policy to write.
         $allow = null;
         if (RevisionFactory::protectsEndpoint($config)) {
             $bucket = new AssetsBucket($this->aws->s3());
-            $allow = fn (string $distributionId) => $bucket->allow($assets['bucket'], $this->distributionArn($config, $distributionId));
-            // An existing distribution (a switch, a redeploy): its edges send the files to the bucket as soon as each takes
-            // the update, so the policy comes first. Its ARN does not change with the update. A new one: once it exists.
+            /** @var array<string, true> $readers the ARNs of the distributions that may read the files */
+            $readers = [];
+            $allow = function (string $distributionId) use (&$readers, $bucket, $assets, $config): void {
+                $readers[$this->distributionArn($config, $distributionId)] = true;
+                $bucket->allow($assets['bucket'], array_keys($readers));
+            };
+            // Existing distributions (a switch, a redeploy): their edges send the files to the bucket as soon as each takes
+            // the update, so the policy comes first, and names every one of them: a policy for one alone would cut the other
+            // off. Their ARNs do not change with the update. A new one: once it exists.
             $stackName = DomainStack::stackName($config);
             $stack = $this->domainStack($config);
             CustomDomains::assertOwned($stack, $stackName, $config);
-            $existing = $stack['outputs']['DistributionId'] ?? null;
-            if ($existing !== null) {
-                $allow($existing);
+            $existing = [$stack['outputs']['DistributionId'] ?? null, $this->tenantDistributionId($config)];
+            foreach (array_filter($existing, static fn (?string $id): bool => $id !== null && $id !== '') as $id) {
+                $readers[$this->distributionArn($config, $id)] = true;
+            }
+            if ($readers !== []) {
+                $bucket->allow($assets['bucket'], array_keys($readers));
             }
         }
         $onDistribution = $allow === null && $config->cdnStorage() === [] ? null : function (string $distributionId) use ($config, $allow, $step): void {
@@ -2095,8 +2111,27 @@ final class AwsDeployer implements Deployer
             }
             $this->allowCdn($config, $distributionId, $step);
         };
-        $domains = $this->customDomains($config)->deploy($config, $result->domainName, [], self::tags($config), $step, $onDistribution, $origins, $routes, $default);
+        $domains = $this->customDomains($config)->deploy($config, $apiHost, [], self::tags($config), $step, $onDistribution, $origins, $routes, $default);
+        if ($tenants !== null) {
+            $infra = $tenants->deploy($config, $apiHost, [], self::tags($config), $step, $allow, RevisionFactory::protectsEndpoint($config), $assetOrigins, $assetRoutes, $default);
+            // Last: no tenant can be added before the routing target is verified.
+            $this->tenantMediator()->deploy($config, $infra, self::tags($config), $step);
+        }
         return $result->withDomains($domains);
+    }
+
+    /**
+     * The distribution of this environment's own tenant stack, whatever arco.php says (a stack left by a removed
+     * tenantDomains() still serves customer domains); null without one, or before its first complete deploy.
+     */
+    private function tenantDistributionId(AppConfig $config): ?string
+    {
+        $stack = (new Stacks($this->aws->cloudFormation(), $this->sleeper))->describe(TenantDomainStack::stackName($config));
+        if ($stack === null || ! self::ownsStack($stack, $config) || in_array($stack['status'], Stacks::EMPTY, true)) {
+            return null;
+        }
+        $id = $stack['outputs']['DistributionId'] ?? '';
+        return $id === '' ? null : $id;
     }
 
     /**
@@ -2670,7 +2705,7 @@ final class AwsDeployer implements Deployer
 
     public function resources(AppConfig $config, bool $confirmed = false): array
     {
-        $resources = (new TaggedResources($this->aws->taggingApi(), new OwnershipGuard($this->aws)))->list($config);
+        $resources = (new TaggedResources($this->aws->taggingApi(), new OwnershipGuard($this->aws), $this->aws->globalTaggingApi()))->list($config);
         return $confirmed ? (new ExistingResources($this->aws))->filter($config, $resources) : $resources;
     }
 
@@ -3142,7 +3177,7 @@ final class AwsDeployer implements Deployer
             }
             try {
                 $url = $this->webUrl($config);
-                $domain = $url === null ? null : self::authority($url);
+                $domain = $url === null ? null : self::webAddress($url);
             } catch (AwsException) {
                 // Unknown without apigateway:GET; the rest of the status still shows.
             }
@@ -3693,9 +3728,60 @@ final class AwsDeployer implements Deployer
         return new EventWebFunction($this->aws->lambda(), $this->sleeper);
     }
 
-    private function webGateway(AppConfig $config): WebGateway
+    /**
+     * web(api: 'rest') on an environment that had the HTTP API: that API, when Arco made it for this environment, goes
+     * before the REST API is made (both use the same invoke statement on the alias, which ensure() adds again). Only
+     * in that direction, so a deploy with the default HTTP API makes no extra call; going back to 'http' leaves the
+     * REST API to delete by hand (docs: event web mode).
+     *
+     * @param callable(string, array<string, string|int>): void $step
+     */
+    private function removeOtherWebApi(AppConfig $config, callable $step): void
     {
-        return new WebGateway($this->aws->apiGatewayV2(), $this->aws->lambda(), (string) $config->region, $this->aws->accountId());
+        $region = (string) $config->region;
+        if (! $config->web->isRest() || ! Arco::hasHttpApis($region)) {
+            return;
+        }
+        $http = new WebGateway($this->aws->apiGatewayV2(), $this->aws->lambda(), $region, $this->aws->accountId());
+        $found = $http->find($config);
+        if ($found === null || ! Ownership::tagged($found['tags'], $config)) {
+            return;
+        }
+        $step('deploy.web_api_switched', ['from' => 'HTTP', 'to' => 'REST']);
+        $http->delete($config);
+    }
+
+    /**
+     * Event web mode's URL as DeployResult and AppStatus keep it (scheme left out): the host with its port when it has
+     * one (authority()), plus a REST API's stage path (`<id>.execute-api.<region>.amazonaws.com/live`), so url() and the
+     * /up check include the stage.
+     */
+    private static function webAddress(string $url): string
+    {
+        $path = rtrim((string) parse_url($url, PHP_URL_PATH), '/');
+        return self::authority($url) . $path;
+    }
+
+    /**
+     * webAddress() back into host and path (`/live`, or '' for an HTTP API). The host drops an emulator's port: a
+     * CloudFront origin domain carries none.
+     *
+     * @return array{string, string}
+     */
+    private static function splitWebAddress(string $address): array
+    {
+        $slash = strpos($address, '/');
+        [$authority, $path] = $slash === false ? [$address, ''] : [substr($address, 0, $slash), rtrim(substr($address, $slash), '/')];
+        return [(string) preg_replace('/:\d+$/', '', $authority), $path];
+    }
+
+    private function webGateway(AppConfig $config): WebFrontDoor
+    {
+        $region = (string) $config->region;
+        if ($config->web->isRest()) {
+            return new RestWebGateway($this->aws->apiGateway(), $this->aws->lambda(), $region, $this->aws->accountId());
+        }
+        return new WebGateway($this->aws->apiGatewayV2(), $this->aws->lambda(), $region, $this->aws->accountId());
     }
 
     private function warmRule(): WarmRule

@@ -242,7 +242,7 @@ final class DeployJsonTest extends TestCase
         $tester = $this->tester($this->existing());
         $tester->execute(['--env' => 'production', '--profile' => 'acme-prod', '--yes' => true], ['interactive' => false]);
         self::assertSame(0, $tester->getStatusCode());
-        self::assertStringContainsString('Event web mode: requests reach the web function through the HTTP API https://a1b2c3.execute-api.us-east-1.amazonaws.com', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+        self::assertStringContainsString('Event web mode: requests reach the web function through API Gateway https://a1b2c3.execute-api.us-east-1.amazonaws.com', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
     }
 
     public function test_a_via_domain_http_entry_says_so(): void
@@ -389,7 +389,7 @@ final class DeployJsonTest extends TestCase
         $result = self::last($lines);
         self::assertSame('deployed', $result['outcome']);
         self::assertNull($result['cold_start_ms']);
-        self::assertSame(['log_group', 'since_ms', 'stream_prefixes'], array_keys($result['cold_start_deferred']));
+        self::assertSame(['log_group', 'since_ms', 'stream_prefixes', 'filter_pattern'], array_keys($result['cold_start_deferred']));
         self::assertSame('/aws/lambda/web/shop-production', $result['cold_start_deferred']['log_group']);
         self::assertSame(['shop-production[rev-2]'], $result['cold_start_deferred']['stream_prefixes']);
     }
