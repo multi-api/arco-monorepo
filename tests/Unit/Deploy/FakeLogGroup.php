@@ -55,6 +55,13 @@ final class FakeLogGroup extends Sleeper
         return $this;
     }
 
+    /** A plain text line, as a classic function logs its START/END/REPORT lines. */
+    public function addText(string $stream, int $timestampMs, string $message, float $lagSeconds = 0.0): self
+    {
+        $this->events[] = ['stream' => $stream, 'timestamp' => $timestampMs, 'message' => $message, 'visibleAt' => $timestampMs / 1000 + $lagSeconds];
+        return $this;
+    }
+
     /** @return list<array<string, mixed>> */
     public function queriesOf(string $operation): array
     {
@@ -117,10 +124,22 @@ final class FakeLogGroup extends Sleeper
         return new Result($result);
     }
 
-    /** Understands the JSON patterns the verifier uses: type, revisionId and OR-ed instanceIds. */
+    /**
+     * Understands the JSON patterns the verifier uses (type, revisionId and OR-ed instanceIds) and text patterns
+     * of quoted terms, which must all appear in the line.
+     */
     private static function matches(?string $pattern, string $message): bool
     {
         if ($pattern === null) {
+            return true;
+        }
+        if (! str_starts_with($pattern, '{')) {
+            preg_match_all('/"([^"]+)"/', $pattern, $terms);
+            foreach ($terms[1] as $term) {
+                if (! str_contains($message, $term)) {
+                    return false;
+                }
+            }
             return true;
         }
         $decoded = json_decode($message, true);

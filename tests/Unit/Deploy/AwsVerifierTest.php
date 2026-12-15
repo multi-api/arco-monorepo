@@ -209,6 +209,7 @@ final class AwsVerifierTest extends TestCase
             'log_group' => '/aws/lambda/web/shop-production',
             'since_ms' => self::T0 * 1000,
             'stream_prefixes' => ['2026/10/15/shop-production[rev-2]'],
+            'filter_pattern' => '{ $.type = "platform.initReport" }',
         ], $lookup->toArray());
         self::assertSame([], $group->queriesOf('FilterLogEvents'));
     }
@@ -460,13 +461,92 @@ final class AwsVerifierTest extends TestCase
         self::assertNull($verification->initStatus, 'no Web Function init report in event mode');
         self::assertSame([], $group->queries, 'no Web Function log group is read');
 
-        $cold = $verifier->coldStart($config, $result, self::T0 * 1000, $verification, $this->onStep());
-        self::assertSame($verification, $cold);
-        self::assertSame([], $group->queries);
-        $lookup = $verifier->coldStartLookup($config, $result, self::T0 * 1000);
-        self::assertSame('/aws/lambda/shop-production-web', $lookup->logGroup);
-        self::assertSame([], $lookup->streamPrefixes);
         self::assertSame([], $this->steps);
+    }
+
+    private function eventConfig(): AppConfig
+    {
+        return ConfigResolver::resolve(App::make('shop')->region('us-east-1')->web('event')->environment('production')->toArray(), 'production');
+    }
+
+    private function eventResult(): DeployResult
+    {
+        return new DeployResult('abc123.execute-api.us-east-1.amazonaws.com', '7', '6', 'bucket', 'key', web: ['mode' => 'event', 'function' => 'shop-production-web', 'url' => 'https://abc123.execute-api.us-east-1.amazonaws.com']);
+    }
+
+    /** A classic function's text REPORT line; with $initMs, the one of the invoke that paid the init. */
+    private static function report(?float $initMs, string $tail = ''): string
+    {
+        return "REPORT RequestId: 3f1e2d4c-0000-4000-8000-000000000001\tDuration: 12.34 ms\tBilled Duration: 13 ms\tMemory Size: 1024 MB\tMax Memory Used: 180 MB\t"
+            . ($initMs === null ? '' : "Init Duration: $initMs ms\t") . $tail . "\n";
+    }
+
+    public function test_event_mode_reads_the_cold_start_from_the_earliest_text_report_of_the_new_version(): void
+    {
+        $group = new FakeLogGroup(self::T0 + 10);
+        $at = (self::T0 + 3) * 1000;
+        $group
+            // The previous version's instance, and a warm invoke of the new one: neither is the cold start.
+            ->addText('2026/10/15/[6]old', $at, self::report(400.0), 20)
+            ->addText('2026/10/15/[7]bbb', $at + 9000, self::report(1100.5), 0)
+            ->addText('2026/10/15/[7]aaa', $at, 'START RequestId: 3f1e2d4c Version: 7', 12)
+            ->addText('2026/10/15/[7]aaa', $at + 952, self::report(952.95), 12)
+            ->addText('2026/10/15/[7]aaa', $at + 2000, self::report(null), 12);
+        $verifier = $this->verifier($group);
+
+        $verification = $verifier->verify($this->eventConfig(), $this->eventResult(), '/up', self::T0 * 1000, $this->onStep());
+        self::assertSame([], $group->queries, 'the probe decides; the cold start is read at the end');
+        $result = $verifier->coldStart($this->eventConfig(), $this->eventResult(), self::T0 * 1000, $verification, $this->onStep());
+
+        self::assertTrue($result->ok);
+        self::assertSame(953, $result->initDurationMs, 'the earliest init, even though a later one was ingested first');
+        self::assertSame('success', $result->initStatus);
+        self::assertSame([['deploy.cold_start_lookup', ['seconds' => 60]]], $this->steps);
+        self::assertNotSame([], $group->queriesOf('FilterLogEvents'));
+        foreach ($group->queriesOf('FilterLogEvents') as $query) {
+            self::assertSame('/aws/lambda/shop-production-web', $query['logGroupName']);
+            self::assertSame('2026/10/15/[7]', $query['logStreamNamePrefix']);
+            self::assertSame(AwsVerifier::INIT_REPORT_TEXT, $query['filterPattern']);
+        }
+    }
+
+    public function test_event_mode_reports_a_failed_init_from_the_text_report(): void
+    {
+        $group = new FakeLogGroup(self::T0 + 10);
+        $group->addText('2026/10/15/[7]aaa', (self::T0 + 3) * 1000, self::report(310.2, "Status: error\tError Type: Runtime.ExitError"));
+        $verifier = $this->verifier($group);
+        $verification = $verifier->verify($this->eventConfig(), $this->eventResult(), '/up', self::T0 * 1000);
+
+        $result = $verifier->coldStart($this->eventConfig(), $this->eventResult(), self::T0 * 1000, $verification);
+
+        self::assertSame($verification, $result, 'a failed init is no cold start to show');
+    }
+
+    public function test_event_mode_without_a_report_leaves_the_cold_start_unknown(): void
+    {
+        $group = new FakeLogGroup(self::T0 + 10);
+        $verifier = $this->verifier($group);
+        $verification = $verifier->verify($this->eventConfig(), $this->eventResult(), '/up', self::T0 * 1000);
+
+        $result = $verifier->coldStart($this->eventConfig(), $this->eventResult(), self::T0 * 1000, $verification);
+
+        self::assertNull($result->initDurationMs);
+        self::assertTrue($result->ok);
+    }
+
+    public function test_event_mode_deferred_lookup_names_the_version_prefixes_and_the_text_pattern(): void
+    {
+        $group = new FakeLogGroup(self::MIDNIGHT + 5);
+
+        $lookup = $this->verifier($group)->coldStartLookup($this->eventConfig(), $this->eventResult(), (self::MIDNIGHT - 10) * 1000);
+
+        self::assertSame([
+            'log_group' => '/aws/lambda/shop-production-web',
+            'since_ms' => (self::MIDNIGHT - 10) * 1000,
+            'stream_prefixes' => ['2026/10/16/[7]', '2026/10/15/[7]'],
+            'filter_pattern' => '"REPORT RequestId" "Init Duration"',
+        ], $lookup->toArray());
+        self::assertSame([], $group->queries);
     }
 
     public function test_event_probe_tries_a_gateway_404_and_403_again(): void
