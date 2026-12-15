@@ -5,6 +5,16 @@ while it is 0.x, minor versions may contain breaking changes, always listed unde
 
 ## Unreleased
 
+- **Added:** `tenantDomains()` (experimental) works with event web mode, `web('event')`, behind an HTTP API or a
+  REST API (the only web mode in `sa-west-1`). It was refused with `config.web_event_tenant_domains`, which is no
+  longer raised. The stack `arco-<app>-<env>-tenants` keeps its multi-tenant distribution and connection group. Its
+  default origin is the environment's API (a REST API's stage as the origin path), with the same `x-arco-origin`
+  secret header as the `domain()` distribution and no origin access control. The `public/` paths go to the assets
+  bucket, cached with `CachingOptimized`, and the bucket policy now lets both distributions read it. The mediator
+  `<app>-<env>-tenants`, `ARCO_TENANT_DOMAINS_FUNCTION`, the target and its DNS, `info`, `tenants:restore` and `remove`
+  work as in function mode. No new IAM action. Not yet run on real AWS. See
+  [Tenant domains in event web mode](docs/configuration.md#tenant-domains-in-event-web-mode).
+
 - **Fixed:** event web mode reports its cold start. `arco deploy` showed `Cold start: not available` for every
   `web('event')` deploy, because the lookup only knew the Web Function's JSON `platform.initReport`. It now reads the
   earliest `REPORT … Init Duration: N ms` line of the new version in `/aws/lambda/<app>-<env>-web`, in the streams

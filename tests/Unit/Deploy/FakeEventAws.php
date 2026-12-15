@@ -43,6 +43,8 @@ final class FakeEventAws
     public array $buckets = [];
     /** @var array<string, array{status: string, tags: array<string, string>, template: ?string}> CloudFormation stacks by name */
     public array $stacks = [];
+    /** @var array<string, array{template: string, executed: bool}> the change set of each stack */
+    public array $changeSets = [];
     /** the status GetDistribution answers */
     public string $distributionStatus = 'Deployed';
     /** @var array<string, array{id: string, tags: array<string, string>}> HTTP APIs by name */
@@ -185,6 +187,8 @@ final class FakeEventAws
                 throw AwsMocks::error(\Aws\ResourceGroups\Exception\ResourceGroupsException::class, $op, 'NotFoundException', 404);
             case 'DescribeVpcEndpoints':
                 return new Result(['VpcEndpoints' => []]);
+            case 'CreateRole':
+                return new Result(['Role' => ['Arn' => 'arn:aws:iam::111111111111:role/' . (string) $params['RoleName']]]);
             case 'GetRole':
                 $role = (string) $params['RoleName'];
                 if (! isset($this->roles[$role])) {
@@ -213,7 +217,7 @@ final class FakeEventAws
     /** Operations whose answer nothing reads: anything else is a call this fake does not know, and fails the test. */
     private const EMPTY_ANSWERS = [
         'HeadBucket', 'PutPublicAccessBlock', 'PutBucketPolicy', 'PutBucketVersioning', 'PutBucketLifecycleConfiguration', 'CopyObject', 'DeleteObjects',
-        'CreateRole', 'PutRolePolicy', 'TagRole', 'DeleteRolePolicy',
+        'PutRolePolicy', 'TagRole', 'DeleteRolePolicy',
         'UpdateFunctionCode', 'TagResource', 'AddPermission', 'PutFunctionEventInvokeConfig', 'DeleteFunctionConcurrency', 'DeleteFunction',
         'RemoveTargets', 'CreateRoute', 'UpdateRoute', 'UpdateIntegration', 'CreateStage', 'UpdateStage', 'DeleteStage',
     ];
@@ -646,11 +650,38 @@ final class FakeEventAws
                     throw AwsMocks::error(CloudFormationException::class, $op, 'ValidationError', 400, 'Stack does not exist');
                 }
                 $stack = $this->stacks[$name];
+                $outputs = [['OutputKey' => 'DistributionId', 'OutputValue' => 'E123'], ['OutputKey' => 'DistributionDomain', 'OutputValue' => 'd111.cloudfront.net'], ['OutputKey' => 'Aliases', 'OutputValue' => 'shop.example.com']];
+                if (str_ends_with($name, '-tenants')) {
+                    // The tenant stack: its distribution, connection group and the target its template names.
+                    $template = json_decode((string) $stack['template'], true);
+                    $outputs = [
+                        ['OutputKey' => 'DistributionId', 'OutputValue' => 'ETENANT'], ['OutputKey' => 'ConnectionGroupId', 'OutputValue' => 'cg_1'],
+                        ['OutputKey' => 'RoutingEndpoint', 'OutputValue' => 'd222.cloudfront.net'],
+                        ['OutputKey' => 'Target', 'OutputValue' => (string) ($template['Outputs']['Target']['Value'] ?? '')],
+                    ];
+                }
                 return new Result(['Stacks' => [[
                     'StackName' => $name, 'StackStatus' => $stack['status'],
                     'Tags' => array_map(fn (string $k, string $v) => ['Key' => $k, 'Value' => $v], array_keys($stack['tags']), array_values($stack['tags'])),
-                    'Outputs' => [['OutputKey' => 'DistributionId', 'OutputValue' => 'E123'], ['OutputKey' => 'DistributionDomain', 'OutputValue' => 'd111.cloudfront.net'], ['OutputKey' => 'Aliases', 'OutputValue' => 'shop.example.com']],
+                    'Outputs' => $outputs,
                 ]]]);
+            case 'CreateChangeSet':
+                // Only updates of protected stacks: every change keeps its resource.
+                $this->changeSets[$name] = ['template' => (string) $params['TemplateBody'], 'executed' => false];
+                return new Result([]);
+            case 'DescribeChangeSet':
+                $set = $this->changeSets[$name] ?? throw AwsMocks::error(CloudFormationException::class, $op, 'ChangeSetNotFound', 404);
+                return new Result([
+                    'Status' => 'CREATE_COMPLETE', 'ExecutionStatus' => $set['executed'] ? 'EXECUTE_COMPLETE' : 'AVAILABLE',
+                    'Changes' => [['ResourceChange' => ['LogicalResourceId' => 'Distribution', 'Action' => 'Modify', 'Replacement' => 'False']]],
+                ]);
+            case 'ExecuteChangeSet':
+                $this->changeSets[$name]['executed'] = true;
+                $this->stacks[$name] = ['status' => 'UPDATE_COMPLETE', 'tags' => $this->stacks[$name]['tags'] ?? [], 'template' => $this->changeSets[$name]['template']];
+                return new Result([]);
+            case 'DeleteChangeSet':
+                unset($this->changeSets[$name]);
+                return new Result([]);
             case 'CreateStack':
             case 'UpdateStack':
                 $tags = [];

@@ -106,7 +106,7 @@ unless the user explicitly says otherwise for the case at hand.
   `live` back on failure (first deploy: API and alias deleted). Switching modes is a deploy; keep `domain()` set while
   switching (no downtime then; without it the URL changes, `deploy.web_url_changed`).
   Config errors: `config.web_mode_invalid`, `config.web_memory`, `config.web_warm`, `config.web_requests_per_process`,
-  `config.web_event_timeout` (`{timeout, max}`), `config.web_event_auth`, `config.web_event_tenant_domains`,
+  `config.web_event_timeout` (`{timeout, max}`), `config.web_event_auth`,
   `config.web_event_http_via_domain` (`{name}`), `config.web_event_requires_laravel`, `config.web_event_name_collision` (`{function, environment}`), and the warning
   `config.web_event_ignored` (`{setting}`). Steps: `deploy.step_web_function` (`{function}`), `deploy.step_web_assets`
   (`{count}`), `deploy.step_web_gateway` (`{url}`), `deploy.step_web_warm` (`{minutes}`), `deploy.step_web_switch`
@@ -538,7 +538,7 @@ an environment).
 | `timeout(int)` | 30 | Request timeout, 3 to 900 s |
 | `maxInstances(int)` | unset | 2 to 10000 running instances |
 | `rateLimit(int)` | unset | 100 to 1000 in steps of 100, or 2000 to 10000 in steps of 1000 requests/s |
-| `web(string $mode, ?int $memory, int\|false\|null $warm, ?int $requestsPerProcess)` | `'function'` | `'event'`: classic Lambda `<app>-<env>-web` behind an HTTP API (experimental, Laravel only); `memory:` 128 to 10240 (1024), `warm:` 1 to 60 minutes or `false` (5), `requestsPerProcess:` at least 1 (none). Options merge per key. In event mode `timeout()` is 3 to 29 (28), no `auth('iam')`, no `tenantDomains()`. See [Event web mode](configuration.md#event-web-mode) |
+| `web(string $mode, ?int $memory, int\|false\|null $warm, ?int $requestsPerProcess)` | `'function'` | `'event'`: classic Lambda `<app>-<env>-web` behind an HTTP API (experimental, Laravel only); `memory:` 128 to 10240 (1024), `warm:` 1 to 60 minutes or `false` (5), `requestsPerProcess:` at least 1 (none). Options merge per key. In event mode `timeout()` is 3 to 29 (28), no `auth('iam')`; `tenantDomains()` works (tenant distribution in front of the API, [details](configuration.md#tenant-domains-in-event-web-mode)), with an HTTP API or a REST API. See [Event web mode](configuration.md#event-web-mode) |
 | `auth('public'\|'iam')` | `public` | With `domain()` the endpoint is always `IamAuth` (only CloudFront may call it) |
 | `logLevel(string)` | `info` | trace, debug, info, warn, error, fatal |
 | `variables(array)` | preset defaults | Names starting with `ARCO` (except `ARCO_TELEMETRY_DISABLE`) and Lambda's reserved names are refused. Values may be `arco-ssm:`/`arco-secret:` references |
@@ -856,7 +856,7 @@ not. The most common ones:
 | `validation.layers_not_on_web_function` (warning) | `layers()` with the web in `function` mode: the Web Function takes no layers | Nothing to do if the console, workers and HTTP functions are what needs them; ask the user before switching to `web('event')` |
 | `validation.boundary_with_custom_role` | `permissionsBoundary()` (or the flag/variable) with `role()` | Drop one; put the boundary on the custom role in IAM |
 | `config.web_mode_invalid`, `config.web_memory`, `config.web_warm`, `config.web_requests_per_process` | A `web()` value out of range | Fix the value the message names |
-| `config.web_event_timeout`, `config.web_event_auth`, `config.web_event_tenant_domains`, `config.web_event_http_via_domain`, `config.web_event_requires_laravel` | `web('event')` with `timeout()` over 29, `auth('iam')`, `tenantDomains()`, an `http(via: 'domain')` function, or in a process app | Lower the timeout, drop the setting, or keep `web('function')` |
+| `config.web_event_timeout`, `config.web_event_auth`, `config.web_event_http_via_domain`, `config.web_event_requires_laravel` | `web('event')` with `timeout()` over 29, `auth('iam')`, an `http(via: 'domain')` function, or in a process app (`config.web_event_tenant_domains` is no longer raised: `tenantDomains()` works in event mode) | Lower the timeout, drop the setting, or keep `web('function')` |
 | `config.web_event_name_collision` | Event mode's `<app>-<env>-web` would be the function of another environment named `<env>-web` | Rename that environment or keep `web('function')`; ask the user |
 | `config.web_event_ignored` (warning) | `concurrency()` in event mode | Nothing to do, or remove it |
 | `binary.unknown_php`, `binary.unknown_build`, `binary.build_and_version` | Runtime selection this Arco version does not know, or `build()` mixed with `php()` | Use a PHP minor or build the message lists; upgrade Arco for newer ones |

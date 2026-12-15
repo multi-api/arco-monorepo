@@ -1137,7 +1137,10 @@ The zone check of `init` and `domain:add` calls only the profile you choose and 
 `route53:ListHostedZonesByName` and `sts:GetCallerIdentity` there.
 
 With `tenantDomains()` (experimental, see [Tenant domain routing](configuration.md#tenant-domain-routing)), the
-deploy profile needs the custom domain permissions above and:
+deploy profile needs the custom domain permissions above and the list below. The list is the same in event web mode,
+on top of [Permissions for event web mode](#permissions-for-event-web-mode) (the assets bucket's `s3:PutBucketPolicy`
+now names the tenant distribution as well). The cache policy actions also delete the stack's `/build/*` policy when an
+environment moves to event mode.
 
 - `cloudformation:CreateChangeSet`, `DescribeChangeSet`, `ExecuteChangeSet`, `DeleteChangeSet` on
   `arn:aws:cloudformation:*:*:stack/arco-*` (the tenant stack is only updated through a change set)
