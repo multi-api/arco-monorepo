@@ -3,6 +3,14 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Fixed:** `multiapi/arco-laravel`: a request with a JSON body (`Content-Type: application/json` or `+json`) now has
+  its fields in `$request->request`, as `Request::capture()` gives under PHP-FPM, so a `_method` field overrides POST.
+  Inertia forms that POST `{"_method": "PUT", ...}` reached the app as POST and got 405 in `http()` functions and
+  event web mode (Octane's Worker); the classic web function was not affected. `input()`, `all()` and `json()` are
+  unchanged.
+
 ## 0.37.0
 
 Released 2026-12-17. `vpc(..., ipv6: true)` lets the functions use IPv6 for outbound traffic in a dual-stack VPC.
