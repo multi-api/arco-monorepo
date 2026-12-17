@@ -172,6 +172,7 @@ final class ConfigLayerTest extends TestCase
         $this->invalid($this->layer(['settings' => ['timeout' => 'x']]), '/environments/production/settings/timeout');
         $this->invalid($this->layer(['settings' => ['cache' => 'yes']]), '/environments/production/settings/cache');
         $this->invalid($this->layer(['settings' => ['vpc' => ['subnets' => 'a', 'securityGroups' => []]]]), '/environments/production/settings/vpc/subnets');
+        $this->invalid($this->layer(['settings' => ['vpc' => ['subnets' => ['subnet-a'], 'securityGroups' => ['sg-1'], 'ipv6' => 'yes']]]), '/environments/production/settings/vpc/ipv6');
         $this->invalid($this->layer(['storage' => ['u' => ['expire' => ['a/' => 'x']]]]), '/environments/production/storage/u/expire/a~1');
         $this->invalid($this->layer(['storage' => ['u' => ['cdn' => 1]]]), '/environments/production/storage/u/cdn');
         $this->invalid($this->layer(['permissions' => ['x']]), '/environments/production/permissions/0');
@@ -197,6 +198,15 @@ final class ConfigLayerTest extends TestCase
         self::assertSame('routing.example.com', $layer->entry['settings']['tenantDomainTarget']);
         $this->invalid($this->layer(['settings' => ['tenantDomainTarget' => 5]]), '/environments/production/settings/tenantDomainTarget');
         $this->invalid($this->layer(['settings' => ['tenantDomainTarget' => false]]), '/environments/production/settings/tenantDomainTarget');
+    }
+
+    public function test_vpc_takes_ipv6(): void
+    {
+        $layer = ConfigLayer::load($this->write($this->layer(['settings' => ['vpc' => [
+            'subnets' => ['subnet-a'], 'securityGroups' => ['sg-1'], 'ipv6' => true,
+        ]]])));
+
+        self::assertTrue($layer->entry['settings']['vpc']['ipv6']);
     }
 
     public function test_vpc_endpoints_may_be_a_map(): void

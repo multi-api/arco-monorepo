@@ -226,7 +226,7 @@ final class WorkerFunctionsTest extends TestCase
         $plain = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production');
         $queue = new QueueConfig('emails');
 
-        self::assertSame(['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1', 'sg-2']], WorkerFunctions::settings($vpc, $queue, 'arn:role', [])['VpcConfig']);
+        self::assertSame(['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1', 'sg-2'], 'Ipv6AllowedForDualStack' => false], WorkerFunctions::settings($vpc, $queue, 'arn:role', [])['VpcConfig']);
         self::assertSame(['SubnetIds' => [], 'SecurityGroupIds' => []], WorkerFunctions::settings($plain, $queue, 'arn:role', [], true)['VpcConfig']);
         self::assertArrayNotHasKey('VpcConfig', WorkerFunctions::settings($plain, $queue, 'arn:role', []));
     }

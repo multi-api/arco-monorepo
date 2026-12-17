@@ -4866,7 +4866,7 @@ final class AwsDeployerTest extends TestCase
         $revision = array_search('CreateWebFunctionRevision', $mocks->calls, true);
         self::assertSame(self::CONNECTOR_VERSION, $mocks->params[$revision]['serviceConfig']['egressNetworkConnectorArn']);
         $update = array_search('UpdateFunctionConfiguration', $mocks->calls, true);
-        self::assertSame(['SubnetIds' => ['subnet-a', 'subnet-b'], 'SecurityGroupIds' => ['sg-1']], $mocks->params[$update]['VpcConfig']);
+        self::assertSame(['SubnetIds' => ['subnet-a', 'subnet-b'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => false], $mocks->params[$update]['VpcConfig']);
         $policy = json_decode($mocks->params[array_search('PutRolePolicy', $mocks->calls, true)]['PolicyDocument'], true);
         $vpc = array_values(array_filter($policy['Statement'], fn (array $s) => ($s['Sid'] ?? null) === 'ArcoVpcAccess'));
         self::assertCount(1, $vpc, 'the execution role may manage the console and workers network interfaces');

@@ -79,6 +79,16 @@ final class VpcCommandsTest extends TestCase
         self::assertStringContainsString("endpoints: ['s3', 'dynamodb' => 'vpce-0abc']", $this->arcoPhp());
     }
 
+    public function test_ipv6_option(): void
+    {
+        $this->mocks->handler->append(new Result(['Account' => '111111111111']), $this->subnets(['vpc-1']));
+        $tester = $this->setter();
+        $status = $tester->execute(['--env' => 'production', '--profile' => 'p', '--subnet' => ['subnet-a1'], '--security-group' => ['sg-1'], '--ipv6' => true], ['interactive' => false]);
+
+        self::assertSame(0, $status);
+        self::assertStringContainsString("->vpc(subnets: ['subnet-a1'], securityGroups: ['sg-1'], ipv6: true)", $this->arcoPhp());
+    }
+
     public function test_says_what_it_replaced(): void
     {
         $this->mocks->handler->append(new Result(['Account' => '111111111111']), $this->subnets(['vpc-1']));

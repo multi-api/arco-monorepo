@@ -20,13 +20,13 @@ final class NetworkConnectorsTest extends TestCase
     private const CONNECTOR = 'arn:aws:lambda:us-east-1:111111111111:network-connector:shop-production';
     private const BOUNDARY = 'arn:aws:iam::111111111111:policy/arco-boundary';
 
-    private function config(?string $boundary = null): AppConfig
+    private function config(?string $boundary = null, bool $ipv6 = false): AppConfig
     {
         $app = App::make('shop')->region('us-east-1');
         if ($boundary !== null) {
             $app = $app->permissionsBoundary($boundary);
         }
-        return ConfigResolver::resolve($app->environment('production', fn ($e) => $e->vpc(subnets: ['subnet-a', 'subnet-b'], securityGroups: ['sg-1']))->toArray(), 'production');
+        return ConfigResolver::resolve($app->environment('production', fn ($e) => $e->vpc(subnets: ['subnet-a', 'subnet-b'], securityGroups: ['sg-1'], ipv6: $ipv6))->toArray(), 'production');
     }
 
     /** @return array<string, mixed> */
@@ -232,6 +232,58 @@ final class NetworkConnectorsTest extends TestCase
         $this->subject($mocks)->ensure($this->config(), [], $step);
 
         self::assertContains('UpdateNetworkConnector', $mocks->calls);
+    }
+
+    public function test_ipv6_creates_a_dual_stack_connector(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            AwsMocks::error(LambdaCoreException::class, 'GetNetworkConnector', 'ResourceNotFoundException', 404),
+            new Result(['Role' => ['Arn' => self::ROLE]]),
+            new Result([]),
+            new Result(['Arn' => self::CONNECTOR, 'VersionArn' => self::CONNECTOR . ':1', 'State' => 'PENDING']),
+            new Result(self::connector(['LatestVersionArn' => self::CONNECTOR . ':1'])),
+        );
+        self::steps($step);
+
+        $this->subject($mocks)->ensure($this->config(ipv6: true), [], $step);
+
+        self::assertSame('CreateNetworkConnector', $mocks->calls[3]);
+        self::assertSame('DualStack', $mocks->params[3]['Configuration']['VpcEgressConfiguration']['NetworkProtocol']);
+    }
+
+    public function test_turning_ipv6_on_updates_an_ipv4_connector_in_place(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(self::connector()),
+            new Result(['Role' => ['Arn' => self::ROLE]]),
+            new Result([]),
+            new Result(['Arn' => self::CONNECTOR, 'VersionArn' => self::CONNECTOR . ':4']),
+            new Result(self::connector(['LastUpdateStatus' => 'Successful', 'LatestVersionArn' => self::CONNECTOR . ':4'])),
+        );
+        self::steps($step);
+
+        $version = $this->subject($mocks)->ensure($this->config(ipv6: true), [], $step);
+
+        self::assertSame(self::CONNECTOR . ':4', $version);
+        self::assertNotContains('DeleteNetworkConnector', $mocks->calls);
+        self::assertSame('UpdateNetworkConnector', $mocks->calls[3]);
+        self::assertSame('DualStack', $mocks->params[3]['Configuration']['VpcEgressConfiguration']['NetworkProtocol']);
+    }
+
+    public function test_an_unchanged_dual_stack_connector_makes_no_update(): void
+    {
+        $dual = self::connector(['Configuration' => ['VpcEgressConfiguration' => [
+            'SubnetIds' => ['subnet-a', 'subnet-b'], 'SecurityGroupIds' => ['sg-1'], 'NetworkProtocol' => 'DualStack', 'AssociatedComputeResourceTypes' => ['WebFunction'],
+        ]]]);
+        $mocks = new AwsMocks();
+        $mocks->handler->append(new Result($dual), new Result(['Role' => ['Arn' => self::ROLE]]), new Result([]));
+        self::steps($step);
+
+        $this->subject($mocks)->ensure($this->config(ipv6: true), [], $step);
+
+        self::assertNotContains('UpdateNetworkConnector', $mocks->calls);
     }
 
     /** @return iterable<string, array{array<string, mixed>, string}> */

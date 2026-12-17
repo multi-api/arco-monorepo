@@ -316,6 +316,31 @@ final class LambdaFunctionTest extends TestCase
             self::settings(['VpcConfig' => ['SubnetIds' => ['subnet-a', 'subnet-b'], 'SecurityGroupIds' => ['sg-1']]]),
             true,
         ];
+        yield 'the same VPC with ipv6 off, reported off' => [
+            self::configured(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'VpcId' => 'vpc-1', 'Ipv6AllowedForDualStack' => false]]),
+            self::settings(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => false]]),
+            true,
+        ];
+        yield 'ipv6 off, a function that does not report the flag' => [
+            self::configured(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'VpcId' => 'vpc-1']]),
+            self::settings(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => false]]),
+            true,
+        ];
+        yield 'ipv6 turned on' => [
+            self::configured(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'VpcId' => 'vpc-1', 'Ipv6AllowedForDualStack' => false]]),
+            self::settings(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => true]]),
+            false,
+        ];
+        yield 'ipv6 turned off' => [
+            self::configured(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'VpcId' => 'vpc-1', 'Ipv6AllowedForDualStack' => true]]),
+            self::settings(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => false]]),
+            false,
+        ];
+        yield 'ipv6 on, already on' => [
+            self::configured(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'VpcId' => 'vpc-1', 'Ipv6AllowedForDualStack' => true]]),
+            self::settings(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => true]]),
+            true,
+        ];
         yield 'another subnet' => [
             self::configured(['VpcConfig' => ['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'VpcId' => 'vpc-1']]),
             self::settings(['VpcConfig' => ['SubnetIds' => ['subnet-a', 'subnet-b'], 'SecurityGroupIds' => ['sg-1']]]),
