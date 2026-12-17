@@ -3,7 +3,12 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.37.0
+
+Released 2026-12-17. `vpc(..., ipv6: true)` lets the functions use IPv6 for outbound traffic in a dual-stack VPC.
+`multiapi/arco-laravel` and `multiapi/arco-secrets` have no changes of their own and follow as 0.37.0. Public suffix
+list refreshed (`VERSION: 2026-12-16_07-47-58_UTC`). The real-AWS end-to-end suite was not run for this release; e2e
+on Floci runs in CI. No runtime rebuild.
 
 - **Added:** `vpc(..., ipv6: true)` lets the functions use IPv6 for outbound traffic in a dual-stack VPC: the console,
   the workers, the `http()` functions and the event mode web function get `Ipv6AllowedForDualStack`, and the Web
