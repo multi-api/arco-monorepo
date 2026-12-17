@@ -2683,7 +2683,7 @@ environment clears an app-level one. Arco does not create VPCs, subnets, NATs, e
 ->vpc(subnets: ['subnet-0abc1234', 'subnet-0def5678'], securityGroups: ['sg-0abc1234'], ipv6: true)
 ```
 
-With `ipv6: true` (Unreleased) the functions may use IPv6 for outbound traffic: the console, the workers, the `http()`
+With `ipv6: true` (0.37.0) the functions may use IPv6 for outbound traffic: the console, the workers, the `http()`
 functions and the event mode web function get `Ipv6AllowedForDualStack: true` in their `VpcConfig`, and the Web
 Function's network connector is created or updated with `NetworkProtocol: DualStack` (`IPv4` otherwise). IPv4 keeps
 working as before: dual-stack adds IPv6, it removes nothing.
