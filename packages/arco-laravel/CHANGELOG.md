@@ -3,6 +3,13 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Fixed:** a request with a JSON body (`Content-Type: application/json` or `+json`) now has its fields in
+  `$request->request`, as `Request::capture()` gives under PHP-FPM, so a `_method` field overrides POST. Inertia forms
+  that POST `{"_method": "PUT", ...}` reached the app as POST and got 405 in `http()` functions and event web mode
+  (Octane's Worker); the classic web function was not affected. `input()`, `all()` and `json()` are unchanged.
+
 ## 0.35.0
 
 Released 2026-12-14 with Arco 0.35.0.

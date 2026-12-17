@@ -113,6 +113,12 @@ final class FunctionUrlEvent
         }
 
         $request = new Request($get, $post, [], $cookies, $files, $server, $body);
+        // What Request::capture() (Request::createFromBase()) does under PHP-FPM: a JSON body is the request's input,
+        // so $request->request has its fields and a `_method` field overrides POST (Inertia forms send PUT that way).
+        if ($request->isJson()) {
+            $request->request->replace($request->json()->all());
+            $request->setJson($request->request);
+        }
         $request->attributes->set('arco.request_context', $context);
 
         return $request;
