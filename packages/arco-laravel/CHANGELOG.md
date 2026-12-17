@@ -3,7 +3,9 @@
 Changes to `multiapi/arco-laravel`. The notes of each Arco release, which this package follows with the same minor
 version, are in the [Arco changelog](https://github.com/multi-api/arco/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.37.1
+
+Released 2026-12-17 with Arco 0.37.1.
 
 - **Fixed:** a request with a JSON body (`Content-Type: application/json` or `+json`) now has its fields in
   `$request->request`, as `Request::capture()` gives under PHP-FPM, so a `_method` field overrides POST. Inertia forms
