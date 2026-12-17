@@ -97,6 +97,22 @@ final class SelectionPlanTest extends TestCase
         );
     }
 
+    public function test_a_pick_keeps_ipv6(): void
+    {
+        $config = self::config(fn (Environment $e) => $e->vpc(['subnet-a'], ['sg-1'], ipv6: true));
+        $picked = self::annotate($config, [self::subnet('subnet-a'), self::group('sg-1'), self::group('sg-2')]);
+        $plan = SelectionPlan::from($config, $picked, [], []);
+
+        self::assertSame(
+            [['command' => 'vpc:set', 'args' => ['--subnet=subnet-a', '--security-group=sg-1', '--security-group=sg-2', '--ipv6', '--env=staging']]],
+            $plan,
+        );
+        self::assertSame(
+            "->vpc(subnets: ['subnet-a'], securityGroups: ['sg-1', 'sg-2'], ipv6: true)",
+            SelectionPlan::preview($config, $plan[0])['new'],
+        );
+    }
+
     public function test_endpoints_and_arco_managed_ones_are_kept(): void
     {
         $config = self::config(fn (Environment $e) => $e->vpc(['subnet-a'], ['sg-1'], endpoints: ['dynamodb']));

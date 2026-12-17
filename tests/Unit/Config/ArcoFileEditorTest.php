@@ -918,6 +918,20 @@ final class ArcoFileEditorTest extends TestCase
         self::assertSame('->vpc(false)', ArcoFileEditor::vpcLine(false));
     }
 
+    public function test_vpc_with_ipv6_writes_it_and_reloads(): void
+    {
+        $path = $this->file(self::vpcFile());
+        $vpc = ['subnets' => ['subnet-a1'], 'securityGroups' => ['sg-1'], 'endpoints' => ['s3'], 'ipv6' => true];
+
+        self::assertTrue(ArcoFileEditor::setVpc($path, 'production', $vpc));
+        self::assertStringContainsString("->vpc(subnets: ['subnet-a1'], securityGroups: ['sg-1'], endpoints: ['s3'], ipv6: true)", (string) file_get_contents($path));
+        self::assertTrue(self::resolve($path)->vpc?->ipv6);
+
+        self::assertTrue(ArcoFileEditor::setVpc($path, 'production', [...$vpc, 'ipv6' => false]));
+        self::assertStringContainsString("->vpc(subnets: ['subnet-a1'], securityGroups: ['sg-1'], endpoints: ['s3'])", (string) file_get_contents($path));
+        self::assertFalse(self::resolve($path)->vpc?->ipv6);
+    }
+
     public function test_vpc_false_and_null(): void
     {
         $path = $this->file(self::vpcFile("\n        ->vpc(['subnet-old'], ['sg-old'])"));

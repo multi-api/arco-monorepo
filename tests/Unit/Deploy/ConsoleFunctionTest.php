@@ -186,8 +186,11 @@ final class ConsoleFunctionTest extends TestCase
     {
         $vpc = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production', fn ($e) => $e->vpc(subnets: ['subnet-a', 'subnet-b'], securityGroups: ['sg-1']))->toArray(), 'production');
 
-        self::assertSame(['SubnetIds' => ['subnet-a', 'subnet-b'], 'SecurityGroupIds' => ['sg-1']], ConsoleFunction::settings($vpc, 'arn:role', [])['VpcConfig']);
+        self::assertSame(['SubnetIds' => ['subnet-a', 'subnet-b'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => false], ConsoleFunction::settings($vpc, 'arn:role', [])['VpcConfig']);
         self::assertSame(['SubnetIds' => [], 'SecurityGroupIds' => []], ConsoleFunction::settings($this->config(), 'arn:role', [], true)['VpcConfig']);
+
+        $dual = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production', fn ($e) => $e->vpc(subnets: ['subnet-a'], securityGroups: ['sg-1'], ipv6: true))->toArray(), 'production');
+        self::assertSame(['SubnetIds' => ['subnet-a'], 'SecurityGroupIds' => ['sg-1'], 'Ipv6AllowedForDualStack' => true], ConsoleFunction::settings($dual, 'arn:role', [])['VpcConfig']);
         self::assertArrayNotHasKey('VpcConfig', ConsoleFunction::settings($this->config(), 'arn:role', []));
     }
 
