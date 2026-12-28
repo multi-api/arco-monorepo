@@ -4955,6 +4955,29 @@ final class AwsDeployerTest extends TestCase
         self::assertSame('note', \Multiapi\Arco\Cli\StepPrinter::kind('deploy.vpc_unsupported_emulator', []));
     }
 
+    public function test_emulator_keeps_the_managed_runtime_off_with_a_note(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...[
+            ...self::untilTheRole(),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            new Result([]),
+            new Result(['functionName' => 'shop-production', 'state' => 'Active']),
+            new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
+            new Result(['revisionId' => 'rev-2', 'state' => 'Pending']),
+            new Result(['state' => 'Active', 'stateReason' => 'ok']),
+        ]);
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->managed()->environment('production')->toArray(), 'production');
+        $steps = [];
+
+        self::behindEmulator(function () use ($mocks, $config, &$steps): void {
+            (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->prepare($config, $this->package(), null, [], function (string $key) use (&$steps): void { $steps[] = $key; });
+        });
+
+        self::assertSame(1, count(array_keys($steps, 'deploy.managed_unsupported_emulator', true)));
+        self::assertSame('note', \Multiapi\Arco\Cli\StepPrinter::kind('deploy.managed_unsupported_emulator', []));
+    }
+
     public function test_with_a_custom_role_the_operator_role_is_still_created_and_the_execution_role_untouched(): void
     {
         $mocks = new AwsMocks();

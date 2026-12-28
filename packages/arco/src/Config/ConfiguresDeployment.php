@@ -196,6 +196,12 @@ trait ConfiguresDeployment
      * that uses the database opens a new connection.
      */
     public function releaseDatabaseConnections(bool $enabled = true): static { $this->settings['releaseDatabaseConnections'] = $enabled; return $this; }
+    /**
+     * Run the classic functions (console, queue workers, http() functions and the event mode web function) on
+     * Arco's managed PHP runtime, a Lambda customer-managed runtime with PHP 8.5: the console zip then carries no
+     * PHP, and AWS patches the runtime. Off by default. PHP apps only.
+     */
+    public function managed(bool $enabled = true): static { $this->settings['managed'] = $enabled; return $this; }
     /** Anonymous invocation counts sent by the runtime; on by default (see docs/telemetry.md) */
     public function telemetry(bool $enabled = true): static { $this->settings['telemetry'] = $enabled; return $this; }
 

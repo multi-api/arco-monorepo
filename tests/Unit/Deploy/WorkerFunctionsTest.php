@@ -269,4 +269,18 @@ final class WorkerFunctionsTest extends TestCase
         self::assertSame('arco.worker', $request->handler);
         self::assertSame(['A' => '1', 'ARCO_WORKER_QUEUE' => 'ten', 'ARCO_QUEUE_TRIES' => '3', 'ARCO_QUEUE_MAX_RECEIVES' => '5'], $request->settings['Environment']['Variables']);
     }
+
+    public function test_the_managed_runtime_is_in_the_settings_only_when_switched_on(): void
+    {
+        $managed = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->managed()->environment('production')->toArray(), 'production');
+        $plain = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->environment('production')->toArray(), 'production');
+
+        $settings = WorkerFunctions::settings($managed, new QueueConfig('emails'), 'arn:role', []);
+
+        self::assertSame('custom', $settings['Runtime']);
+        self::assertSame(['RuntimeArn' => 'arn:aws:lambda:us-east-1:742779410713:runtime/arco-php-85', 'RuntimeAlias' => 'c1'], $settings['RuntimeConfig']);
+        $settings = WorkerFunctions::settings($plain, new QueueConfig('emails'), 'arn:role', []);
+        self::assertArrayNotHasKey('Runtime', $settings);
+        self::assertArrayNotHasKey('RuntimeConfig', $settings);
+    }
 }

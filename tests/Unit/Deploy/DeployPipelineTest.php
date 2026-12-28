@@ -714,8 +714,9 @@ final class DeployPipelineTest extends TestCase
         ];
         $manifest = \Multiapi\Arco\Binary\RuntimeManifest::fromArray([
             'default_php' => '8.5',
-            'aliases' => ['1.13.0-r1' => 'php8.5.11-fp1.13.0-r1', '1.13.0-r2' => 'php8.5.11-fp1.13.0-r2'],
+            'aliases' => ['1.12.0-r1' => 'php8.4.14-fp1.13.0-r1', '1.13.0-r1' => 'php8.5.11-fp1.13.0-r1', '1.13.0-r2' => 'php8.5.11-fp1.13.0-r2'],
             'builds' => [
+                'php8.4.14-fp1.13.0-r1' => [...$build('1.12.0-r1'), 'php' => '8.4.14'],
                 'php8.5.11-fp1.13.0-r1' => $build('1.13.0-r1'),
                 'php8.5.11-fp1.13.0-r2' => [...$build('1.13.0-r2'), 'php_cli' => [
                     'url' => 'https://example.test/frankenphp-1.13.0-r2/php-linux-aarch64',
@@ -2212,5 +2213,69 @@ final class DeployPipelineTest extends TestCase
             self::assertSame(['count' => 76, 'max' => 75], $e->params, '75 public entries + the storage\'s signed path');
         }
         self::assertSame([], $deployer->calls);
+    }
+
+    private function managedConfig(?string $build = null): AppConfig
+    {
+        $app = App::make('shop')->console()->region('us-east-1')->managed();
+        if ($build !== null) {
+            $app->runtime(fn (Runtime $r) => $r->build($build));
+        }
+        return ConfigResolver::resolve($app->environment('production')->toArray(), 'production');
+    }
+
+    public function test_for_the_managed_runtime_no_php_cli_is_fetched_and_the_console_downloads_nothing(): void
+    {
+        $web = self::webPackage('php8.5.11-fp1.13.0-r2');
+        $deployer = new FakeDeployer('rev-1');
+        $steps = [];
+
+        // The downloader throws: any PHP CLI fetch would stop the deploy.
+        $this->cliPipeline(failure: new \LogicException('nothing to download'))->deployPackage($this->managedConfig(), new PlainPhpPreset(), $web, $deployer, new FakeVerifier(true), function (string $key, array $params) use (&$steps): void { $steps[$key] = $params; });
+
+        self::assertNotNull($deployer->console);
+        self::assertNull($deployer->console->download);
+        self::assertSame(hash('sha256', "console\0managed\0" . $web->hash), $deployer->console->package->hash);
+        self::assertArrayNotHasKey('deploy.console_downloads_binary', $steps);
+    }
+
+    public function test_behind_an_emulator_a_managed_app_keeps_bin_php(): void
+    {
+        $saved = getenv('AWS_ENDPOINT_URL');
+        putenv('AWS_ENDPOINT_URL=http://localhost:4566');
+        try {
+            $web = self::webPackage('php8.5.11-fp1.13.0-r2');
+            $deployer = new FakeDeployer('rev-1');
+            $this->cliPipeline()->deployPackage($this->managedConfig(), new PlainPhpPreset(), $web, $deployer, new FakeVerifier(true), fn () => null);
+
+            self::assertSame(8 - 3 + strlen('php-cli-bytes'), $deployer->console?->package->bytes);
+        } finally {
+            putenv($saved === false ? 'AWS_ENDPOINT_URL' : "AWS_ENDPOINT_URL=$saved");
+        }
+    }
+
+    public function test_the_managed_runtime_refuses_a_package_of_another_php_before_any_aws_change(): void
+    {
+        $deployer = new FakeDeployer('rev-1');
+        try {
+            $this->cliPipeline()->deployPackage($this->managedConfig(), new PlainPhpPreset(), self::webPackage('php8.4.14-fp1.13.0-r1'), $deployer, new FakeVerifier(true), fn () => null);
+            self::fail('expected deploy.managed_runtime_php');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.managed_runtime_php', $e->key);
+            self::assertSame(['php' => '8.4', 'supported' => '8.5'], $e->params);
+        }
+        self::assertSame([], $deployer->calls);
+    }
+
+    public function test_the_managed_runtime_refuses_to_package_a_build_of_another_php(): void
+    {
+        try {
+            // An old build id names no PHP, so only the resolved build tells.
+            $this->cliPipeline()->package($this->managedConfig('1.12.0-r1'), new PlainPhpPreset(), $this->project, fn () => null);
+            self::fail('expected deploy.managed_runtime_php');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.managed_runtime_php', $e->key);
+            self::assertSame(['php' => '8.4', 'supported' => '8.5'], $e->params);
+        }
     }
 }

@@ -231,4 +231,15 @@ final class ConsoleFunctionTest extends TestCase
         self::assertSame(['A' => '1'], $request->settings['Environment']['Variables']);
         self::assertSame(900, $request->settings['Timeout']);
     }
+
+    public function test_the_managed_runtime_is_in_the_settings_only_when_switched_on(): void
+    {
+        $managed = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->console()->managed()->environment('production')->toArray(), 'production');
+        $settings = ConsoleFunction::settings($managed, 'arn:role', []);
+
+        self::assertSame('custom', $settings['Runtime']);
+        self::assertSame(['RuntimeArn' => 'arn:aws:lambda:us-east-1:742779410713:runtime/arco-php-85', 'RuntimeAlias' => 'c1'], $settings['RuntimeConfig']);
+        self::assertArrayNotHasKey('Runtime', ConsoleFunction::settings($this->config(), 'arn:role', []));
+        self::assertArrayNotHasKey('RuntimeConfig', ConsoleFunction::settings($this->config(), 'arn:role', []));
+    }
 }

@@ -1110,4 +1110,42 @@ final class ValidatorTest extends TestCase
 
         self::assertSame([[], []], $this->layersResult(App::make('shop')), 'no layers, no warning');
     }
+
+    public function test_the_managed_runtime_is_fine_with_php_85_in_a_region_that_has_it(): void
+    {
+        foreach ([
+            App::make('shop')->region('us-east-1')->managed(),
+            App::make('shop')->region('eu-west-1')->managed()->runtime(fn (Runtime $r) => $r->php('8.5')),
+        ] as $app) {
+            self::assertSame([], $this->errorKeys($app->environment('production')));
+        }
+    }
+
+    public function test_the_managed_runtime_is_refused_where_it_cannot_run(): void
+    {
+        $result = (new Validator())->validate(ConfigResolver::resolve(
+            App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->managed()->environment('production')->toArray(),
+            'production',
+        ), sys_get_temp_dir());
+        self::assertSame([['key' => 'validation.region_managed_runtime', 'params' => ['region' => 'sa-west-1']]], $result->errors);
+
+        $result = (new Validator())->validate(ConfigResolver::resolve(
+            App::make('shop')->region('us-east-1')->managed()->runtime(fn (Runtime $r) => $r->php('8.4'))->environment('production')->toArray(),
+            'production',
+        ), sys_get_temp_dir());
+        self::assertContains(['key' => 'validation.managed_runtime_php', 'params' => ['php' => '8.4', 'supported' => '8.5']], $result->errors);
+
+        $app = App::make('shop')->region('us-east-1')->managed()->runtime(fn (Runtime $r) => $r->build('php8.4.14-fp1.13.0-r1'))->environment('production');
+        self::assertContains('validation.managed_runtime_php', $this->errorKeys($app));
+
+        $app = App::make('shop')->region('us-east-1')->managed()->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))->environment('production');
+        self::assertSame(['validation.managed_runtime_binary'], $this->errorKeys($app));
+    }
+
+    public function test_without_managed_none_of_those_checks_apply(): void
+    {
+        $app = App::make('shop')->region('sa-west-1')->web('event', api: 'rest')->runtime(fn (Runtime $r) => $r->binary(ElfInspectorTest::fakeElf(0xB7)))->environment('production');
+
+        self::assertSame([], $this->errorKeys($app));
+    }
 }

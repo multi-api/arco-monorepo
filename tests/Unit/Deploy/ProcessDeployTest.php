@@ -315,6 +315,23 @@ final class ProcessDeployTest extends TestCase
         self::assertSame([], array_values(array_diff($mocks->calls, self::READS)), 'reads only');
     }
 
+    public function test_a_function_on_the_managed_runtime_is_a_php_function(): void
+    {
+        $php = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->queue('emails')
+            ->environment('production', fn (Environment $e) => $e->account('111111111111'))->toArray(), 'production');
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            AwsMocks::error(IamException::class, 'GetRole', 'NoSuchEntity', 404),
+            AwsMocks::error(LambdaWebException::class, 'GetWebFunction', 'ResourceNotFoundException', 404),
+            self::lambdaMissing('GetFunctionConfiguration'),
+            ...[...self::existingFunction('shop-production-queue-emails', 'custom'), self::noRule(), new Result(['Stacks' => []])],
+        );
+
+        (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->checkOwnership($php, fn () => null);
+
+        self::assertNotContains('TagResource', $mocks->calls);
+    }
+
     public function test_a_process_worker_refuses_a_php_deploy_and_a_matching_runtime_passes(): void
     {
         $php = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->queue('emails')

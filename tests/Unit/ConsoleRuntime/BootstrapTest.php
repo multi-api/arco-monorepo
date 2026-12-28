@@ -335,4 +335,51 @@ final class BootstrapTest extends TestCase
         }
         self::assertCount(0, $this->s3->requests(), 'nothing is downloaded');
     }
+
+    /** A stand-in for the PHP of the managed runtime, outside the zip. */
+    private function runtimePhp(int $mode = 0755): string
+    {
+        $path = "$this->root/runtime-php";
+        file_put_contents($path, "#!/bin/sh\necho \"runtime-php \$*\"\necho \"php-binary \$ARCO_PHP_BINARY\"\necho \"cwd \$(pwd)\"\n");
+        chmod($path, $mode);
+        return $path;
+    }
+
+    /** @return iterable<string, array{array<string, string>, string}> */
+    public static function managedRuntimes(): iterable
+    {
+        yield 'console' => [[], 'console.php'];
+        yield 'worker' => [['ARCO_WORKER_QUEUE' => 'emails'], 'worker.php'];
+        yield 'http function' => [['ARCO_HTTP_FUNCTION' => 'reports', 'ARCO_WORKER_QUEUE' => 'emails'], 'http.php'];
+        yield 'event web mode' => [['ARCO_WEB_MODE' => 'event'], 'http.php'];
+    }
+
+    /** @param array<string, string> $env */
+    #[\PHPUnit\Framework\Attributes\DataProvider('managedRuntimes')]
+    public function test_the_php_of_the_managed_runtime_runs_the_app(array $env, string $script): void
+    {
+        $php = $this->runtimePhp();
+        $path = $this->packagedPhp(); // a zip's own bin/php does not win
+
+        $run = $this->bootstrap(env: ['PATH' => $path, 'ARCO_PHP_BINARY' => $php, 'ARCO_BINARY_BUCKET' => false, 'ARCO_BINARY_KEY' => false, 'ARCO_BINARY_SHA256' => false, ...$env]);
+
+        self::assertSame(0, $run->getExitCode(), $run->getOutput() . $run->getErrorOutput());
+        self::assertStringContainsString("runtime-php $this->root/runtime/$script\n", $run->getOutput());
+        self::assertStringContainsString("php-binary $php", $run->getOutput());
+        self::assertStringContainsString("cwd $this->root/app", $run->getOutput());
+        self::assertFileDoesNotExist("$this->root/curl-calls");
+    }
+
+    public function test_a_runtime_php_that_is_not_executable_fails_init(): void
+    {
+        $php = $this->runtimePhp(0644);
+
+        $run = $this->bootstrap(env: ['ARCO_PHP_BINARY' => $php]);
+
+        self::assertSame(1, $run->getExitCode());
+        self::assertStringNotContainsString('php-binary', $run->getOutput(), 'nothing runs');
+        self::assertSame('Arco.InitError', $this->api->initError()['type'] ?? null);
+        self::assertStringContainsString("$php (ARCO_PHP_BINARY) is not executable", (string) json_decode((string) ($this->api->initError()['body'] ?? ''), true)['errorMessage']);
+        self::assertCount(0, $this->s3->requests(), 'nothing is downloaded');
+    }
 }

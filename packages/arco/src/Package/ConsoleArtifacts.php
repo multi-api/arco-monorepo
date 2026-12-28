@@ -7,7 +7,7 @@ final readonly class ConsoleArtifacts
 {
     public function __construct(
         public Package $package,
-        /** null when the zip carries bin/php */
+        /** null when the zip carries bin/php, or the managed runtime brings PHP */
         public ?ConsoleDownload $download,
     ) {
     }

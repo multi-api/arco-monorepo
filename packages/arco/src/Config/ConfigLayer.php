@@ -23,6 +23,7 @@ final readonly class ConfigLayer
         'console' => 'bool', 'consoleTimeout' => 'int', 'consoleMemory' => 'int',
         'scheduler' => 'int|false', 'logRetention' => 'int|false', 'protected' => 'bool', 'bundleVariables' => 'bool',
         'accessLog' => 'bool', 'telemetry' => 'bool', 'releaseDatabaseConnections' => 'bool',
+        'managed' => 'bool',
         'cacheDriver' => 'string', 'account' => 'string',
     ];
     /**

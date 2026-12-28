@@ -9,7 +9,8 @@ use ZipArchive;
  * Derives the console function's zip from the web zip. Classic Lambda functions allow 250 MB of
  * unzipped code, so the console zip leaves out the FrankenPHP binary and the Node web runtime. When the
  * runtime build has a PHP CLI, the console zip carries it as bin/php; otherwise the console bootstrap
- * downloads the web zip's exact FrankenPHP binary from S3. Deriving it, rather than building it apart,
+ * downloads the web zip's exact FrankenPHP binary from S3. On the managed runtime (managed()) the runtime
+ * brings PHP, so the console zip has neither. Deriving it, rather than building it apart,
  * keeps one `arco package` zip deployable and guarantees the code is the web revision's.
  */
 final class ConsolePackager
@@ -23,15 +24,16 @@ final class ConsolePackager
      * @param string|null $phpCli the runtime build's static PHP CLI, carried as bin/php
      * @param bool $storePhpCli store bin/php uncompressed (deploys run by Arco Cloud, ARCO_DEFER_COLD_START=1):
      *        a faster zip for a ~60 MB larger upload, worth it on the in-region runner and fast CI uplinks
+     * @param bool $managed for the managed runtime: no bin/php (give no $phpCli) and no binary to download
      */
-    public static function fromWeb(Package $web, string $dir, ?string $phpCli = null, bool $storePhpCli = false): ConsoleArtifacts
+    public static function fromWeb(Package $web, string $dir, ?string $phpCli = null, bool $storePhpCli = false, bool $managed = false): ConsoleArtifacts
     {
         if (! is_dir($dir) && ! @mkdir($dir, 0777, true) && ! is_dir($dir)) {
             throw BuildException::make('package.write_failed', ['path' => $dir]);
         }
         // The PHP CLI is part of the console zip's identity: CodeBucket skips keys that already exist, so
         // a zip with bin/php must never share a key with the fallback zip or one with another CLI.
-        $hash = hash('sha256', "console\0" . $web->hash);
+        $hash = hash('sha256', ($managed ? "console\0managed\0" : "console\0") . $web->hash);
         if ($phpCli !== null) {
             $cliSha = @hash_file('sha256', $phpCli);
             if ($cliSha === false) {
@@ -53,7 +55,7 @@ final class ConsolePackager
             $zip->close();
             throw BuildException::make('package.no_binary', ['path' => $web->path]);
         }
-        if ($phpCli === null) {
+        if ($phpCli === null && ! $managed) {
             self::extract($zip, $binary, $web->path);
         }
 
@@ -83,7 +85,7 @@ final class ConsolePackager
         }
 
         $package = new Package($path, $hash, $web->bytes - $removed + $added, $web->manifest);
-        if ($phpCli !== null) {
+        if ($phpCli !== null || $managed) {
             return new ConsoleArtifacts($package, null);
         }
 

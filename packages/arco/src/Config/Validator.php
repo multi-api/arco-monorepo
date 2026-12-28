@@ -10,6 +10,7 @@ use Multiapi\Arco\Build\PresetRegistry;
 use Multiapi\Arco\Build\RunsCommands;
 use Multiapi\Arco\ConsoleRuntime\ArgumentSplitter;
 use Multiapi\Arco\Deploy\Domains\DomainStack;
+use Multiapi\Arco\Deploy\ManagedRuntime;
 use Multiapi\Arco\Secrets\InvalidReference;
 use Multiapi\Arco\Secrets\SecretReference;
 
@@ -163,6 +164,9 @@ final class Validator
         if (! in_array($runtime->mode, ['direct', 'proxy'], true)) {
             $result->error('validation.mode', ['value' => $runtime->mode]);
         }
+        if ($config->managed) {
+            self::validateManagedRuntime($runtime, $result);
+        }
         if ($runtime->binary !== null) {
             if ($runtime->build !== null || $runtime->frankenphp !== null || $runtime->php !== null) {
                 $result->warning('validation.binary_overrides_build');
@@ -187,6 +191,18 @@ final class Validator
             } catch (BinaryException $e) {
                 $result->error($e->key, $e->params);
             }
+        }
+    }
+
+    /** managed() brings its own PHP: only the minors it has, and no FrankenPHP of the app's. */
+    private static function validateManagedRuntime(RuntimeConfig $runtime, ValidationResult $result): void
+    {
+        $php = $runtime->php ?? ManagedRuntime::buildMinor($runtime->build);
+        if ($php !== null && ! in_array($php, ManagedRuntime::PHP_MINORS, true)) {
+            $result->error('validation.managed_runtime_php', ['php' => $php, 'supported' => implode(', ', ManagedRuntime::PHP_MINORS)]);
+        }
+        if ($runtime->binary !== null) {
+            $result->error('validation.managed_runtime_binary');
         }
     }
 
@@ -216,6 +232,10 @@ final class Validator
             $result->error('validation.region', ['region' => $config->region, 'regions' => implode(', ', Arco::regions())]);
         } elseif (! Arco::hasWebFunctions($config->region) && ! $config->web->isEvent()) {
             $result->error('validation.region_event_only', ['region' => $config->region]);
+        }
+        if ($config->managed && ! $config->isProcess() && $config->region !== null
+            && in_array($config->region, Arco::regions(), true) && ! in_array($config->region, ManagedRuntime::REGIONS, true)) {
+            $result->error('validation.region_managed_runtime', ['region' => $config->region]);
         }
         if ($config->region !== null && ! Arco::hasWebFunctions($config->region) && $config->http !== []) {
             // Lambda function URLs are missing there too (checked 2026-12-13), and http() functions are served by one.
@@ -344,7 +364,7 @@ final class Validator
     /** PHP-only settings a process app sets (any source), as the keys the error names. */
     private const PROCESS_UNSUPPORTED = [
         'console', 'scheduler', 'consoleTimeout', 'consoleMemory', 'cache', 'failedJobsTable', 'deployCommands', 'tenantDomainTarget',
-        'releaseDatabaseConnections',
+        'releaseDatabaseConnections', 'managed',
         'runtime.php', 'runtime.frankenphp', 'runtime.build', 'runtime.binary', 'runtime.phpBinary',
         'runtime.workers', 'runtime.maxThreads', 'runtime.threads', 'runtime.mode',
     ];

@@ -31,6 +31,7 @@ final class ConfigResolver
         'bundleVariables' => false,
         'accessLog' => false,
         'releaseDatabaseConnections' => false,
+        'managed' => false,
         'telemetry' => true,
         'console' => null,
         'scheduler' => null,
@@ -272,6 +273,7 @@ final class ConfigResolver
         $bundleVariables = $setting('bundleVariables') === true;
         $accessLog = $setting('accessLog') === true;
         $releaseDatabaseConnections = $setting('releaseDatabaseConnections') === true;
+        $managed = $setting('managed') === true;
         // On unless the setting is false or the shell running the CLI says otherwise (ARCO_TELEMETRY_DISABLE=1).
         $telemetry = $setting('telemetry') !== false && getenv('ARCO_TELEMETRY_DISABLE') !== '1';
         // ARCO_TELEMETRY_DISABLE => '1' in variables() too, so info, the package and the notice agree with the function.
@@ -349,6 +351,7 @@ final class ConfigResolver
             bundleVariables: $bundleVariables,
             accessLog: $accessLog,
             releaseDatabaseConnections: $releaseDatabaseConnections,
+            managed: $managed,
             telemetry: $telemetry,
             process: $process,
             schedules: $schedules,

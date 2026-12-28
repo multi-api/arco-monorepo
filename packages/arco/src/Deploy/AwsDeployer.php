@@ -359,17 +359,18 @@ final class AwsDeployer implements Deployer
     }
 
     /**
-     * Refuses an environment whose existing console or worker runs the other kind's runtime family: provided.*
-     * for PHP, nodejs* for a process app. A function whose runtime was not returned is not judged.
+     * Refuses an environment whose existing console or worker runs the other kind's runtime family: provided.* (or
+     * custom, the managed runtime) for PHP, nodejs* for a process app. A function whose runtime was not returned is not judged.
      *
      * @param list<NamedResource> $functions
      * @throws DeployException deploy.runtime_kind_changed
      */
     private static function refuseKindChange(AppConfig $config, array $functions): void
     {
-        $family = $config->isProcess() ? 'nodejs' : 'provided.';
+        $families = $config->isProcess() ? ['nodejs'] : ['provided.', 'custom'];
         foreach ($functions as $function) {
-            if ($function->runtime !== null && ! str_starts_with($function->runtime, $family)) {
+            $runtime = $function->runtime;
+            if ($runtime !== null && array_filter($families, fn (string $family) => str_starts_with($runtime, $family)) === []) {
                 throw DeployException::make('deploy.runtime_kind_changed', ['function' => $function->name, 'runtime' => $function->runtime]);
             }
         }
@@ -693,6 +694,9 @@ final class AwsDeployer implements Deployer
             }
         } elseif ($config->vpc !== null) {
             $step('deploy.vpc_unsupported_emulator', ['function' => $function]);
+        }
+        if ($config->managed && ! $config->isProcess() && ! ManagedRuntime::servesCustomRuntimes()) {
+            $step('deploy.managed_unsupported_emulator', []);
         }
 
         $variablesKey = null;

@@ -276,6 +276,131 @@ final class LambdaFunctionTest extends TestCase
         self::assertSame(['arm64'], $mocks->params[1]['Architectures']);
     }
 
+    private const RUNTIME_ARN = 'arn:aws:lambda:us-east-1:742779410713:runtime/arco-php-85';
+
+    /** @return array<string, mixed> what ManagedRuntime::settings() adds */
+    private static function managed(string $arn = self::RUNTIME_ARN, string $alias = 'c1'): array
+    {
+        return ['Runtime' => 'custom', 'RuntimeConfig' => ['RuntimeArn' => $arn, 'RuntimeAlias' => $alias]];
+    }
+
+    /**
+     * Runs deployAll() for the console alone, whose configuration is $current.
+     *
+     * @param array<string, mixed> $current
+     * @param array<string, mixed> $settings
+     */
+    private static function redeploy(array $current, array $settings, bool $updates): AwsMocks
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...[
+            new Result($current), self::ready(),
+            new Result([]), self::ready(),
+            ...($updates ? [new Result([]), self::ready()] : []),
+            new Result(['Version' => '2']),
+        ]);
+        $sleeper = AwsMocks::noSleep();
+        $function = new LambdaFunction($mocks->clients()->lambda(), $sleeper);
+        LambdaFunction::deployAll($sleeper, [$function->request(self::CONSOLE, 'arco.console', ['S3Bucket' => 'b', 'S3Key' => 'k'], $settings, [])]);
+        self::assertCount(0, $mocks->handler);
+        return $mocks;
+    }
+
+    public function test_leaving_the_managed_runtime_puts_the_runtime_back(): void
+    {
+        $mocks = self::redeploy(self::configured(self::managed()), self::settings(), true);
+
+        $update = $mocks->params[(int) array_search('UpdateFunctionConfiguration', $mocks->calls, true)];
+        self::assertSame('provided.al2023', $update['Runtime']);
+        self::assertArrayNotHasKey('RuntimeConfig', $update);
+    }
+
+    public function test_a_leftover_runtime_config_is_not_a_change(): void
+    {
+        // Lambda keeps (and ignores) RuntimeConfig on a function that went back to provided.al2023.
+        $current = self::configured(['Runtime' => 'provided.al2023', 'RuntimeConfig' => self::managed()['RuntimeConfig']]);
+
+        $mocks = self::redeploy($current, self::settings(), false);
+
+        self::assertNotContains('UpdateFunctionConfiguration', $mocks->calls);
+    }
+
+    public function test_moving_to_the_managed_runtime_sends_it(): void
+    {
+        $mocks = self::redeploy(self::configured(['Runtime' => 'provided.al2023']), self::settings(self::managed()), true);
+
+        $update = $mocks->params[(int) array_search('UpdateFunctionConfiguration', $mocks->calls, true)];
+        self::assertSame('custom', $update['Runtime']);
+        self::assertSame(self::managed()['RuntimeConfig'], $update['RuntimeConfig']);
+    }
+
+    public function test_a_new_managed_function_is_created_on_the_custom_runtime(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            AwsMocks::error(LambdaException::class, 'GetFunctionConfiguration', 'ResourceNotFoundException', 404),
+            new Result([]), self::ready(),
+            new Result(['Version' => '1']),
+        );
+        $sleeper = AwsMocks::noSleep();
+        $function = new LambdaFunction($mocks->clients()->lambda(), $sleeper);
+
+        LambdaFunction::deployAll($sleeper, [$function->request(self::CONSOLE, 'arco.console', ['S3Bucket' => 'b', 'S3Key' => 'k'], self::settings(self::managed()), [])]);
+
+        self::assertSame('custom', $mocks->params[1]['Runtime']);
+        self::assertSame(self::managed()['RuntimeConfig'], $mocks->params[1]['RuntimeConfig']);
+        self::assertSame(['arm64'], $mocks->params[1]['Architectures']);
+    }
+
+    private const DENIED = 'User: arn:aws:sts::123:assumed-role/ci/x is not authorized to perform: lambda:AssociateRuntimeAlias on resource: arn:aws:lambda:us-east-1:742779410713:runtime/arco-php-85/alias/c1';
+
+    /** @return iterable<string, array{list<mixed>}> */
+    public static function deniedCalls(): iterable
+    {
+        yield 'CreateFunction' => [[
+            AwsMocks::error(LambdaException::class, 'GetFunctionConfiguration', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaException::class, 'CreateFunction', 'AccessDeniedException', 403, self::DENIED),
+        ]];
+        yield 'UpdateFunctionConfiguration' => [[
+            new Result(self::configured(['Runtime' => 'provided.al2023'])), self::ready(),
+            new Result([]), self::ready(),
+            AwsMocks::error(LambdaException::class, 'UpdateFunctionConfiguration', 'AccessDeniedException', 403, self::DENIED),
+        ]];
+    }
+
+    /** @param list<mixed> $results */
+    #[\PHPUnit\Framework\Attributes\DataProvider('deniedCalls')]
+    public function test_a_denied_runtime_association_says_which_permission_is_missing(array $results): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...$results);
+        $sleeper = AwsMocks::noSleep();
+        $function = new LambdaFunction($mocks->clients()->lambda(), $sleeper);
+
+        try {
+            LambdaFunction::deployAll($sleeper, [$function->request(self::CONSOLE, 'arco.console', ['S3Bucket' => 'b', 'S3Key' => 'k'], self::settings(self::managed()), [])]);
+            self::fail('expected deploy.managed_runtime_denied');
+        } catch (DeployException $e) {
+            self::assertSame('deploy.managed_runtime_denied', $e->key);
+            self::assertSame(['function' => self::CONSOLE, 'runtime' => self::RUNTIME_ARN . '/alias/c1'], $e->params);
+            self::assertInstanceOf(LambdaException::class, $e->getPrevious());
+        }
+    }
+
+    public function test_another_access_denied_is_left_as_it_is(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            AwsMocks::error(LambdaException::class, 'GetFunctionConfiguration', 'ResourceNotFoundException', 404),
+            AwsMocks::error(LambdaException::class, 'CreateFunction', 'AccessDeniedException', 403, 'not authorized to perform: lambda:CreateFunction'),
+        );
+        $sleeper = AwsMocks::noSleep();
+        $function = new LambdaFunction($mocks->clients()->lambda(), $sleeper);
+
+        $this->expectException(LambdaException::class);
+        LambdaFunction::deployAll($sleeper, [$function->request(self::CONSOLE, 'arco.console', ['S3Bucket' => 'b', 'S3Key' => 'k'], self::settings(self::managed()), [])]);
+    }
+
     public function test_a_role_just_created_always_gets_the_configuration(): void
     {
         $mocks = new AwsMocks();
@@ -297,6 +422,12 @@ final class LambdaFunctionTest extends TestCase
     /** @return iterable<string, array{array<string, mixed>, array<string, mixed>, bool}> */
     public static function configurations(): iterable
     {
+        yield 'managed, in place' => [self::configured(self::managed()), self::settings(self::managed()), true];
+        yield 'managed, on provided.al2023' => [self::configured(['Runtime' => 'provided.al2023']), self::settings(self::managed()), false];
+        yield 'managed, another runtime ARN' => [self::configured(self::managed(self::RUNTIME_ARN . '0')), self::settings(self::managed()), false];
+        yield 'managed, another alias' => [self::configured(self::managed(alias: 'c0')), self::settings(self::managed()), false];
+        yield 'managed removed' => [self::configured(self::managed()), self::settings(), false];
+        yield 'managed removed earlier, RuntimeConfig left behind' => [self::configured(['Runtime' => 'provided.al2023', 'RuntimeConfig' => self::managed()['RuntimeConfig']]), self::settings(), true];
         yield 'same settings, variables in another order' => [self::configured(), self::settings(), true];
         yield 'a variable changed' => [self::configured(), self::settings(['Environment' => ['Variables' => ['ARCO' => '1', 'ARCO_APP' => 'other']]]), false];
         yield 'a variable added' => [self::configured(), self::settings(['Environment' => ['Variables' => ['ARCO' => '1', 'ARCO_APP' => 'shop', 'NEW' => 'x']]]), false];

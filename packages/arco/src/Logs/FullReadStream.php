@@ -10,9 +10,9 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 
 /**
- * A response body whose read($n) returns exactly $n bytes unless the stream ends. The SDK's
- * event-stream decoder reads each message's trailing CRC with a single read(4), which fails with
- * "Message checksum mismatch" whenever the network delivers fewer bytes (see LiveTailSpikeTest).
+ * A response body whose read($n) returns exactly $n bytes unless the stream ends. Older SDKs'
+ * event-stream decoder read each message's trailing CRC with a single read(4), which failed with
+ * "Message checksum mismatch" whenever the network delivered fewer bytes (see LiveTailSpikeTest).
  *
  * Waiting for bytes never blocks forever: between reads it checks an optional stop callback (Ctrl+C)
  * and an optional idle deadline, and a read whose Guzzle read_timeout elapsed counts as "no data yet".
