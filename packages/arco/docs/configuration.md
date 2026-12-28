@@ -123,6 +123,7 @@ rules and `adopt` are in [Config layer](config-layer.md).
 | `scheduler(int\|false)` | off | Run Laravel's `schedule:run` every N minutes (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60), aligned to the UTC clock; needs the console, which it turns on |
 | `accessLog(bool = true)` | off | One JSON line per HTTP request in the web function's log, written by the runtime for every request, static files and requests Laravel never sees included (see [Access log](#access-log)); `accessLog(false)` at environment level clears an app-level one |
 | `releaseDatabaseConnections(bool = true)` | off | Close the database connections after every web request and every queue invocation, so a database that pauses when idle (Aurora Serverless v2 at 0 ACU) can pause while the functions stay warm (see [Releasing database connections](#releasing-database-connections)); `releaseDatabaseConnections(false)` at environment level clears an app-level one |
+| `managed(bool = true)` | off | Run the console, the queue workers, the HTTP functions and the event mode web function on Arco's managed PHP runtime, PHP 8.5 only (see [Managed PHP runtime](#managed-php-runtime)); `managed(false)` at environment level clears an app-level one |
 | `telemetry(bool = true)` | on | Anonymous invocation counts sent by the runtime: kind, Arco version, region and a count, nothing that identifies you or the app (see [Telemetry](telemetry.md)); `telemetry(false)` turns them off, as do `ARCO_TELEMETRY_DISABLE=1` in the shell that runs `arco deploy` and `'ARCO_TELEMETRY_DISABLE' => '1'` in `variables()` |
 | `logRetention(int\|false)` | 30 | Days CloudWatch keeps the web, console, queue worker and HTTP function logs (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653); `false` = never expire; not set = 30 days |
 | `protected(bool = true)` | on for `production` | Ask for confirmation before `arco tinker`, `arco command`, `arco remove` and `arco queue:dlq --redrive`; `--yes` answers it, and without a terminal it is required (CI: `arco command "migrate --force" --env=production --no-interaction --yes`). Deploy commands (`deployCommands()`, `arco deploy --migrate`) are not asked. `protected(false)` turns it off |
@@ -1892,6 +1893,44 @@ without that permission simply skips the switch clean-up.
 The deploy profile needs API Gateway, EventBridge, Lambda and (with `domain()`) S3 and CloudFront actions on top of
 the minimal ones: [Permissions for event web mode](getting-started.md#permissions-for-event-web-mode). The execution
 role only gains the function's log group.
+
+## Managed PHP runtime
+
+`->managed()` runs the classic Lambda functions on a PHP runtime that Arco publishes and keeps up to date, instead of
+`provided.al2023` with the PHP your deploy uploads. It is an AWS Lambda customer-managed runtime, `arco-php-85`,
+published by AWS account `742779410713`. Off by default.
+
+```php
+return App::make('shop')
+    ->region('us-east-1')
+    ->managed()
+    ->environment('production');
+```
+
+- **Functions.** The console function, the queue workers, the `http()` functions and, with `web('event')`, the web
+  function `<app>-<env>-web`. The Web Function (`web('function')`, the default) is not affected: Lambda Web Functions
+  take no customer-managed runtimes. The web and the other functions can then run different PHP 8.5 patch versions.
+- **PHP.** 8.5 only, on arm64, with the same extensions as the console's own PHP. `php()` or `build()` of another minor
+  (`validation.managed_runtime_php`) and `binary()` (`validation.managed_runtime_binary`) cannot be combined with it.
+  Go apps do not take it (`validation.process_unsupported`).
+- **Regions.** us-east-1, us-east-2, us-west-2, ap-northeast-1 and eu-west-1; not sa-west-1
+  (`validation.region_managed_runtime`).
+- **Updates.** Functions use the runtime's alias `c1` with Lambda's automatic update mode: a new runtime version
+  reaches them at their next cold start, without a deploy.
+- **Package and cold start.** The console package carries no `bin/php`, so nothing downloads a PHP CLI or a
+  FrankenPHP binary for it, and the runtime does not count toward Lambda's 250 MB unzipped limit. In Arco's pilot the
+  median cold start was 133 ms, against 274 ms with `bin/php` in the package.
+- **Emulators.** With `AWS_ENDPOINT_URL` set to an emulator that has no customer-managed runtimes (Floci), the deploy
+  notes `deploy.managed_unsupported_emulator` and deploys as without `managed()`: `provided.al2023` and `bin/php`.
+- **Permissions.** The deploy profile needs `lambda:AssociateRuntimeAlias` on
+  `arn:aws:lambda:*:742779410713:runtime/arco-php-*/alias/c1`. Lambda checks it when a function is created on the
+  runtime or its runtime setting changes; without it the deploy stops with `deploy.managed_runtime_denied`.
+- **Turning it off.** Remove `managed()` (or set `managed(false)` for one environment) and deploy: the functions go
+  back to `provided.al2023` with `bin/php`. Lambda keeps the old runtime setting on the function and ignores it.
+
+`arco info` shows the runtime of each of these functions (and, with `--json`, `managedRuntime`: `{enabled, runtime,
+alias, functions}`, where `functions` maps each function name to `{runtime, managed, runtimeArn, alias, version}`;
+`version` is the runtime version ARN Lambda reports, `null` when it reports none).
 
 ## Lambda layers
 

@@ -50,6 +50,15 @@ final readonly class AppStatus
          * @var array<string, array{url: ?string, error: ?string}>
          */
         public array $http = [],
+        /**
+         * A PHP app's deployed classic functions (console, queue workers, http() and the event mode web function), by
+         * function name: Lambda's Runtime, whether that is a customer-managed one (managed()), then its runtime ARN and
+         * alias (null otherwise) and the runtime version ARN Lambda reports (null when it reports none). A function that
+         * does not exist or cannot be read is left out.
+         *
+         * @var array<string, array{runtime: ?string, managed: bool, runtimeArn: ?string, alias: ?string, version: ?string}>
+         */
+        public array $runtimes = [],
     ) {
     }
 }

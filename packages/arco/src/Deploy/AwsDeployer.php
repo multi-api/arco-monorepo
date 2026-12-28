@@ -3159,9 +3159,10 @@ final class AwsDeployer implements Deployer
 
     /**
      * What describe() reports of the web: its function's name and state, the domain that serves it and the live
-     * revision (Web Function) or version (event mode); null when the function does not exist.
+     * revision (Web Function) or version (event mode); null when the function does not exist. In event mode also the
+     * classic function's configuration.
      *
-     * @return array{0: string, 1: string, 2: ?string, 3: ?string}|null
+     * @return array{0: string, 1: string, 2: ?string, 3: ?string, 4: array<string, mixed>|null}|null
      */
     private function webStatus(AppConfig $config): ?array
     {
@@ -3185,7 +3186,7 @@ final class AwsDeployer implements Deployer
             } catch (AwsException) {
                 // Unknown without apigateway:GET; the rest of the status still shows.
             }
-            return [$name, WebFunctions::text($function['State'] ?? null), $domain, $version];
+            return [$name, WebFunctions::text($function['State'] ?? null), $domain, $version, $function];
         }
         $web = new WebFunctions($this->aws->lambdaWeb(), $this->sleeper);
         $function = $web->get($config->functionName());
@@ -3198,6 +3199,7 @@ final class AwsDeployer implements Deployer
             WebFunctions::text($function['state'] ?? null),
             $endpoint === null ? null : WebFunctions::text($endpoint['domainName'] ?? null),
             $endpoint === null ? null : WebFunctions::activeRevision($endpoint),
+            null,
         ];
     }
 
@@ -3259,6 +3261,8 @@ final class AwsDeployer implements Deployer
         }
         $http = $this->httpStatus($config);
         $located = $this->located($config);
+        $queues = $this->queueStatus($config, $located);
+        $runtimes = $config->isProcess() ? [] : $this->functionRuntimes($config, $web[4]);
         return new AppStatus(
             $web[0],
             $web[1],
@@ -3270,13 +3274,68 @@ final class AwsDeployer implements Deployer
             $consoleVersion,
             $consoleVersionError,
             $schedulerPaused,
-            $this->queueStatus($config, $located),
+            $queues,
             $located?->account,
             $vpc,
             $endpoints,
             $schedules,
             $http,
+            $runtimes,
         );
+    }
+
+    /**
+     * The runtime of each classic function of a PHP app, one GetFunctionConfiguration each (AppStatus::$runtimes).
+     *
+     * @param array<string, mixed>|null $web event mode's web function, already read
+     * @return array<string, array{runtime: ?string, managed: bool, runtimeArn: ?string, alias: ?string, version: ?string}>
+     */
+    private function functionRuntimes(AppConfig $config, ?array $web): array
+    {
+        $names = $config->consoleEnabled() ? [$config->consoleFunctionName()] : [];
+        foreach ($config->queues as $queue) {
+            $names[] = $config->workerFunctionName($queue->name);
+        }
+        foreach ($config->http as $http) {
+            $names[] = $config->httpFunctionName($http->name);
+        }
+        $functions = new LambdaFunction($this->aws->lambda(), $this->sleeper);
+        $runtimes = $web === null ? [] : [$config->webFunctionName() => self::runtimeOf($web)];
+        foreach ($names as $name) {
+            try {
+                $function = $functions->get($name);
+            } catch (AwsException) {
+                // Unknown without lambda:GetFunctionConfiguration; the rest of the status still shows.
+                continue;
+            }
+            if ($function !== null) {
+                $runtimes[$name] = self::runtimeOf($function);
+            }
+        }
+        return $runtimes;
+    }
+
+    /**
+     * Runtime tells whether the function is on a customer-managed runtime, never RuntimeConfig: Lambda keeps that on
+     * a function that went back.
+     *
+     * @param array<string, mixed> $function
+     * @return array{runtime: ?string, managed: bool, runtimeArn: ?string, alias: ?string, version: ?string}
+     */
+    private static function runtimeOf(array $function): array
+    {
+        $text = static fn (mixed $value): ?string => is_string($value) && $value !== '' ? $value : null;
+        $runtime = $text($function['Runtime'] ?? null);
+        $managed = $runtime === 'custom';
+        $config = $managed && is_array($function['RuntimeConfig'] ?? null) ? $function['RuntimeConfig'] : [];
+        $version = is_array($function['RuntimeVersionConfig'] ?? null) ? $function['RuntimeVersionConfig'] : [];
+        return [
+            'runtime' => $runtime,
+            'managed' => $managed,
+            'runtimeArn' => $text($config['RuntimeArn'] ?? null),
+            'alias' => $text($config['RuntimeAlias'] ?? null),
+            'version' => $text($version['RuntimeVersionArn'] ?? null),
+        ];
     }
 
     /**

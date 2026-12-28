@@ -861,6 +861,9 @@ A deploy role (like the one of Arco's own end-to-end run, in a dedicated test ac
   `lambda:GetFunctionConfiguration`, `lambda:PublishVersion`, `lambda:CreateAlias`,
   `lambda:UpdateAlias`, `lambda:GetAlias`, `lambda:PutFunctionEventInvokeConfig`, `lambda:TagResource`,
   `lambda:ListVersionsByFunction`, `lambda:DeleteFunction`, `lambda:InvokeFunction`
+- only with [`managed()`](configuration.md#managed-php-runtime): `lambda:AssociateRuntimeAlias` on
+  `arn:aws:lambda:*:742779410713:runtime/arco-php-*/alias/c1` (Lambda checks it when a function is created on the
+  managed runtime or moved onto it)
 - `logs:StartLiveTail` for `arco logs --follow` (Live Tail; without
   `logs:StartLiveTail` follow polls instead). `logs:FilterLogEvents` covers `arco logs` without `--follow`
 - for the scheduler (`arn:aws:events:*:*:rule/arco-*-scheduler`): `events:PutRule`, `events:PutTargets`,
@@ -948,6 +951,9 @@ With `queue()`, the deploy profile also needs:
   the same workers (queues without the option never call them)
 - `tag:GetResources`, to find the workers of queues removed from `arco.php` (without it the deploy warns and
   leaves them)
+- only with [`managed()`](configuration.md#managed-php-runtime): `lambda:AssociateRuntimeAlias` on
+  `arn:aws:lambda:*:742779410713:runtime/arco-php-*/alias/c1`, the managed PHP runtime (the console, the workers, the
+  HTTP functions and the event mode web function use it)
 
 ### Permissions for HTTP functions
 
@@ -1505,10 +1511,18 @@ deploys several apps, list one resource per app.
     "Effect": "Allow",
     "Action": ["lambda:ListEventSourceMappings", "lambda:GetEventSourceMapping", "lambda:ListVersionsByFunction"],
     "Resource": "*"
+  },
+  {
+    "Sid": "ArcoManagedRuntime",
+    "Effect": "Allow",
+    "Action": "lambda:AssociateRuntimeAlias",
+    "Resource": "arn:aws:lambda:*:742779410713:runtime/arco-php-*/alias/c1"
   }
 ]
 ```
 
+- **The managed runtime.** `ArcoManagedRuntime` is only needed with [`managed()`](configuration.md#managed-php-runtime):
+  it lets the profile's functions use Arco's runtime, published by another account, and changes nothing there.
 - **Layers.** With `layers()`, add `lambda:GetLayerVersion` on the layer versions you use: a read on another
   resource type (`...:layer:<name>:<version>`), which the `<app>-*` function scope does not cover.
 - **The function ARNs.** The console, the workers and the HTTP functions are classic Lambda functions,

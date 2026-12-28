@@ -3,6 +3,23 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
+## Unreleased
+
+- **Added:** `managed()` (off by default) runs the console, the queue workers, the `http()` functions and the event
+  mode web function on Arco's managed PHP runtime, a Lambda customer-managed runtime (`arco-php-85`, alias `c1`,
+  automatic updates) instead of `provided.al2023` with `bin/php`; the console package then carries no PHP. PHP 8.5
+  only, in us-east-1, us-east-2, us-west-2, ap-northeast-1 and eu-west-1; the Web Function is not affected. The deploy
+  profile needs `lambda:AssociateRuntimeAlias` on `arn:aws:lambda:*:742779410713:runtime/arco-php-*/alias/c1`. On an
+  emulator without customer-managed runtimes the functions run as before. New: the setting `managed` (arco.php,
+  layers, and last in `info --json` `settings`), `info --json` `managedRuntime` (`{enabled, runtime, alias,
+  functions}`, after `web`), the runtime of each function in `arco info`, the errors
+  `validation.region_managed_runtime`, `validation.managed_runtime_php`, `validation.managed_runtime_binary`,
+  `deploy.managed_runtime_php` and `deploy.managed_runtime_denied`, and the note step
+  `deploy.managed_unsupported_emulator`.
+- **Changed:** `arco info` of a deployed PHP app reads `lambda:GetFunctionConfiguration` on the console, the queue
+  workers and the `http()` functions (the deploy permissions already list it; without it their runtime is left out).
+- **Changed:** requires the AWS SDK for PHP ^3.416.0 (was ^3.401.1).
+
 ## 0.37.1
 
 Released 2026-12-17. `multiapi/arco-laravel` gives a JSON body to the app as its input, so Inertia forms that send
