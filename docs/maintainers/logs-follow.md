@@ -12,6 +12,8 @@ Decision: LIVE_TAIL
 - First event yielded before the stream ends (incremental reading): PASS
 - Short reads (3-byte chunks) parsed through FullReadStream: PASS
 - Short reads without FullReadStream: FAIL with "Message checksum mismatch" (the wrapper is required)
+  - Later (SDK 3.416.0, 2026-12-28): the SDK reads short reads in full by itself, so the wrapper is no longer needed
+    for the checksum; Arco keeps it for its stop callback and idle deadline.
 - SessionTimeoutException surfaces as EventStreamDataException: PASS
 - Live check against AWS: NOT RUN (pending a controller-run check, ruling R14)
 

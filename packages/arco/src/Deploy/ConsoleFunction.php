@@ -103,7 +103,8 @@ final class ConsoleFunction
             // Empty lists take a function out of the VPC; an update without the key would leave it there.
             $settings['VpcConfig'] = ['SubnetIds' => [], 'SecurityGroupIds' => []];
         }
-        return $settings;
+        // Nothing for a process app (nodejs24.x).
+        return [...$settings, ...ManagedRuntime::settings($config)];
     }
 
     /** Seconds a process console adds to its longest schedule: worker.js's 2 s margin and up to 10 s of process start. */

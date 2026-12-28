@@ -320,6 +320,7 @@ final class DeployPipeline
             $this->checkSchedule($config, $build, $onStep);
             $runtimeBuild = $this->binaries->describe($config->runtime);
             if ($runtimeBuild !== null) {
+                self::checkManagedPhp($config, $runtimeBuild);
                 $onStep('binary.using', ['build' => $runtimeBuild->id, 'frankenphp' => $runtimeBuild->frankenphp, 'php' => $runtimeBuild->php]);
             }
             $binary = $this->binaries->get($config->runtime, $projectDir);
@@ -519,6 +520,12 @@ final class DeployPipeline
         // Before any AWS change: workers need arco:work, Laravel's SQS, S3 and DynamoDB drivers need their packages.
         if (! $config->isProcess()) {
             self::checkPackages($config, $package);
+        }
+        // A package built earlier (arco package, --package) may carry a build of another PHP.
+        $buildId = $package->manifest?->runtimeBuild;
+        $packaged = $buildId === null ? null : $this->binaries->build($buildId);
+        if ($packaged !== null) {
+            self::checkManagedPhp($config, $packaged);
         }
         // The console zip and the binary are derived from the web zip in a scratch directory.
         $work = sys_get_temp_dir() . '/arco-console-' . bin2hex(random_bytes(4));
@@ -855,12 +862,61 @@ final class DeployPipeline
     }
 
     /**
+     * The managed runtime runs its own PHP, so the app must be built for that minor.
+     *
+     * @throws DeployException deploy.managed_runtime_php, before any AWS change
+     */
+    private static function checkManagedPhp(AppConfig $config, RuntimeBuild $build): void
+    {
+        if (! ManagedRuntime::applies($config)) {
+            return;
+        }
+        $php = $build->phpMinor();
+        if ($php !== ManagedRuntime::minor($config) || ! in_array($php, ManagedRuntime::PHP_MINORS, true)) {
+            throw DeployException::make('deploy.managed_runtime_php', ['php' => $php, 'supported' => implode(', ', ManagedRuntime::PHP_MINORS)]);
+        }
+    }
+
+    /**
      * The console zip and its runtime binary for this deploy, or null when the console is over
      * Lambda's size limit (a warning step; deploy commands then stop the deploy).
      *
      * @param callable(string, array<string, string|int>): void $onStep
      */
     private function consoleArtifacts(AppConfig $config, string $projectDir, Package $package, string $work, ?CommandPlan $plan, callable $onStep): ?ConsoleArtifacts
+    {
+        // On the managed runtime the zip needs neither a PHP CLI nor a binary to download.
+        $note = [];
+        if (ManagedRuntime::applies($config)) {
+            $console = ConsolePackager::fromWeb($package, $work, managed: true);
+        } else {
+            [$console, $note] = $this->consoleWithPhp($config, $projectDir, $package, $work, $onStep);
+        }
+        if ($console->package->bytes > ConsoleFunction::MAX_UNZIPPED_BYTES) {
+            $params = [
+                'size' => (int) round($console->package->bytes / 1048576),
+                'max' => (int) round(ConsoleFunction::MAX_UNZIPPED_BYTES / 1048576),
+            ];
+            // Before any AWS change: deploy commands need the console version of this deploy.
+            if ($plan !== null && $plan->commands !== []) {
+                throw DeployException::make('deploy.commands_package_too_large', $params);
+            }
+            $onStep('deploy.console_skipped_size', $params);
+            $console = null;
+        }
+        if ($console?->download !== null) {
+            $onStep('deploy.console_downloads_binary', $note);
+        }
+        return $console;
+    }
+
+    /**
+     * The console zip of a function on provided.al2023, and why it downloads FrankenPHP at cold start when it does.
+     *
+     * @param callable(string, array<string, string|int>): void $onStep
+     * @return array{0: ConsoleArtifacts, 1: array<string, string>} the zip, and the deploy.console_downloads_binary params
+     */
+    private function consoleWithPhp(AppConfig $config, string $projectDir, Package $package, string $work, callable $onStep): array
     {
         // The console runs the runtime build's PHP CLI (bin/php in its zip) when the build has one, or
         // for a custom binary the CLI given with binary(php: ...); otherwise (custom binary without one,
@@ -896,22 +952,7 @@ final class DeployPipeline
             $console = ConsolePackager::fromWeb($package, $work, null);
             $note = ['reason' => 'php_cli_too_large'];
         }
-        if ($console->package->bytes > ConsoleFunction::MAX_UNZIPPED_BYTES) {
-            $params = [
-                'size' => (int) round($console->package->bytes / 1048576),
-                'max' => (int) round(ConsoleFunction::MAX_UNZIPPED_BYTES / 1048576),
-            ];
-            // Before any AWS change: deploy commands need the console version of this deploy.
-            if ($plan !== null && $plan->commands !== []) {
-                throw DeployException::make('deploy.commands_package_too_large', $params);
-            }
-            $onStep('deploy.console_skipped_size', $params);
-            $console = null;
-        }
-        if ($console?->download !== null) {
-            $onStep('deploy.console_downloads_binary', $note);
-        }
-        return $console;
+        return [$console, $note];
     }
 
     /**

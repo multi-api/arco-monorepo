@@ -496,4 +496,12 @@ final class ConfigResolverLayerTest extends TestCase
         self::assertSame('setting', $errors[0]['params']['kind']);
         self::assertSame('web.warm', $errors[0]['params']['name']);
     }
+
+    public function test_the_managed_runtime_can_come_from_the_config_layer(): void
+    {
+        $config = ConfigResolver::resolve(self::raw(), 'production', self::layer(['settings' => ['managed' => true]]));
+
+        self::assertTrue($config->managed);
+        self::assertSame('cloud', $config->sources['managed']);
+    }
 }

@@ -26,7 +26,7 @@
         "php": "^8.3",
         "ext-json": "*",
         "ext-zip": "*",
-        "aws/aws-sdk-php": "^3.401.1",
+        "aws/aws-sdk-php": "^3.416.0",
         "guzzlehttp/guzzle": "^7.8 || ^8.0",
         "laravel/prompts": "^0.3.25",
         "multiapi/arco-secrets": "self.version",

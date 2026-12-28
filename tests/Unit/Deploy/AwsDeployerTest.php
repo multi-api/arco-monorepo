@@ -1534,10 +1534,12 @@ final class AwsDeployerTest extends TestCase
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
             new Result(['FunctionVersion' => '7']),                                              // GetAlias
             new Result(['Stacks' => [['StackName' => 'arco-shop-production', 'StackStatus' => 'UPDATE_COMPLETE', 'Outputs' => [['OutputKey' => 'DistributionDomain', 'OutputValue' => 'd1.cloudfront.net']]]]]),
+            new Result(['Runtime' => 'provided.al2023']),                                        // GetFunctionConfiguration console
             new Result(['functionName' => 'shop-production', 'state' => 'Active']),
             new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => []]),
             AwsMocks::error(LambdaException::class, 'GetAlias', 'AccessDeniedException', 403),
             AwsMocks::error(CloudFormationException::class, 'DescribeStacks', 'AccessDenied', 403),
+            AwsMocks::error(LambdaException::class, 'GetFunctionConfiguration', 'AccessDeniedException', 403),
         );
         $deployer = new AwsDeployer($mocks->clients(), AwsMocks::noSleep());
 
@@ -1550,9 +1552,46 @@ final class AwsDeployerTest extends TestCase
 
         $status = $deployer->describe($config);
         self::assertSame('abc.on.aws', $status?->domainName, 'still described without Lambda or CloudFormation read access');
+        self::assertSame([], $status->runtimes);
         self::assertNull($status?->consoleVersion);
         self::assertSame('AccessDeniedException', $status?->consoleVersionError, 'unknown, not "not deployed yet"');
         self::assertNull($status?->distributionDomain);
+    }
+
+    public function test_describe_reads_the_runtime_of_each_classic_function(): void
+    {
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->console()->managed()->queue('emails')->http('api', routes: ['/api/*'])->environment('production')->toArray(), 'production');
+        $arn = 'arn:aws:lambda:us-east-1:742779410713:runtime/arco-php-85';
+        $version = 'arn:aws:lambda:us-east-1::runtime:abc123';
+        $mocks = new AwsMocks();
+        $mocks->handler->append(
+            new Result(['functionName' => 'shop-production', 'state' => 'Active']),
+            new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => []]),
+        );
+        $answer = static function (\Aws\CommandInterface $command) use ($arn, $version) {
+            return match ($command->getName()) {
+                'GetAlias' => new Result(['FunctionVersion' => '3']),
+                'GetCallerIdentity' => new Result(['Account' => '111111111111']),
+                'GetFunctionUrlConfig' => new Result(['FunctionUrl' => 'https://x.lambda-url.us-east-1.on.aws/']),
+                'GetFunctionConfiguration' => match ($command['FunctionName']) {
+                    'shop-production-console' => new Result(['Runtime' => 'custom', 'RuntimeConfig' => ['RuntimeArn' => $arn, 'RuntimeAlias' => 'c1'], 'RuntimeVersionConfig' => ['RuntimeVersionArn' => $version]]),
+                    // Lambda keeps the RuntimeConfig of a function that went back.
+                    'shop-production-queue-emails' => new Result(['Runtime' => 'provided.al2023', 'RuntimeConfig' => ['RuntimeArn' => $arn, 'RuntimeAlias' => 'c1']]),
+                    default => AwsMocks::error(LambdaException::class, 'GetFunctionConfiguration', 'ResourceNotFoundException', 404),
+                },
+                default => throw new \LogicException($command->getName()),
+            };
+        };
+        for ($i = 0; $i < 8; $i++) {
+            $mocks->handler->append($answer);
+        }
+
+        $status = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->describe($config);
+
+        self::assertSame([
+            'shop-production-console' => ['runtime' => 'custom', 'managed' => true, 'runtimeArn' => $arn, 'alias' => 'c1', 'version' => $version],
+            'shop-production-queue-emails' => ['runtime' => 'provided.al2023', 'managed' => false, 'runtimeArn' => null, 'alias' => null, 'version' => null],
+        ], $status?->runtimes);
     }
 
     public function test_describe_does_not_look_up_the_console_when_it_is_off(): void
@@ -2053,10 +2092,10 @@ final class AwsDeployerTest extends TestCase
         $mocks = new AwsMocks();
         $alias = new Result(['FunctionVersion' => '7']);
         $mocks->handler->append(...[
-            ...$web(), $alias, new Result(['State' => 'DISABLED']),
-            ...$web(), $alias, new Result(['State' => 'ENABLED']),
-            ...$web(), $alias, AwsMocks::error(EventBridgeException::class, 'DescribeRule', 'ResourceNotFoundException', 400),
-            ...$web(), $alias, AwsMocks::error(EventBridgeException::class, 'DescribeRule', 'AccessDeniedException', 400),
+            ...$web(), $alias, new Result(['State' => 'DISABLED']), self::lambdaMissing('GetFunctionConfiguration'),
+            ...$web(), $alias, new Result(['State' => 'ENABLED']), self::lambdaMissing('GetFunctionConfiguration'),
+            ...$web(), $alias, AwsMocks::error(EventBridgeException::class, 'DescribeRule', 'ResourceNotFoundException', 400), self::lambdaMissing('GetFunctionConfiguration'),
+            ...$web(), $alias, AwsMocks::error(EventBridgeException::class, 'DescribeRule', 'AccessDeniedException', 400), self::lambdaMissing('GetFunctionConfiguration'),
             ...$web(),
         ]);
         $deployer = new AwsDeployer($mocks->clients(), AwsMocks::noSleep());
@@ -2256,6 +2295,7 @@ final class AwsDeployerTest extends TestCase
             new Result(['Account' => '111111111111']),                                           // GetCallerIdentity
             new Result(['FunctionVersion' => '4']),                                              // GetAlias emails
             AwsMocks::error(LambdaException::class, 'GetAlias', 'ResourceNotFoundException', 404), // legacy: not deployed
+            self::lambdaMissing('GetFunctionConfiguration'), self::lambdaMissing('GetFunctionConfiguration'), // the workers' runtimes
         );
 
         $status = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->describe($config);
@@ -4571,6 +4611,7 @@ final class AwsDeployerTest extends TestCase
             new Result(['FunctionUrl' => 'https://abc.lambda-url.us-east-1.on.aws/']),
             AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'ResourceNotFoundException', 404),
             AwsMocks::error(LambdaException::class, 'GetFunctionUrlConfig', 'AccessDeniedException', 403),
+            ...array_fill(0, 3, self::lambdaMissing('GetFunctionConfiguration')),
         );
 
         $status = (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->describe($config);
@@ -4953,6 +4994,29 @@ final class AwsDeployerTest extends TestCase
         self::assertArrayNotHasKey('egressNetworkConnectorArn', $mocks->params[$revision]['serviceConfig']);
         self::assertStringNotContainsString('ArcoVpcAccess', (string) $mocks->params[array_search('PutRolePolicy', $mocks->calls, true)]['PolicyDocument']);
         self::assertSame('note', \Multiapi\Arco\Cli\StepPrinter::kind('deploy.vpc_unsupported_emulator', []));
+    }
+
+    public function test_emulator_keeps_the_managed_runtime_off_with_a_note(): void
+    {
+        $mocks = new AwsMocks();
+        $mocks->handler->append(...[
+            ...self::untilTheRole(),
+            self::noCdnKeyLeft(), new Result(['Role' => ['Arn' => 'arn:role', 'Tags' => [['Key' => 'arco:region', 'Value' => 'us-east-1']]]]),
+            new Result([]),
+            new Result(['functionName' => 'shop-production', 'state' => 'Active']),
+            new Result(['domainName' => 'abc.on.aws', 'state' => 'Active', 'revisionWeights' => [['revisionId' => 'rev-1', 'weight' => 100]]]),
+            new Result(['revisionId' => 'rev-2', 'state' => 'Pending']),
+            new Result(['state' => 'Active', 'stateReason' => 'ok']),
+        ]);
+        $config = ConfigResolver::resolve(App::make('shop')->region('us-east-1')->managed()->environment('production')->toArray(), 'production');
+        $steps = [];
+
+        self::behindEmulator(function () use ($mocks, $config, &$steps): void {
+            (new AwsDeployer($mocks->clients(), AwsMocks::noSleep()))->prepare($config, $this->package(), null, [], function (string $key) use (&$steps): void { $steps[] = $key; });
+        });
+
+        self::assertSame(1, count(array_keys($steps, 'deploy.managed_unsupported_emulator', true)));
+        self::assertSame('note', \Multiapi\Arco\Cli\StepPrinter::kind('deploy.managed_unsupported_emulator', []));
     }
 
     public function test_with_a_custom_role_the_operator_role_is_still_created_and_the_execution_role_untouched(): void

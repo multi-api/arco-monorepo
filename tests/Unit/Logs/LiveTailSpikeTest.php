@@ -88,13 +88,13 @@ final class LiveTailSpikeTest extends TestCase
         self::assertCount(2, $events[1]['sessionUpdate']['sessionResults']);
     }
 
-    public function test_short_reads_without_the_wrapper_break_the_message_checksum(): void
+    public function test_the_sdk_reads_short_network_reads_in_full_by_itself(): void
     {
-        // The SDK reads each message's trailing CRC with a single read(4); a network body may return fewer bytes.
-        $this->expectException(ParserException::class);
-        $this->expectExceptionMessage('Message checksum mismatch.');
+        // Up to aws-sdk-php 3.401 a single read(4) took each message's CRC and a short read failed its checksum.
+        $events = $this->events($this->client(new TrickleStream(EventStreamFrames::session(), 3), wrap: false));
 
-        $this->events($this->client(new TrickleStream(EventStreamFrames::session(), 3), wrap: false));
+        self::assertCount(3, $events);
+        self::assertCount(2, $events[1]['sessionUpdate']['sessionResults']);
     }
 
     public function test_a_session_timeout_surfaces_as_an_event_stream_exception(): void

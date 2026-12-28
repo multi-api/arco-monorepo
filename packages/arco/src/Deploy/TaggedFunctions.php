@@ -10,7 +10,7 @@ use Multiapi\Arco\Deploy\Domains\Aws;
 final class TaggedFunctions
 {
     /**
-     * The function settings both kinds send: role, size, timeout, variables (empty ones dropped), KMS key, layers and VPC.
+     * The function settings both kinds send: role, size, timeout, variables (empty ones dropped), KMS key, layers, VPC and managed runtime.
      *
      * @param array<string, string> $variables
      * @return array<string, mixed>
@@ -38,7 +38,7 @@ final class TaggedFunctions
             // Empty lists take a function out of the VPC; an update without the key would leave it there.
             $settings['VpcConfig'] = ['SubnetIds' => [], 'SecurityGroupIds' => []];
         }
-        return $settings;
+        return [...$settings, ...ManagedRuntime::settings($config)];
     }
 
     /**

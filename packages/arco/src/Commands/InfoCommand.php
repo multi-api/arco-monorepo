@@ -30,6 +30,7 @@ use Multiapi\Arco\Deploy\AwsDeployer;
 use Multiapi\Arco\Deploy\Deployer;
 use Multiapi\Arco\Deploy\DeployPipeline;
 use Multiapi\Arco\Deploy\EnvironmentGroup;
+use Multiapi\Arco\Deploy\ManagedRuntime;
 use Multiapi\Arco\Deploy\ProcessSchedules;
 use Multiapi\Arco\Secrets\SecretReference;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -46,7 +47,7 @@ final class InfoCommand extends ArcoCommand
     use ResolvesTarget;
 
     /** Settings rows the table leaves out for a process app (the --json `settings` keeps every key). */
-    private const PHP_ONLY_SETTINGS = ['runtime.build', 'runtime.binary', 'runtime.workers', 'runtime.maxThreads', 'runtime.threads', 'runtime.mode', 'scheduler', 'consoleTimeout', 'deployCommands'];
+    private const PHP_ONLY_SETTINGS = ['runtime.build', 'runtime.binary', 'runtime.workers', 'runtime.maxThreads', 'runtime.threads', 'runtime.mode', 'scheduler', 'consoleTimeout', 'deployCommands', 'managed'];
 
     /** @var Closure(AwsClients): Deployer */
     private Closure $deployerFactory;
@@ -143,6 +144,8 @@ final class InfoCommand extends ArcoCommand
                 + ['http' => (object) $this->jsonHttp($config, $status?->http)]
                 // Additive (event web mode), after http: {mode, function, url, memory, timeout, warm, requestsPerProcess}.
                 + ['web' => self::jsonWeb($config, $status?->domainName !== null ? Endpoint::scheme() . '://' . $status->domainName : null)]
+                // Additive (managed()), after web: {enabled, runtime, alias, functions: name => {runtime, managed, runtimeArn, alias, version}}.
+                + ['managedRuntime' => self::jsonManagedRuntime($config, $status)]
                 + ($remoteError !== null ? ['error' => $remoteError] : []), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
             return $remoteError === null ? self::SUCCESS : self::FAILURE;
         }
@@ -233,6 +236,7 @@ final class InfoCommand extends ArcoCommand
                     'warm' => $config->web->warm === false ? $this->t('info.web_warm_off') : $this->t('info.web_warm_every', ['minutes' => $config->web->warm]),
                 ])]] : []),
                 ...($status->distributionDomain !== null ? [[$this->t('info.distribution') => "{$status->distributionDomain} ({$status->distributionStatus})"]] : []),
+                ...$this->runtimeRows($config, $status),
                 ...array_map(fn (HttpConfig $http) => [$this->t('info.http', ['name' => $http->name]) => $this->httpStatus($http, $config->domains, $status->http[$http->name] ?? null)], $config->http),
                 ...array_map(fn ($queue) => [$this->t('info.queue', ['queue' => $queue->name]) => $this->t('info.queue_status', [
                     'url' => $status->queues[$queue->name]['url'] ?? '-',
@@ -435,6 +439,49 @@ final class InfoCommand extends ArcoCommand
             'warm' => $event ? $config->web->warm : null,
             'requestsPerProcess' => $event ? $config->web->requestsPerProcess : null,
         ];
+    }
+
+    /**
+     * `managedRuntime` of `info --json`: what arco.php asks for (the runtime's ARN, null without managed() or in a
+     * region that has none) and what each deployed classic function is on.
+     *
+     * @return array{enabled: bool, runtime: ?string, alias: ?string, functions: object}
+     */
+    private static function jsonManagedRuntime(AppConfig $config, ?AppStatus $status): array
+    {
+        $runtime = $config->managed && in_array($config->region, ManagedRuntime::REGIONS, true)
+            ? ManagedRuntime::arn((string) $config->region, ManagedRuntime::minor($config))
+            : null;
+        return [
+            'enabled' => $config->managed,
+            'runtime' => $runtime,
+            'alias' => $runtime === null ? null : ManagedRuntime::ALIAS,
+            'functions' => (object) ($status->runtimes ?? []),
+        ];
+    }
+
+    /**
+     * One table line per deployed classic function with the runtime it is on, only when arco.php asks for the managed
+     * runtime or a function is still on it.
+     *
+     * @return list<array<string, string>>
+     */
+    private function runtimeRows(AppConfig $config, AppStatus $status): array
+    {
+        if (! $config->managed && ! in_array(true, array_column($status->runtimes, 'managed'), true)) {
+            return [];
+        }
+        $rows = [];
+        foreach ($status->runtimes as $function => $runtime) {
+            $last = static fn (?string $arn): string => $arn === null ? '-' : (string) preg_replace('~^.*[:/]~', '', $arn);
+            $params = ['name' => $last($runtime['runtimeArn']), 'alias' => $runtime['alias'] ?? '-', 'version' => $last($runtime['version'])];
+            $rows[] = [$this->t('info.function_runtime', ['function' => $function]) => match (true) {
+                ! $runtime['managed'] => $runtime['runtime'] ?? '-',
+                $runtime['version'] === null => $this->t('info.function_runtime_managed', $params),
+                default => $this->t('info.function_runtime_managed_version', $params),
+            }];
+        }
+        return $rows;
     }
 
     /** Whether the Laravel scheduler rule is disabled; null without scheduler(), without the rule or when unreadable. */
@@ -750,6 +797,7 @@ final class InfoCommand extends ArcoCommand
             'runtime.maxThreads' => [$config->runtime->maxThreads, $s['runtime.maxThreads']],
             'runtime.threads' => [$config->runtime->threads, $s['runtime.threads']],
             'runtime.mode' => [$config->runtime->mode, $s['runtime.mode']],
+            'managed' => [$config->managed, $s['managed']],
         ];
     }
 

@@ -110,6 +110,8 @@ final readonly class AppConfig
          * @var list<string>
          */
         public array $layers = [],
+        /** true: the classic functions run on Arco's managed PHP runtime (see Deploy\ManagedRuntime) */
+        public bool $managed = false,
     ) {
     }
 
@@ -196,6 +198,7 @@ final readonly class AppConfig
             web: $this->web,
             declaredEnvironments: $this->declaredEnvironments,
             layers: $this->layers,
+            managed: $this->managed,
         );
     }
 

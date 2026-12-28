@@ -556,6 +556,7 @@ an environment).
 | `bundleVariables(bool = true)` | off | Variables in one S3 object instead of the Lambda environment (4 KB cap); the fix for a deploy failing with `InvalidParameterValueException` on the environment's size. See [Bundled variables](configuration.md#bundled-variables) |
 | `accessLog(bool = true)` | off | One `{"arco":"request","status","method","path","ms","requestId"}` line per HTTP request in the web log, written by the runtime (requests that never reach Laravel included); costs CloudWatch ingest and Logs Insights scanning. See [Access log](configuration.md#access-log) |
 | `releaseDatabaseConnections(bool = true)` | off | Sets `ARCO_RELEASE_DB_CONNECTIONS=1`: arco-laravel closes the DB connections after every web request and every queue batch, so Aurora Serverless v2 at 0 ACU can pause while functions stay warm; one connect per request that uses the DB. See [Releasing database connections](configuration.md#releasing-database-connections) |
+| `managed(bool = true)` | off | Console, queue workers, `http()` and event mode web functions on the managed runtime `arco-php-85` (alias `c1`, auto updates), PHP 8.5 only, not `sa-west-1`, not with `binary()`, Laravel/PHP apps only; the console zip has no `bin/php`. The deploy profile needs `lambda:AssociateRuntimeAlias`. `info --json` appends `settings.managed` and `managedRuntime` (`{enabled, runtime, alias, functions}`). See [Managed PHP runtime](configuration.md#managed-php-runtime) |
 | `telemetry(bool = true)` | on | Anonymous invocation counts (kind, Arco version, region, count; nothing identifying). `telemetry(false)`, `ARCO_TELEMETRY_DISABLE=1` in the shell running `arco deploy` (CI), or `'ARCO_TELEMETRY_DISABLE' => '1'` in `variables()` turns them off. See [Telemetry](telemetry.md) |
 | `queue(string $name, ...)` | none | Named options `timeout` (60; 10 to 900), `memory` (1024), `maxInstances`, `batchSize` (1), `tries` (3), `dlq` (true), `fifo` (false), `existing` (name, URL or ARN), `default`, `recursiveLoop` (`'allow'` for jobs that `release()` or re-dispatch themselves; `'terminate'`; unset leaves AWS's setting), `maintenance` (`'run'` keeps the worker running during `artisan down`; default `'wait'`). `queue('x', false)` drops it |
 | `storage(string $name, ...)` | none | Named options `public` (prefixes ending in `/`), `expire` (`['tmp/' => 1]`), `cors` (origins), `existing` (bucket name), `default`. Names `s3`, `public`, `local` are refused |
@@ -771,6 +772,7 @@ Two different identities matter:
   [storage and tables](getting-started.md#permissions-for-storage-and-tables),
   [custom domains](getting-started.md#permissions-for-custom-domains), [VPC](getting-started.md#permissions-for-vpc),
   [event web mode](getting-started.md#permissions-for-event-web-mode),
+  `lambda:AssociateRuntimeAlias` for [`managed()`](configuration.md#managed-php-runtime),
   `lambda:GetLayerVersion` for [`layers()`](configuration.md#lambda-layers)
   and [enforcing a permissions boundary](getting-started.md#enforcing-a-permissions-boundary). In short: Lambda Web
   Function actions, IAM role actions on `role/arco-*`, S3 on `arco-*`, SSM on `parameter/<app>/*`, CloudWatch Logs,
@@ -848,6 +850,9 @@ not. The most common ones:
 | `validation.region_http_api` | `web('event')` with the default HTTP API in `sa-west-1`, which has no API Gateway HTTP APIs | Use `->web('event', api: 'rest')` |
 | `config.web_api_invalid` | `web(api:)` is not `'http'` or `'rest'` | Use one of the two |
 | `validation.region_event_only` | `region('sa-west-1')` (no Lambda Web Functions there) with the web in `function` mode | Add `->web('event')` (Laravel apps only), or pick a Web Functions region |
+| `validation.region_managed_runtime` | `managed()` in a region without the managed runtime (`sa-west-1`) | Remove `managed()` or pick us-east-1, us-east-2, us-west-2, ap-northeast-1 or eu-west-1 |
+| `validation.managed_runtime_php` | `managed()` with a `php()` or `build()` of a PHP the runtime does not have (only 8.5) | Use PHP 8.5 or remove `managed()` |
+| `validation.managed_runtime_binary` | `managed()` with `binary()` | Remove one of them; ask the user |
 | `validation.*` | A value out of range or a bad name (`validation.region`, `validation.timeout`, `validation.queue_name`, `validation.bucket_name_length`, `validation.vpc_id`, ...) | The message names the rule; fix the value in `arco.php`. Name length errors need a shorter app, environment or resource name |
 | `validation.reserved_arco_variable` | A variable named `ARCO*` (other than `ARCO_TELEMETRY_DISABLE`) | Rename it |
 | `validation.plaintext_secret` (warning) | A secret-looking variable holds plain text | Move it to `arco secret:set` and an `arco-ssm:` reference |
@@ -915,6 +920,9 @@ not. The most common ones:
 | `deploy.command_failed` | A deploy command exited non-zero; traffic did not move | Read its output (stderr), fix, deploy again |
 | `deploy.layer_not_found`, `deploy.layer_denied`, `deploy.layer_architecture`, `deploy.layers_too_large` | A `layers()` version does not exist, the profile may not read it (`lambda:GetLayerVersion`; another account's layer also needs its owner's grant, `account` names it), it is not built for arm64, or the console package plus the layers' zipped size is over 250 MB. Nothing was changed | Fix the ARN or version, add the permission (ask the user), use the arm64 build, or drop a layer |
 | `deploy.layer_no_architecture` (warning step) | A layer that does not list its architectures | Make sure it is built for arm64 or holds no binaries |
+| `deploy.managed_runtime_php` | The package was built for a PHP the managed runtime cannot run for this app. Nothing was changed | Build with PHP 8.5 or remove `managed()` |
+| `deploy.managed_runtime_denied` | The deploy profile lacks `lambda:AssociateRuntimeAlias` (`function`, `runtime`) | The user adds it on `arn:aws:lambda:*:742779410713:runtime/arco-php-*/alias/c1`, or remove `managed()` |
+| `deploy.managed_unsupported_emulator` (note step) | An emulator endpoint: `managed()` is skipped, the functions run on `provided.al2023` with `bin/php` | Nothing to do |
 | `deploy.migrate_conflict`, `deploy.migrate_laravel_only` | `--migrate` with `--no-deploy-commands`, or not Laravel | Drop one flag; use `deployCommands()` for other apps |
 | `console.disabled` | `command`, `tinker` or deploy commands with the console off | `arco console:add --env=<env>`, then deploy |
 | `console.not_deployed` | Console on but not deployed yet | `arco deploy --env=<env>` first |

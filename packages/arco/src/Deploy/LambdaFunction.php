@@ -2,6 +2,7 @@
 
 namespace Multiapi\Arco\Deploy;
 
+use Aws\Exception\AwsException;
 use Aws\Lambda\Exception\LambdaException;
 use Aws\Lambda\LambdaClient;
 
@@ -44,7 +45,7 @@ final class LambdaFunction
     /**
      * Creates or updates the function with the code and publishes a version. $settings are the
      * parameters shared by create and update (Role, Description, MemorySize, EphemeralStorage, Timeout,
-     * Environment, KMSKeyArn and Layers when set).
+     * Environment, KMSKeyArn and Layers when set, Runtime and RuntimeConfig on the managed runtime).
      *
      * @param array<string, mixed> $settings
      * @param array{S3Bucket: string, S3Key: string, S3ObjectVersion?: string}|array{ZipFile: string} $code
@@ -99,6 +100,7 @@ final class LambdaFunction
         $existing = [];
         $reconfigure = [];
         $clearLayers = [];
+        $leaveManaged = [];
         foreach ($deploys as $deploy) {
             $all[$deploy->name] = $deploy->function;
             $current = $deploy->function->get($deploy->name);
@@ -112,6 +114,10 @@ final class LambdaFunction
                 if (! isset($deploy->settings['Layers']) && self::layerArns($current['Layers'] ?? null) !== []) {
                     $clearLayers[$deploy->name] = true;
                 }
+                // managed() removed from arco.php: an update without Runtime would leave the function on it.
+                if (self::leavesManaged($current, $deploy->settings)) {
+                    $leaveManaged[$deploy->name] = true;
+                }
             }
         }
 
@@ -119,7 +125,7 @@ final class LambdaFunction
         foreach ($deploys as $deploy) {
             $function = $deploy->function;
             if (! isset($existing[$deploy->name])) {
-                LambdaHelpers::retryRolePropagation($sleeper, $deploy->roleJustCreated, self::ROLE_ERRORS, fn () => $function->execute('CreateFunction', [
+                self::applyConfiguration($sleeper, $deploy, 'CreateFunction', [
                     'FunctionName' => $deploy->name,
                     'Runtime' => $deploy->runtime,
                     'Architectures' => ['arm64'],
@@ -128,7 +134,7 @@ final class LambdaFunction
                     'Code' => $deploy->code,
                     'Tags' => $deploy->tags,
                     ...$deploy->settings,
-                ]));
+                ]);
             } else {
                 $function->lambda->updateFunctionCode(['FunctionName' => $deploy->name, ...$deploy->code]);
             }
@@ -139,11 +145,11 @@ final class LambdaFunction
             if (! isset($reconfigure[$deploy->name])) {
                 continue;
             }
-            $function = $deploy->function;
             // An empty KMSKeyArn puts back the AWS managed key when kmsKey() was removed from arco.php; an empty
             // Layers takes off the layers of a function that has some when layers() was.
-            $reset = ['KMSKeyArn' => '', ...(isset($clearLayers[$deploy->name]) ? ['Layers' => []] : [])];
-            LambdaHelpers::retryRolePropagation($sleeper, $deploy->roleJustCreated, self::ROLE_ERRORS, fn () => $function->execute('UpdateFunctionConfiguration', ['FunctionName' => $deploy->name, ...$deploy->settings + $reset]));
+            // Lambda keeps a left RuntimeConfig and ignores it on a Lambda runtime.
+            $reset = ['KMSKeyArn' => '', ...(isset($clearLayers[$deploy->name]) ? ['Layers' => []] : []), ...(isset($leaveManaged[$deploy->name]) ? ['Runtime' => $deploy->runtime] : [])];
+            self::applyConfiguration($sleeper, $deploy, 'UpdateFunctionConfiguration', ['FunctionName' => $deploy->name, ...$deploy->settings + $reset]);
         }
         self::waitAll($sleeper, $reconfigure);
 
@@ -162,6 +168,39 @@ final class LambdaFunction
     }
 
     /**
+     * CreateFunction or UpdateFunctionConfiguration, retried while a new role propagates. Lambda checks
+     * lambda:AssociateRuntimeAlias on both when they set the managed runtime.
+     *
+     * @param array<string, mixed> $args
+     * @throws DeployException deploy.managed_runtime_denied
+     */
+    private static function applyConfiguration(Sleeper $sleeper, FunctionDeploy $deploy, string $operation, array $args): void
+    {
+        try {
+            LambdaHelpers::retryRolePropagation($sleeper, $deploy->roleJustCreated, self::ROLE_ERRORS, fn () => $deploy->function->execute($operation, $args));
+        } catch (AwsException $e) {
+            $config = $deploy->settings['RuntimeConfig'] ?? null;
+            if (is_array($config) && is_string($config['RuntimeArn'] ?? null) && is_string($config['RuntimeAlias'] ?? null)
+                && $e->getAwsErrorCode() === 'AccessDeniedException' && str_contains((string) $e->getAwsErrorMessage(), 'AssociateRuntimeAlias')) {
+                throw DeployException::make('deploy.managed_runtime_denied', ['function' => $deploy->name, 'runtime' => $config['RuntimeArn'] . '/alias/' . $config['RuntimeAlias']], $e);
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Whether the function is on a custom runtime and $settings do not ask for one. Runtime tells, not
+     * RuntimeConfig: Lambda keeps that on a function that went back.
+     *
+     * @param array<string, mixed> $current
+     * @param array<string, mixed> $settings
+     */
+    private static function leavesManaged(array $current, array $settings): bool
+    {
+        return ($current['Runtime'] ?? null) === 'custom' && ($settings['Runtime'] ?? null) !== 'custom';
+    }
+
+    /**
      * Whether UpdateFunctionConfiguration with $settings would change nothing on a function whose
      * GetFunctionConfiguration is $current: every setting Arco sends is compared, with the KMSKeyArn and
      * Layers resets deployAll() adds. A setting it does not know how to compare counts as a change.
@@ -171,10 +210,13 @@ final class LambdaFunction
      */
     public static function configured(array $current, array $settings): bool
     {
+        if (self::leavesManaged($current, $settings)) {
+            return false;
+        }
         foreach ($settings + ['KMSKeyArn' => '', 'Layers' => []] as $key => $wanted) {
             $have = $current[$key] ?? null;
             $same = match ($key) {
-                'Role', 'Description', 'MemorySize', 'Timeout' => $have !== null && $have === $wanted,
+                'Role', 'Description', 'MemorySize', 'Timeout', 'Runtime' => $have !== null && $have === $wanted,
                 // The AWS managed key: no KMSKeyArn in the configuration.
                 'KMSKeyArn' => (is_string($have) ? $have : '') === $wanted,
                 'EphemeralStorage' => is_array($have) && is_array($wanted) && ($have['Size'] ?? null) === ($wanted['Size'] ?? false),
@@ -182,6 +224,8 @@ final class LambdaFunction
                 'VpcConfig' => is_array($wanted) && self::sameVpc($have, $wanted),
                 // Order matters: a later layer's files overwrite an earlier one's.
                 'Layers' => is_array($wanted) && self::layerArns($have) === array_values($wanted),
+                'RuntimeConfig' => is_array($have) && is_array($wanted) && ($have['RuntimeArn'] ?? null) === ($wanted['RuntimeArn'] ?? false)
+                    && ($have['RuntimeAlias'] ?? null) === ($wanted['RuntimeAlias'] ?? false),
                 default => false,
             };
             if (! $same) {

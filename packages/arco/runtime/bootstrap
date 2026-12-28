@@ -1,6 +1,8 @@
 #!/bin/sh
-# Arco console runtime entrypoint (Lambda provided.al2023). The console package normally carries the
-# PHP CLI of its runtime build as bin/php, which runs runtime/console.php directly: no download.
+# Arco console runtime entrypoint (Lambda provided.al2023, or Arco's managed PHP runtime). The managed
+# runtime (arco.php managed()) runs this script with ARCO_PHP_BINARY set to its own PHP. On provided.al2023
+# the console package normally carries the PHP CLI of its runtime build as bin/php, which runs
+# runtime/console.php directly: no download.
 # Fallback for custom binaries and old runtime builds (no bin/php): the FrankenPHP binary of the web
 # revision is downloaded once per execution environment from the code bucket (SigV4 with the
 # function's credentials), checked against ARCO_BINARY_SHA256, cached in /tmp, then runs
@@ -30,9 +32,9 @@ sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-if [ -x "$ROOT/bin/php" ]; then
-  # The console package carries the PHP CLI of this runtime build: nothing to download.
-  export ARCO_PHP_BINARY="$ROOT/bin/php"
+# Runs the runtime with the PHP CLI $1, and does not return.
+run_php() {
+  export ARCO_PHP_BINARY="$1"
   step="entering $ROOT/app"
   cd "$ROOT/app"
   step="starting $ARCO_PHP_BINARY"
@@ -47,6 +49,17 @@ if [ -x "$ROOT/bin/php" ]; then
     exec "$ARCO_PHP_BINARY" "$ROOT/runtime/worker.php"
   fi
   exec "$ARCO_PHP_BINARY" "$ROOT/runtime/console.php"
+}
+
+if [ -n "${ARCO_PHP_BINARY:-}" ]; then
+  # Set by the managed runtime: its PHP, and nothing to download.
+  if [ ! -x "$ARCO_PHP_BINARY" ]; then
+    fail Arco.InitError "$ARCO_PHP_BINARY (ARCO_PHP_BINARY) is not executable: the managed runtime's PHP cannot run (deploy again, or remove managed())"
+  fi
+  run_php "$ARCO_PHP_BINARY"
+elif [ -x "$ROOT/bin/php" ]; then
+  # The console package carries the PHP CLI of this runtime build: nothing to download.
+  run_php "$ROOT/bin/php"
 elif [ -e "$ROOT/bin/php" ]; then
   # Arco always packages bin/php as 0755: without the bit the zip was damaged, and a redeploy of the
   # same package will not fix it (nor would the download path, whose variables this deploy never set).

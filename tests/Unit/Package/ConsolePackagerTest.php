@@ -196,4 +196,22 @@ final class ConsolePackagerTest extends TestCase
             self::assertSame('package.no_binary', $e->key);
         }
     }
+
+    public function test_for_the_managed_runtime_the_console_zip_has_no_php_and_nothing_to_download(): void
+    {
+        $web = $this->web();
+        $dir = $this->dir();
+
+        $console = ConsolePackager::fromWeb($web, $dir, managed: true);
+
+        self::assertNull($console->download);
+        self::assertSame(hash('sha256', "console\0managed\0" . $web->hash), $console->package->hash);
+        $zip = new ZipArchive();
+        self::assertTrue($zip->open($console->package->path));
+        self::assertFalse($zip->locateName('bin/frankenphp'));
+        self::assertFalse($zip->locateName('bin/php'));
+        self::assertNotFalse($zip->locateName('bootstrap'));
+        $zip->close();
+        self::assertSame([basename($console->package->path)], array_values(array_diff((array) scandir($dir), ['.', '..'])), 'no binary is extracted');
+    }
 }

@@ -762,4 +762,26 @@ final class ConfigResolverTest extends TestCase
         self::assertSame('/x', $storage(fn (App $a) => $a->storage('files', cdn: true), fn ($e) => $e->storage('files', cdn: '/x')));
         self::assertSame('/files', $storage(fn (App $a) => $a->storage('files', cdn: true), fn ($e) => $e->storage('files', expire: ['tmp/' => 1])));
     }
+
+    public function test_the_managed_runtime_is_off_unless_switched_on(): void
+    {
+        $raw = App::make('shop')->region('us-east-1')
+            ->environment('production')
+            ->environment('staging', fn (Environment $e) => $e->managed())
+            ->toArray();
+
+        self::assertFalse(ConfigResolver::resolve($raw, 'production')->managed);
+        self::assertSame('default', ConfigResolver::resolve($raw, 'production')->sources['managed']);
+        self::assertTrue(ConfigResolver::resolve($raw, 'staging')->managed);
+        self::assertSame('environment', ConfigResolver::resolve($raw, 'staging')->sources['managed']);
+
+        $app = App::make('shop')->region('us-east-1')->managed()
+            ->environment('production', fn (Environment $e) => $e->managed(false))
+            ->environment('staging')
+            ->toArray();
+        self::assertFalse(ConfigResolver::resolve($app, 'production')->managed);
+        self::assertTrue(ConfigResolver::resolve($app, 'staging')->managed);
+        self::assertSame('app', ConfigResolver::resolve($app, 'staging')->sources['managed']);
+        self::assertTrue(ConfigResolver::resolve($app, 'staging')->withRegion('us-west-2')->managed, 'copies keep it');
+    }
 }
