@@ -3,7 +3,14 @@
 All notable changes to Arco are documented here. Arco follows [semantic versioning](https://semver.org);
 while it is 0.x, minor versions may contain breaking changes, always listed under **Changed**.
 
-## Unreleased
+## 0.38.0
+
+Released 2026-12-28. `managed()` runs the classic functions (console, queue workers, `http()` functions, event mode
+web function) on Arco's managed PHP runtime, a Lambda customer-managed runtime, instead of `provided.al2023` with
+`bin/php`; off by default. Requires the AWS SDK for PHP ^3.416.0. `multiapi/arco-laravel` and `multiapi/arco-secrets`
+have no changes of their own and follow as 0.38.0. Public suffix list refreshed (`VERSION: 2026-12-23_14-22-00_UTC`).
+The real-AWS end-to-end suite was not run for this release; e2e on Floci runs in CI. No runtime rebuild (the managed
+runtime is published from `multi-api/arco-runtime`).
 
 - **Added:** `managed()` (off by default) runs the console, the queue workers, the `http()` functions and the event
   mode web function on Arco's managed PHP runtime, a Lambda customer-managed runtime (`arco-php-85`, alias `c1`,
